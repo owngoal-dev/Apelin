@@ -451,7 +451,7 @@ final class ChatRuntime {
                 model: selection?.model,
                 reasoningEffort: selection?.effort,
                 serviceTier: selection?.tier,
-                contextWindow: selection?.contextWindow,
+                modelLimits: selection?.limits,
                 approvalMode: AgentPermissions.mode,
                 asksBeforeScreen: AgentPermissions.asksBeforeScreen,
             ),
@@ -505,11 +505,7 @@ final class ChatRuntime {
         }
     }
 
-    /// Drops the conversation's last reply and asks the model again from
-    /// what is left. The session is reopened first: the host drops one that
-    /// has been idle, and the request has to reach a worker that reads the
-    /// transcript again. The session's events remove the old row and stream
-    /// the new turn; nothing is shown here.
+    /// 丢掉上一条回答，用当前 composer 显示的模型重新问一遍。
     func regenerate(_ id: UUID) async throws {
         let opened = try await open(id)
         let selection = ComposerModelSelection.current
@@ -519,15 +515,12 @@ final class ChatRuntime {
             model: selection?.model,
             reasoningEffort: selection?.effort,
             serviceTier: selection?.tier,
-            contextWindow: selection?.contextWindow,
+            modelLimits: selection?.limits,
         )
     }
 
-    /// A model picked while the answer streams: the session's next request
-    /// reads it, and the turn goes on. The request in flight is untouched.
+    /// 回答流式输出时切换模型：飞行中的请求不动，下一笔模型请求生效。
     func switchModel(_ id: UUID, _ selection: ComposerModelSelection) async throws {
-        // Only a session this app is following can take it; one not yet
-        // attached gets the selection with the next open or prompt.
         guard let sessionID = records[id]?.sessionID, readers[id] != nil else { return }
         try await ApelinService.app.agentModelSwitch(
             sessionID: sessionID,
@@ -535,7 +528,7 @@ final class ChatRuntime {
             model: selection.model,
             reasoningEffort: selection.effort,
             serviceTier: selection.tier,
-            contextWindow: selection.contextWindow,
+            modelLimits: selection.limits,
         )
     }
 
@@ -601,7 +594,7 @@ final class ChatRuntime {
             asksBeforeScreen: AgentPermissions.asksBeforeScreen,
             reasoningEffort: selected?.effort,
             serviceTier: selected?.tier,
-            contextWindow: selected?.contextWindow,
+            modelLimits: selected?.limits,
         )
         if request.temporaryID != nil {
             try DataFolder.app.makeLevels(to: DataFolder.app.root.appendingPathComponent("Temporary/" + id.uuidString))

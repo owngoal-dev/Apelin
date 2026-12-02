@@ -41,14 +41,14 @@ struct ConversationBackendTests {
     }
 
     @Test
-    func `create opens in the session's project with its provider, model, effort, tier and context window, and does not wait`() async throws {
+    func `create opens in the session's project with the session's provider, model, effort, tier and limits, and does not wait`() async throws {
         let fixture = try Fixture()
         await fixture.backend.modelChoice.set(
             provider: .openAICodex,
             model: "gpt-6.1-sol",
             reasoningEffort: .high,
             serviceTier: .ultrafast,
-            contextWindow: 256_000,
+            modelLimits: AgentModelLimits(contextWindow: 65000),
         )
         fixture.host.on(.agentOpen, reply: AgentOpenResponse(sessionID: Self.child, task: Self.childTask))
         let opened = try await fixture.backend.conversationCreate(ConversationCreateToolRequest(
@@ -61,10 +61,21 @@ struct ConversationBackendTests {
         #expect(sent.projectID == fixture.project.id && sent.projectName == "Hello")
         #expect(sent.provider == .openAICodex && sent.model == "gpt-6.1-sol" && sent.reasoningEffort == .high)
         #expect(sent.serviceTier == .ultrafast)
-        #expect(sent.contextWindow == 256_000)
+        #expect(sent.modelLimits == AgentModelLimits(contextWindow: 65000))
         #expect(sent.prompt == "Write the README" && sent.title == "Docs")
         #expect(sent.sessionID == nil && sent.temporaryID == nil && sent.closeWhenFinished == nil)
-        #expect(opened == ConversationCreateToolResponse(sessionID: Self.child, taskID: "child-task"))
+        #expect(opened == ConversationCreateToolResponse(
+            sessionID: Self.child,
+            taskID: "child-task",
+            project: fixture.project,
+            isThisProject: true,
+        ))
+        // Named every time, and said to be this one (issue #79: a call that
+        // left project out opened in the caller's tweak, not the workspace).
+        #expect(opened.project == "Hello" && opened.projectID == fixture.project.id)
+        #expect(opened.projectLink == "apelin://project/\(fixture.project.id)")
+        #expect(opened.note?.contains("this conversation's own project, Hello") == true)
+        #expect(opened.note?.contains("pass project (its folder name or projectID)") == true)
     }
 
     @Test
@@ -79,7 +90,7 @@ struct ConversationBackendTests {
         let sent = try #require(fixture.host.requests(AgentPromptRequest.self).first)
         #expect(sent.sessionID == Self.child && sent.text == "Also the changelog")
         #expect(sent.approvalMode == nil && sent.provider == nil && sent.model == nil && sent.reasoningEffort == nil)
-        #expect(sent.serviceTier == nil)
+        #expect(sent.serviceTier == nil && sent.modelLimits == nil)
         #expect(sent.attachments == nil && sent.messageID == nil && sent.fromSessionID == nil, "the host writes the sender")
         #expect(response.done == "sent")
     }

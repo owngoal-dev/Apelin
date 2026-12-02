@@ -301,6 +301,11 @@ struct ChatTranscript {
                     // text after it is a reply of its own, under it
                     assistant = nil
                     add(ChatMessage(id: id, role: .compaction, text: payload?["summary"]?.stringValue ?? ""))
+                    // The agent's own compaction comes inside its turn,
+                    // which goes on under it at once.
+                    if isWorking {
+                        unanswered = id
+                    }
                 }
             case TaskEvent.stateKind:
                 if Self.endsTask(event) {
@@ -595,6 +600,7 @@ struct ChatTranscript {
         case .packageRemove: return String(localized: "Remove the package")
         case .packageList: return String(localized: "List installed packages")
         case .packagePublish: return String(localized: "Publish to the package repository")
+        case .packageRelease: return String(localized: "Publish a GitHub release")
         case .packageConfirmLoaded: return String(localized: "Check the tweak loaded")
         case .screenCapture: return String(localized: "Capture the screen")
         case .screenReadTree: return String(localized: "Inspect the screen")
@@ -637,6 +643,7 @@ struct ChatTranscript {
         case .conversationList: return String(localized: "List chats")
         case .conversationRead: return String(localized: "Read a chat")
         case .conversationStop: return String(localized: "Stop a chat")
+        case .conversationCompact: return String(localized: "Compact the context")
         case .notificationSend: return String(localized: "Send a notification")
         case .webFetch:
             let host = values?["url"]?.stringValue.flatMap { URLComponents(string: $0)?.host } ?? ""

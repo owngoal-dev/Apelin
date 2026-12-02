@@ -20,11 +20,13 @@ let package = Package(
         .library(name: "ApelinAgentWorker", targets: ["ApelinAgentWorker"]),
     ],
     dependencies: [
-        // EYHN/kwwk v0.1.121, pinned to the commit the tag names so a moved
-        // tag cannot change what is built. Bump deliberately.
+        // yellowplushq/kwwk v0.1.139 (69e6e0bf): removes AirRelay/Antigravity
+        // CLI (`agy`) from the shared SDK and introduces runtime provider
+        // registration hooks. Pinned to the exact release tag (and its commit
+        // in Package.resolved); bump deliberately (#73, #88).
         .package(
-            url: "https://github.com/EYHN/kwwk.git",
-            revision: "997b8c58047c9bda25f95dce55390d5439bb02bd",
+            url: "https://github.com/yellowplushq/kwwk.git",
+            exact: "0.1.139",
         ),
         // kwwk's swift-nio, held below 2.104.0. That release made
         // ByteToMessageHandler's decoder `~Copyable`, and an iOS runtime

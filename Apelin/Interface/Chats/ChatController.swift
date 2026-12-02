@@ -737,7 +737,6 @@ extension ChatController {
             model: model,
             supportedEfforts: EnabledModels.reasoningEfforts(for: model, in: account),
             supportedTiers: account.serviceTiers?[model] ?? [],
-            contextWindow: EnabledModels.contextWindow(for: model, in: account),
         )
     }
 

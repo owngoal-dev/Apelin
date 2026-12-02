@@ -1,5 +1,5 @@
 {
-  "originHash" : "2837713d477448787c7aabd5e39431b534a9db87ebf803a7c0d1ed93013530a2",
+  "originHash" : "73ae2a8a70c8f1e513c0278bb2de8d2fb4fadd84c753996904b5d232857f66ad",
   "pins" : [
     {
       "identity" : "cstb",
@@ -13,9 +13,10 @@
     {
       "identity" : "kwwk",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/EYHN/kwwk.git",
+      "location" : "https://github.com/yellowplushq/kwwk.git",
       "state" : {
-        "revision" : "997b8c58047c9bda25f95dce55390d5439bb02bd"
+        "revision" : "69e6e0bfac850366bb31e5706262421c9e3e74bb",
+        "version" : "0.1.139"
       }
     },
     {

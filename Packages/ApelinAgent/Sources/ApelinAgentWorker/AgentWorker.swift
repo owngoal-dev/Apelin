@@ -30,7 +30,7 @@ public enum AgentWorker {
                 if await accounts.cancel(taskID) {
                     return
                 }
-                await state.abort()
+                await state.stop()
             }
         }, onClose: {
             // the host has gone and the worker exits next: what still runs
@@ -75,7 +75,7 @@ public enum AgentWorker {
                             reasoningEffortRaw: prompt.reasoningEffort?.rawValue,
                             explicitReasoningOff: prompt.reasoningEffort == .off,
                             serviceTier: AgentWorker.serviceTier(prompt.serviceTier),
-                            contextWindow: prompt.contextWindow,
+                            modelLimits: prompt.modelLimits,
                             credentials: KeychainCredentialSource(accessGroup: keychainAccessGroup),
                         )
                     } catch let error as ProviderResolutionError {
@@ -86,7 +86,7 @@ public enum AgentWorker {
                         model: prompt.model,
                         reasoningEffort: prompt.reasoningEffort,
                         serviceTier: prompt.serviceTier,
-                        contextWindow: prompt.contextWindow,
+                        modelLimits: prompt.modelLimits,
                     )
                 }
                 guard (prompt.attachments?.count ?? 0) <= 8 else {
@@ -127,8 +127,10 @@ public enum AgentWorker {
                 return Acknowledged()
             }
         case .agentAbort:
+            // the app's Stop: timed by the worker, so a run that does not
+            // end is ended (`WorkerState.stop`)
             await WorkerMain.serve(AgentAbortRequest.self, request) { abort in
-                try await (state.session(abort.sessionID)).abort()
+                try await state.stop(abort.sessionID)
                 return Acknowledged()
             }
         case .agentCompact:
@@ -139,8 +141,7 @@ public enum AgentWorker {
         case .agentRegenerate:
             await WorkerMain.serve(AgentRegenerateRequest.self, request) { regenerate in
                 let session = try await state.session(regenerate.sessionID)
-                // The reply is asked again with the model the composer shows
-                // now, not the one the session was opened with.
+                // 重试用当前 composer 的模型，而不是建会话时的旧模型。
                 if let provider = regenerate.provider {
                     do {
                         try await session.configure(
@@ -149,7 +150,7 @@ public enum AgentWorker {
                             reasoningEffortRaw: regenerate.reasoningEffort?.rawValue,
                             explicitReasoningOff: regenerate.reasoningEffort == .off,
                             serviceTier: AgentWorker.serviceTier(regenerate.serviceTier),
-                            contextWindow: regenerate.contextWindow,
+                            modelLimits: regenerate.modelLimits,
                             credentials: KeychainCredentialSource(accessGroup: keychainAccessGroup),
                         )
                     } catch let error as ProviderResolutionError {
@@ -160,7 +161,7 @@ public enum AgentWorker {
                         model: regenerate.model,
                         reasoningEffort: regenerate.reasoningEffort,
                         serviceTier: regenerate.serviceTier,
-                        contextWindow: regenerate.contextWindow,
+                        modelLimits: regenerate.modelLimits,
                     )
                 }
                 try await session.regenerate()
@@ -169,8 +170,7 @@ public enum AgentWorker {
         case .agentModelSwitch:
             await WorkerMain.serve(AgentModelSwitchRequest.self, request) { change in
                 let session = try await state.session(change.sessionID)
-                // Mid-run: the answer in flight is not touched, the next
-                // request of the turn reads the new model.
+                // 飞行中的请求不动，下一笔模型请求使用新模型。
                 do {
                     try await session.switchModel(
                         provider: AgentWorker.provider(AgentOpenRequest(provider: change.provider, model: change.model)),
@@ -178,7 +178,7 @@ public enum AgentWorker {
                         reasoningEffortRaw: change.reasoningEffort?.rawValue,
                         explicitReasoningOff: change.reasoningEffort == .off,
                         serviceTier: AgentWorker.serviceTier(change.serviceTier),
-                        contextWindow: change.contextWindow,
+                        modelLimits: change.modelLimits,
                         credentials: KeychainCredentialSource(accessGroup: keychainAccessGroup),
                     )
                 } catch let error as ProviderResolutionError {
@@ -189,7 +189,7 @@ public enum AgentWorker {
                     model: change.model,
                     reasoningEffort: change.reasoningEffort,
                     serviceTier: change.serviceTier,
-                    contextWindow: change.contextWindow,
+                    modelLimits: change.modelLimits,
                 )
                 return Acknowledged()
             }
@@ -224,7 +224,7 @@ public enum AgentWorker {
             }
         case .agentModelList:
             await WorkerMain.serve(AgentModelListRequest.self, request) { query in
-                try await accounts.models(for: query.provider)
+                try await accounts.models(for: query.provider, limitsFor: query.limitsFor ?? [])
             }
         case .agentModelActivate:
             await WorkerMain.serve(AgentModelActivateRequest.self, request) { query in
@@ -316,7 +316,7 @@ public enum AgentWorker {
         case .openAICompatible:
             guard let model else { throw ApelinError(.badRequest, "name the model for \(provider.rawValue)") }
             return .openAICompatible(model: model)
-        case .openAICodex, .cursor, .devin, .kiro, .antigravity, .qoder, .qoderCN, .workBuddy, .workBuddyAI,
+        case .openAICodex, .cursor, .devin, .kiro, .qoder, .qoderCN, .workBuddy, .workBuddyAI,
              .trae, .traeIntl, .raccoon,
              .kimiCoding, .kimiCodingGlobal, .xai, .zai, .zaiCodingCN, .openRouter, .openAI, .google, .deepSeek,
              .openCodeGo, .openCodeZen:
@@ -334,6 +334,13 @@ public enum AgentWorker {
 actor WorkerState {
     /// What the session runs with now, which a conversation it opens starts with.
     let modelChoice = SessionModelChoice()
+    /// How long a stopped run has to end. A tool call no longer holds it
+    /// (`ToolRunner.run`); this is for what is left, a model request, a
+    /// sign-in's renewal or a compaction that does not answer its
+    /// cancellation.
+    private let stopPatience: Duration
+    /// Ends the process, a moment after the task it served has ended.
+    private let exitProcess: @Sendable () -> Void
     private var session: AgentSession?
     /// An open is under way. It takes the place before its first
     /// suspension, so an open the host sends meanwhile is refused rather
@@ -344,6 +351,11 @@ actor WorkerState {
     private var relay: Task<Void, Never>?
     private var closeWhenFinished = false
     private var finished = false
+
+    init(stopPatience: Duration = .seconds(20), exitProcess: @escaping @Sendable () -> Void = { exit(0) }) {
+        self.stopPatience = stopPatience
+        self.exitProcess = exitProcess
+    }
 
     func open(_ open: AgentOpenRequest, taskID: TaskID, context: WorkerContext) async throws {
         guard session == nil, !opening else {
@@ -389,8 +401,8 @@ actor WorkerState {
                     thinking: AgentReasoningSelection.thinkingLevel(for: open.reasoningEffort),
                     reasoningEffortRaw: open.reasoningEffort?.rawValue,
                     explicitReasoningOff: open.reasoningEffort == .off,
-                    contextWindow: open.contextWindow,
                     serviceTier: AgentWorker.serviceTier(open.serviceTier),
+                    modelLimits: open.modelLimits,
                     installRoot: context.assignment.installRoot,
                     hostRestarted: open.hostRestarted == true,
                 ),
@@ -413,18 +425,33 @@ actor WorkerState {
             throw ApelinError(.internal, error.localizedDescription)
         }
 
-        self.session = session
-        self.taskID = taskID
-        self.context = context
-        closeWhenFinished = open.closeWhenFinished == true
+        try await serve(session, taskID: taskID, context: context, closeWhenFinished: open.closeWhenFinished == true)
         await modelChoice.set(
             provider: open.provider,
             model: open.model,
             reasoningEffort: open.reasoningEffort,
             serviceTier: open.serviceTier,
-            contextWindow: open.contextWindow,
+            modelLimits: open.modelLimits,
         )
+        if let prompt = open.prompt, !prompt.isEmpty {
+            try await session.prompt(prompt)
+            // A conversation another agent opened is named by its opener,
+            // or like one the user started; a headless run is not named.
+            if let title = open.title {
+                await session.setTitle(title)
+            } else if !closeWhenFinished {
+                await session.generateTitle(for: prompt)
+            }
+        }
+    }
 
+    /// Serves `session` as task `taskID`: its events go to the host as the
+    /// task's, from the first.
+    func serve(_ session: AgentSession, taskID: TaskID, context: WorkerContext, closeWhenFinished: Bool = false) async throws {
+        self.session = session
+        self.taskID = taskID
+        self.context = context
+        self.closeWhenFinished = closeWhenFinished
         let events = try await session.events(afterSeq: 0)
         let relay = EventRelay(context: context, taskID: taskID)
         self.relay = Task { [weak self] in
@@ -436,16 +463,6 @@ actor WorkerState {
                 }
             }
             await relay.flush()
-        }
-        if let prompt = open.prompt, !prompt.isEmpty {
-            try await session.prompt(prompt)
-            // A conversation another agent opened is named by its opener,
-            // or like one the user started; a headless run is not named.
-            if let title = open.title {
-                await session.setTitle(title)
-            } else if !closeWhenFinished {
-                await session.generateTitle(for: prompt)
-            }
         }
     }
 
@@ -474,21 +491,25 @@ actor WorkerState {
         return .approve(approve.scope == .session ? .session : .once)
     }
 
-    /// How long a stopped run has to end. A tool call no longer holds it
-    /// (`ToolRunner.run`); this is for what is left, a model request or a
-    /// compaction that does not answer its cancellation.
-    static let stopPatience: Duration = .seconds(20)
+    /// Stops the run of session `sessionID`, the app's Stop (`agentAbort`).
+    func stop(_ sessionID: String) async throws {
+        _ = try session(sessionID)
+        await stop()
+    }
 
     /// Stops the run. One that has not ended `stopPatience` later would
     /// leave the conversation working with Stop spent and every later
     /// message queued behind it (#59), so the session's task is ended
     /// instead (`endUnstopped`). Each stop is timed by itself: a second
-    /// one does not give the run more time.
-    func abort() async {
+    /// one does not give the run more time. Until #67 the app's Stop
+    /// stopped the session without this, so a run that did not answer its
+    /// cancellation went on working however often Stop was tapped.
+    func stop() async {
         guard let session else { return }
         let stopped = await session.abort()
+        let patience = stopPatience
         Task { [weak self] in
-            try? await Task.sleep(for: Self.stopPatience)
+            try? await Task.sleep(for: patience)
             if !stopped.hasEnded {
                 await self?.endUnstopped()
             }
@@ -503,13 +524,19 @@ actor WorkerState {
         guard !finished else { return }
         finished = true
         if let context, let taskID {
+            // the reason the app says it by, in the reader's language; an
+            // app that does not know it shows the message
             let message = "This chat did not stop in time, so Apelin ended it. Send a message to continue."
-            context.emit(taskID, "error", .object(["message": .string(message)]))
+            context.emit(taskID, "error", .object([
+                "message": .string(message),
+                "reason": .string(ApelinError.Reason.unstopped.rawValue),
+            ]))
             context.finish(taskID, .cancelled, message: message)
         }
+        let exitProcess = exitProcess
         Task.detached {
             try? await Task.sleep(nanoseconds: 500_000_000)
-            exit(0)
+            exitProcess()
         }
     }
 
@@ -531,13 +558,14 @@ actor WorkerState {
         let session = session
         let context = context
         let taskID = taskID
+        let exitProcess = exitProcess
         Task.detached {
             await session?.close()
             if let context, let taskID {
                 context.finish(taskID, state, message: message)
             }
             try? await Task.sleep(nanoseconds: 500_000_000)
-            exit(0)
+            exitProcess()
         }
     }
 }
@@ -668,8 +696,6 @@ actor EventRelay {
             return [("thinking", .object(["text": .string(text)]))]
         case let .messageFinished(text):
             return [("message", .object(["text": .string(text)]))]
-        case .regenerated:
-            return [("regenerated", nil)]
         case let .received(tokens):
             return [("received", .object(["tokens": .number(Double(tokens))]))]
         case let .toolCallStarted(call):
@@ -809,6 +835,10 @@ actor EventRelay {
         // distributionPublish to (AgentPublishRules).
         case let .packagePublish(publication):
             payload["detail"] = .object(["packagePublish": (try? ApelinCore.JSONValue(encoding: publication)) ?? .null])
+        // The project, repository, tag, commit, notes, files and digests the
+        // host matches an agent's distributionRelease to (AgentReleaseRules).
+        case let .packageRelease(release):
+            payload["detail"] = .object(["packageRelease": (try? ApelinCore.JSONValue(encoding: release)) ?? .null])
         // What the host matches an agent's readUITree, uiAction or
         // agentRunCode to while Ask Before Using the Screen is on
         // (AgentScreenRules).

@@ -231,15 +231,15 @@ the same executable in session mode; the workers are its children.
   GPL-family text fails the build. Vendored code keeps its upstream `LICENSE`
   beside it and its header on each file; MIT / BSD / Apache only. `make check`
   requires the phase, the packager requires the file. Read the generated list
-  after adding a dependency. A package pinned by revision has no version in
-  its pin, so one whose checkout states its own is read there
-  (`statedVersions` in `Licenses/review.json`: kwwk's, from
-  `Sources/KWWKCli/Theme.swift`; a checkout that no longer states exactly
-  one where the rule says fails the build). The app shows a linked
-  package's version only from this list (`LinkedPackage`): Model
-  Providers' footer ends "Currently using kwwk 0.1.121." (owner,
-  2026-11-14), which is the kwwk the workers of the same build link, with
-  no number kept by hand.
+  after adding a dependency. A package pinned to a release takes its
+  `Package.resolved` `version`; one pinned by revision with no version in
+  its pin reads what its checkout states for itself (`statedVersions` in
+  `Licenses/review.json`: kwwk's, from `Sources/KWWKCli/Theme.swift`; a
+  checkout that no longer states exactly one where the rule says fails the
+  build). The app shows a linked package's version only from this list
+  (`LinkedPackage`): Model Providers' footer ends "Currently using kwwk
+  0.1.139." (owner, 2026-11-14), which is the kwwk the workers of the same
+  build link, with no number kept by hand.
 - **No absolute build path in a shipped binary.** `#file` is concise
   (`SWIFT_UPCOMING_FEATURE_CONCISE_MAGIC_FILE`, prefix maps in `Base.xcconfig`);
   the packager greps every binary for the repository root and fails on a hit.
@@ -320,8 +320,9 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   `installationList`, `respring`, `approvalDigestState`;
   `fileRead`, `protectedEditOpen`, `protectedEditCommit`; `ptyOpen`,
   `ptyAttach`, `ptyResize`, `ptyClose`; `logStream`, `crashList`,
-  `crashOpen`, `crashSymbolicate`; `confirmLoaded`, `confirmLoadedAttach`, `captureScreen`,
-  `readUITree`, `uiAction`; `agentOpen`, `agentPrompt`, `agentSteer`,
+  `crashOpen`, `crashSymbolicate`; `confirmLoaded`, `confirmLoadedAttach`, `confirmLoadedCancel`, `captureScreen`,
+  `readUITree`, `uiAction`, `devicePasscodeState`, `devicePasscodeSave`,
+  `devicePasscodeRemove`; `agentOpen`, `agentPrompt`, `agentSteer`,
   `agentAbort`, `agentCompact`, `agentApprove`, `agentAttach`, `agentList`, `agentClose`,
   `agentRunCode`, `agentCredentialImport`, `agentAccountList`, `agentSkillList`, `agentAPIConfiguration`, `agentModelList`, `agentModelActivate`, `agentSignIn`,
   `agentSignInRespond`, `agentSignInCancel`, `agentSignOut`; `toolHostOpen`, `toolHostClose`,
@@ -333,8 +334,8 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   `gitRemoteSet`, `gitRemoteRemove`, `gitResetPreview`, `gitResetToRemote`;
   `distributionRepositoryList`, `distributionRepositoryCreate`,
   `distributionRepositoryLink`, `distributionRepositoryUnlink`,
-  `distributionPublish`, `feedbackSend`, `feedbackRead`, `feedbackEdit`,
-  `feedbackStarState`, `feedbackStar`;
+  `distributionPublish`, `distributionRelease`, `feedbackSend`,
+  `feedbackRead`, `feedbackEdit`, `feedbackStarState`, `feedbackStar`;
   `transferExport`, `transferInspect`, `transferImport`. Every one is
   in the list today; most answer `unimplemented` until their domain lands.
   The envelope (protocol version 2) carries `op`, `protocolVersion`,
@@ -405,8 +406,11 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   `gitIssueCreate`, narrowed by `AgentIssueCreateRules`;
   `gitResetToRemote`, narrowed in every mode by `AgentResetToRemoteRules`,
   with `gitResetPreview`;
+  `confirmLoadedCancel`, for a load check its own session started
+  (`LoadCheckCancelRules`);
   `distributionPublish`, narrowed by `AgentPublishRules`, the rest of the
-  package repository's operations staying the app's), the
+  package repository's operations staying the app's;
+  `distributionRelease`, narrowed by `AgentReleaseRules`), the
   environment worker `installPackage`, `removePackage`
   and `buildAttach` (its local toolchain package, through the same bridge),
   the diagnostics worker `crashOpen` and `respring`, and nothing else call
@@ -532,6 +536,40 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
     only when every entry is a folder or a `.jbroot` link, the links
     unlinked without being followed and the folders removed bottom up; a
     file or any other link keeps the whole tree. `respring` is irisind's.
+    Before the first install, removal or respring the host asks irisind
+    `serviceInfo`, retried for 10 s from the first miss (irisind is on
+    demand), each attempt bounded besides: a handshake nobody answers is
+    given up after 20 s (`noAnswer`; the pending call is cancelled), never
+    left to hold the setup. When it fails, the failure names the cause as
+    far as root can tell (issue #66; `InstallServiceDiagnosis`, nothing
+    asked of irisind, nothing run or changed): from `var/lib/dpkg/status`,
+    Irisin not installed, not completely installed (`half-installed`,
+    `unpacked`, `half-configured`) or older than 4.7.3 (a version of
+    digits and dots; any other spelling is not judged); then irisind or its
+    launchd plist missing; then, by launchd's and irisind's answer, no such
+    service (the job is not loaded), no answer, or the connection closed
+    every time — irisind says nothing to a program it refuses (Irisin's
+    `Documentation/ExternalClients.md`), so the host runs irisind's
+    admission rule on its own executable (Irisin's `ExecutableAdmission`:
+    the file root's, owner-executable, writable by nobody else; every
+    folder from the canonical install root down to it a real folder owned
+    by root or a system account below 500, writable by nobody else) and
+    reads its own three client entitlements by its audit token, naming the
+    folder or file with its owner and permissions, or the entitlement.
+    Only when nothing is found, or nothing could be read, does it keep
+    "Irisin is not responding…". A held dpkg lock is not a cause here:
+    `serviceInfo` never touches the database. It fails a transaction
+    instead, at once (Irisin's helper takes `lock-frontend` and `lock` with
+    a non-blocking `F_SETLK`, as "Installation stopped: Failure(errno:
+    35)"), so after an install or removal irisind ended without success
+    and, followed from its first event, never past `preparing` (later, its
+    helper held the locks itself), the host reads both locks under
+    `Library/dpkg` and `var/lib/dpkg` (canonical, each folder once) with
+    `F_GETLK`, which takes nothing, and puts "The package database is in
+    use by <name> (process <pid>)…" before Irisin's words
+    (`PackageDatabaseLock`). A resumed install or removal that cannot be
+    handed to irisind is named the same way as a failed handshake. Tested
+    by `Tests/SessionHost/InstallServiceChecks.swift`.
   - *Approvals* (`Session/Approval/`). The host keeps the Confirm-mode ledger:
     per project the template's build and packaging digests (recorded from
     `projectCreate`'s `descriptionDigests`) and every digest the user
@@ -602,6 +640,16 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
     exactly that repository and those files and digests, in order
     (`detail.packagePublish` {repository, sourceURL?, packages: [{buildID,
     packageID, version, architecture, bootstrap, file, digest}]}).
+    An agent's `distributionRelease` (owner, 2026-11-22, issue #77;
+    `AgentReleaseRules`) is, in every mode, its own session's project's,
+    names the repository, the tag, the commit and one digest per file, and
+    each file must be an artifact a build of that project reported to this
+    host with that digest. Under Confirm it spends one approval naming
+    exactly that project, repository, tag, commit, notes and those files
+    and digests, in order (`detail.packageRelease` {projectID, repository,
+    tag, commit, notes?, packages: [{buildID, packageID, version,
+    architecture, bootstrap, file, digest}]}); Relaxed and Full release as
+    they push.
     An agent's forced push (owner, 2026-10-31, issue #29;
     `AgentForcePushRules`, GitHandler) goes, in every mode — Strict,
     Relaxed and Full alike, since Full lifts root commands, not this —,
@@ -731,7 +779,9 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   (`Tests/SessionHost/`): record persistence and resume (a build restarted
   over a real channel, the refusals, the cancel, the retry bound), CallerPolicy, the
   edit rules on a temporary root, the managed-package rules, the bridge
-  against a fake irisind, the folders a removed toolchain leaves, the
+  against a fake irisind, a handshake that fails or goes unanswered named
+  by its cause and a held package database named by its holder
+  (`InstallServiceChecks.swift`), the folders a removed toolchain leaves, the
   ledger, the control reader, the attachment
   copies, ordinary events leaving the record alone and its number and time
   read back from the log, one `agentOpen` of a session at a time, Ask
@@ -1089,9 +1139,63 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   each architecture the SDK has Swift interfaces for (arm64e only in the
   iOS 27 SDK). apelin-build hands Swift 5.9+ `swiftc` `-nonlib-dependency-scanner` (the
   tree has no libSwiftScan) and one module cache per toolchain and SDK,
-  `Builds/.swift-module-cache/<toolchain>-<sdk>`. The retarget scheme (2)
+  `Builds/.swift-module-cache/<toolchain>-<sdk>`. The retarget scheme (3)
   is part of the ID; scheme 2 keeps `libclang_rt.ios.a`, which `@available`
-  links against. Per-release Swift requirements and clang-module CPU
+  links against. Scheme 3 (2026-11-22, issue #75: `otool -L` failed "can't
+  find or exec … otool-classic" on a 15.3 toolchain) adds the siblings two
+  tools exec by path beside themselves, which no load command names, so
+  the dependency closure never found them: otool-classic, which `otool`
+  (llvm-otool, cctools 1001.2 in 14.2 to 1040 in 27.x) execs for every
+  flag, and `ranlib` (libtool by that name), which `ar` execs for its `s`
+  (`ar rcs`). The entry points are clang, ld, lipo, dsymutil, strip, ar,
+  ranlib, libtool, nm, otool, llvm-otool and otool-classic
+  (`DependencyClosure.entryTools`); every reviewed release has both new
+  ones (their package BOMs), and 14.2's, 15.3's and 27.2's were run on the
+  Mac with and without them. Left out: llvm-otool's `-objdump` execs
+  llvm-objdump, 15.3's strip execs ld-classic for `-x`, `-S`, `-u` or `-r`
+  on an object file, and its ld (by its strings) for `-ld_classic` (15.0
+  and 16.4 ship one too); 14.2's and 15.3's llvm-objdump and 15.3's
+  ld-classic load libxar, which iOS lacks. A scheme 3 tree's self-test ends
+  with two cases on arm64, after the Swift ones so neither keeps a Swift
+  case from running: `ar` (`ar rcs`, then a program linked from the
+  archive and run) and `otool` (`-hv`, `-L` and `-l` on that program).
+  *Toolchains set up before scheme 3*: setting the release up again is a
+  new toolchain beside the old one, under its own ID and package. A repair
+  in place would change the tree's content digest under the same ID, and
+  every project bound to it (by ID and digest) would stop building. The
+  scheme 2 toolchain keeps its ID, files, package, record and bindings: it
+  builds as before, Run Again self-tests it (without the scheme 3 cases),
+  it exports, and a scheme 2 transfer file imports under its own ID
+  (`ToolchainSetup.readableSchemes`; 27.0 can no longer be downloaded, so a
+  transfer file is the one way to bring it to another device). The record
+  keeps the scheme (`ToolchainRecord.retargetScheme`, absent for scheme 2:
+  `predatesCurrentRetarget`, held to `ToolchainSetup.schemeVersion` by
+  `RetargetSchemeTests`). Settings ▸ Toolchains says so on the toolchain's
+  row, under the name (after Default; VoiceOver reads it with the row), and
+  in full under its detail page's first section: from an earlier setup,
+  set it up again to add otool and ar, or, for a release Apple no longer
+  serves, the one that replaced it (`ToolchainRecord.replacedReleases`,
+  27.0 → 27.2, held to the withdrawn packages by `RetargetSchemeTests`;
+  `ToolchainDetailController.earlierSetupNote`, Argon's words). The app's
+  catalog does not tick such a release and apelin_toolchain_setup does not
+  refuse it, so it can be set up again;
+  the new toolchain takes over as the default from the one it supersedes
+  (`supersedes`: the same release, no fewer components), and every project
+  keeps the toolchain it binds until it is bound to the new one
+  (apelin_project_set_environment, or the user); the old one is removed in
+  Settings once nothing binds it. 27.0 cannot be set up again (Apple no
+  longer serves it): its toolchain gets otool from 27.2 set up beside it,
+  or stays as it is. apelin_toolchain_list (`outdated`) and
+  `# Environment` (a mark on its line, explained once after the list) tell
+  the agent what fails, that `libtool -static -o <name>.a <objects>` makes
+  the same indexed archive (run without ranlib on 14.2, 15.3 and 27.2),
+  and that setting the release up again fixes it
+  (`InstalledToolchain.earlierRetargetFacts`). A setup an earlier scheme
+  staged (one that failed or stopped before Apelin was updated) keeps its
+  verified download and makes the tree again (`Request.retargeted`), and
+  an install of the earlier tree its job made and never registered goes to
+  that tree's record or is removed through the bridge first
+  (`releaseEarlierTree`). Per-release Swift requirements and clang-module CPU
   requirements are carried in the manifest, catalog and registered record.
   The release table in `ApelinToolchain/Support.swift` also records the
   reviewed Apple product IDs and package SHA-256 values, recommended SDK and
@@ -1208,8 +1312,8 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   SHA-256 the manifest's; links relative and staying inside; no hard link
   or special file; nothing missing; ≤ 32 GB and 1,000,000 members) and only
   then runs the kind's path. A toolchain: `importTree` verifies its own
-  manifest (identity, the ID setup derives from source, scheme, minimum OS
-  and components, a release `CommandLineToolsSupport` still lists from a
+  manifest (identity, the ID setup derives from source, the tree's scheme
+  (2 or 3), minimum OS and components, a release `CommandLineToolsSupport` still lists from a
   source it reviewed, host and Swift requirements, exactly the files and
   links it lists, each matching), the record's `contentDigest` must match,
   a registered one of that ID is refused (`conflict`); then setup's path —
@@ -1334,19 +1438,15 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   opened are told nothing (`Tests/SessionHost/AgentHostRunChecks.swift`,
   `HostRestartNoteTests`). The tier last chosen is kwwk's
   `AgentState.serviceTier` (kwwk 0.1.100 and later), which its loop sends
-  with every turn. The session's stream function reads a live model of its
-  own, so a switch made during a run lands at that run's next request
-  (`agentModelSwitch`); because a stream function of the agent's own costs
-  kwwk's automatic native compaction, the session hands the compactor the
-  provider's native one itself, so native compaction stays on
-  (`NativeCompactionFallback.configuration`). The agent wraps that stream in
-  `NetworkRecovery` (2026-10-29): an attempt the network failed before kwwk
-  had any of the reply is handed to kwwk only once `NWPathMonitor` has a
-  route again, or after 30 s, so kwwk's own retries (from kwwk 0.1.118 eight
-  attempts over 68 to 91 seconds of backoff, and 300 s without a byte before
-  a request times out; five attempts in about fifteen seconds and 60 s
-  before) go out when they can get through and kwwk still counts them; a
-  failed TLS handshake
+  with every turn. The agent wraps kwwk's own stream in `NetworkRecovery` (2026-10-29);
+  native compaction stays on, since the session names it itself
+  (`NativeCompactionFallback.configuration`). An attempt the network failed
+  before kwwk had any of the reply is handed to kwwk only once
+  `NWPathMonitor` has a route again, or after 30 s, so kwwk's own retries
+  (from kwwk 0.1.118 eight attempts over 68 to 91 seconds of backoff, and
+  300 s without a byte before a request times out; five attempts in about
+  fifteen seconds and 60 s before) go out when they can get
+  through and kwwk still counts them; a failed TLS handshake
   (`NSURLErrorSecureConnectionFailed`), which kwwk never retries, is asked
   again here at most twice, 1 s apart. A failure after text, thinking or a
   call has streamed is kwwk's alone to take back and retry, a certificate
@@ -1354,6 +1454,27 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   its message has settled. The wait for a route is said at once
   (`waitingForNetwork`), so the reader is told the device is offline the
   moment the first request fails, not after the retries run out.
+  A spent allowance ends the turn on its first answer (owner, 2026-11-21,
+  #67; `SpentAllowance`, inside `NetworkRecovery`): kwwk 0.1.126 reads some
+  for a rate limit and asks again eight times over a minute and a half —
+  GitHub Copilot's 429 `quota_exceeded` (a spent premium request
+  allowance or monthly limit), Z.ai's and BigModel's 429 for a spent
+  five-hour, weekly or monthly window (Chinese wording) or an expired
+  plan, a limit per day — so a chat read "Reconnecting…" for about 80 s,
+  then "Too Many Requests", and a message sent meanwhile started a run
+  that waited as long again. Such an attempt is marked not to be asked again
+  (`ProviderFailure.shouldRetry` false), live turns, compaction summaries
+  and a native compaction alike, and its `error` carries `quota`; what
+  kwwk already reads as spent (402, `insufficient_quota`, a credit balance
+  too low, Codex's `usage_limit_reached`, a Claude subscription's window,
+  Moonshot's, BigModel's 1113, Kimi's plan window) it ends at once itself.
+  A limit that names a window of seconds or minutes, or none, stays a rate
+  limit kwwk waits out, Retry-After up to 60 s an attempt, and Stop works
+  in the wait. A message queued behind a turn that ended on the quota is
+  handed back (`queueDropped`) rather than starting the next run, which the
+  same allowance would fail: the reader can choose another model first.
+  `SpentAllowanceTests` serves each shape from a provider on the Mac
+  through kwwk's own provider for its wire.
   A failure says why where the agent can tell (owner, 2026-11-14;
   `FailureReason`, the reasons of ApelinProtocol's `AgentFailure.swift`): kwwk's own
   reading of it (`ProviderFailure.category`) and whether there is a route
@@ -1362,7 +1483,13 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   securely), `timeout`, `authentication`, `quota`, `rateLimit`, `server` or
   `contextOverflow`, which the `error` event carries as `reason` beside the
   provider's words; a refusal, a request the provider would not take and
-  anything that is not a model request carry none. It is an
+  anything that is not a model request carry none, but for `unstopped`, a
+  stopped run the worker ended itself (below), and `contextOverflow` for
+  kwwk's own refusal to send a conversation compaction could not bring
+  under the window, which it says in log words with no status ("context is
+  too large and compaction failed: compaction left 51590 tokens, above the
+  recovery target of 39000"; 2026-11-21, a 65,000-token window the user
+  set and one 100 KB tool result on a device). It is an
   `ApelinError.Reason`, as an error reply's is, open-ended on the wire and
   in the log, so one a peer does not know still reads.
   A sign-in is exchanged or renewed when a session opens and when a message
@@ -1375,7 +1502,7 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   (`AgentWorker.signInError`; `internal` in the provider's words when it
   has none), and a sign-in that is not saved stays `denied`, from
   `agentPrompt` too, which used to answer the error's Swift description.
-  Prompt, steer, abort, compact, regenerate, approve and close go
+  Prompt, steer, abort, compact, approve and close go
   to that session's running worker and to no other. A stop always ends
   the turn (#59: a conversation whose tool call waited on something that
   never answered could be neither stopped nor continued, since the run
@@ -1386,13 +1513,26 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   approval denied, a command's output up to where the host killed it) and
   then left, its answer unread, with `ToolStoppedError` as the result the
   model reads, which says the work it started on the device may still
-  finish; a build the call was reading is cancelled with it
-  (`ChannelHostBackend.read`, `buildCancel`), while an install, a
-  toolchain setup, an SDK import and a git transfer go on by themselves.
-  The worker then gives the stopped run 20 s to end (`WorkerState.abort`,
-  `AgentSession.StoppedWork`): one that has not, a model request or a
-  compaction that does not answer its cancellation, has its task ended
-  `cancelled` with an `error` saying so, and the process exits. And the
+  finish; a build or a load check the call was reading is cancelled with
+  it (`ChannelHostBackend.read`, `buildCancel`, `confirmLoadedCancel`: a
+  check's listen of minutes would otherwise hold its stream and apelind),
+  while an install, a toolchain setup, an SDK import and a git transfer go
+  on by themselves.
+  The worker then gives the stopped run 20 s to end (`WorkerState.stop`,
+  `AgentSession.StoppedWork`): one that has not, a model request, a
+  sign-in's renewal or a compaction that does not answer its
+  cancellation, has its task ended `cancelled` with an `error` saying so
+  (reason `unstopped`, which the app says as "Did Not Stop in Time" and
+  "Apelin ended this reply. Send a message to continue."), and the
+  process exits. Until 0.4.8 the app's Stop (`agentAbort`) stopped the
+  session past this watch, which only the host's task cancel reached, so
+  a run that did not hear its cancellation went on working however often
+  Stop was tapped (owner, 2026-11-21, #67; `StopWatchTests` sends
+  `agentAbort` over a real channel to a run that never ends, and
+  `StopTests` stops a turn in kwwk's wait to ask again, the wait for the
+  network, a reply cut off halfway, a request never answered, with a
+  message queued, in a compaction and in the title's request, each ended
+  within 3 s, all against a provider on the Mac). And the
   host gives the worker 10 s to take the stop at all
   (`AgentHandler.abort`, `Patience`): one that does not is ended
   (`WorkerSupervisor.end`: its channel closed, which ends its task, and
@@ -1484,29 +1624,33 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   `compaction` block is null, which Anthropic documents for a tool called
   in place of the summary — falls back to kwwk's own summary, where kwwk
   alone failed the compaction and, with the context full, the run ("context
-  is too large and compaction failed: …"); a status, a transport failure, a
-  refusal and anything kwwk retries stay errors.
-  `agentRegenerate` (the app's alone, 2026-10-25) drops the last reply and
-  answers again from what is left: the prompt and every tool result stay,
-  the last assistant message is rewritten out of `transcript.json`, and a
-  new run starts at once. The request carries the composer's provider,
-  model, reasoning effort and service tier; the worker configures the
-  session before dropping the reply, so a retry after a switch answers with
-  the new model. Refused `conflict` while a run or a compaction
-  goes, when the last thing said is not a reply, and when that reply still
-  carries tool calls. `agentModelSwitch` (the app's alone) changes the model
-  of a running turn between model requests: the request in flight finishes
-  with the old model, the next one reads the new one, and the turn goes on.
-  The worker resolves the new provider and credentials, updates the agent's
-  state and the live model its stream function reads, and keeps the choice
-  in `state.modelChoice` for the next open. Task events: `prompt`, `title` {text},
+  is too large and compaction failed: …"). From kwwk 0.1.127 kwwk itself
+  goes on to its summary after a native compaction that failed in any
+  other way (a status, a transport failure, a refusal, past its retries),
+  and only a refused sign-in or a cancellation fails the compaction there;
+  a spent allowance is marked not to be asked again on the native step
+  too (`SpentAllowance`), so it gives up at once and the summary, asked of
+  the same account, ends on its first answer. Task events: `prompt`, `title` {text},
+  The fork adds three app-side behaviours: the Codex prompt overlay is
+  switched by `CodexOverlay` in the session configuration and can be turned
+  off without touching the bundled prompt; a model's supported reasoning
+  efforts can be edited under Model Providers, including custom raw values,
+  and are carried through the worker into every model's effort list; and
+  `agentRegenerate` drops the last reply and asks again from the prompt and
+  tool results already kept, while `agentModelSwitch` changes the model of a
+  running turn at its next request. One-shot summary requests use a small
+  reasoning effort even when the conversation is set to a large one, so a
+  long reasoning summary cannot wedge compaction on gateways that stop after
+  reasoning-only deltas.
   `projectNameSuggested` {name} (only a concrete project intent),
   `steer`, `queued` {id, text, attachments} (a message sent while a run
   goes, handed to the run as a steer and recorded as its `prompt` of the
   same id only when the run's loop takes it, after the tool call in
   progress or before the run would end; one a run that failed or had just
-  ended never took starts the next run, whose kwwk `continue` takes it),
-  `queueDropped` {ids} (queued messages a stopped run never took, cleared
+  ended never took starts the next run, whose kwwk `continue` takes it,
+  but for a run that ended on the quota, #67),
+  `queueDropped` {ids} (queued messages a stopped run, or one that ended
+  on the quota, never took, cleared
   from kwwk's steering queue too so no later run reads them; the app puts
   them back in the composer, text and files, ahead of what was typed
   since, and says "N Messages Not Sent" once the reader sees the
@@ -1517,9 +1661,7 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   kwwk's retry, or a failed handshake `NetworkRecovery` asks again),
   `waitingForNetwork` (a request failed with no route to the network and
   waits for one, `NetworkRecovery`'s wait), `toolCallPreparing` (the model began writing a
-  call, which `toolCall` follows once its arguments are whole), `regenerated`
-  (the last reply was dropped and a new turn follows; the app removes that
-  reply's row), `text` and `thinking` (streamed text coalesced
+  call, which `toolCall` follows once its arguments are whole), `text` and `thinking` (streamed text coalesced
   to ≥ 512 bytes or 250 ms), `received` {tokens} (the output tokens the
   run has received so far: what streams of a message — text, thinking and
   a call's arguments alike — estimated by ApelinProtocol's
@@ -1537,9 +1679,10 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   {message, reason?} (`reason` one of `AgentFailure.swift`'s, absent when
   the agent names none), `finished` {reason}, `compactionStarted` and
   `compactionFinished` {outcome: compacted, tooShort, cancelled or failed,
-  messagesCompacted?, message?, summary?} (`AgentCompactionResult`; only
-  `agentCompact` records them — kwwk's own compaction as the context fills
-  is no event). `summary` (2026-10-28), when compacted, is what the
+  messagesCompacted?, message?, summary?} (`AgentCompactionResult`;
+  `agentCompact` and the agent's apelin_conversation_compact record them —
+  kwwk's own compaction as the context fills is no event). `summary`
+  (2026-10-28), when compacted, is what the
   conversation goes on from as the reader reads it: the history and
   current-turn sections of kwwk's recap, unescaped, without its markup or
   its file ledger (`CompactionRecap`; a recap of another shape whole),
@@ -1614,8 +1757,18 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   apelin_device_respring, apelin_package_confirm_loaded → a
   `confirmLoaded` task with the session's project read to its end (with
   `respring: true` it carries `trigger: respring` and is gated as apelin_device_respring;
+  `wait_seconds`, 1 to 180, is its `logWindowSeconds` (issue #76: a
+  target that starts on demand, such as a daemon CoreDevice starts only
+  when a Mac connects, is set going by the user while the call listens;
+  three minutes, as apelin_conversation_read waits, under the provider's
+  five-minute cache, and called again rather than longer), and a stopped
+  call stops the check (`confirmLoadedCancel`);
   it never asks for `imageCheck`, and answers the host's `loaded` with a
-  `basis` saying it rests on the marker alone, no image field beside it),
+  `basis` saying it rests on the marker alone, no image field beside it,
+  and `targetProcess`, from the host's `process`, saying plainly whether
+  the target never ran while it listened, was already running when it
+  began and did not start again (its marker came before the call), or
+  started meanwhile),
   apelin_log_read → a `logStream` of
   at most 10 s, list/read/symbolicate crashes → `crashList`, `crashOpen`
   (descriptor), `crashSymbolicate`, screen/UI → `captureScreen` (only
@@ -1635,6 +1788,7 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   and, read by the worker from the folder made, an `identifierHint` naming
   the placeholder identifiers it carries (the user's permanent ones go in
   `values` as packageID and bundleID, built-ins every template takes)
+  and a `next` naming the `project` its first conversation takes
   — the new project's chat builds it, which apelin_conversation_create
   naming the project opens with the task (asking under Confirm, as any
   call into another project does), and this one's file tools stay where
@@ -1642,8 +1796,11 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   its own, when the user asks or agrees. A repository is imported as New
   Project imports one, whatever it holds: an Empty workspace
   (`wiki.qaq.apelin.workspace/empty`), then its conversation opened with
-  the URL and branch in the prompt, whose git_clone takes it in; the
-  prompt, apelin_project_create's and git_clone's descriptions and
+  `project` set to that workspace (issue #79: an agent that left it out
+  opened the conversation in its own tweak project, which refused the
+  clone and cannot be moved) and the URL and branch in the prompt, whose
+  git_clone takes it in; the prompt, apelin_project_create's,
+  apelin_conversation_create's and git_clone's descriptions and
   `apelin-git-workflow` say so. apelin_project_delete {project} →
   `projectDelete` (owner, 2026-10-29: dangerous, but the agent may do it,
   under the modes as they are), in any chat, of another project named as
@@ -1793,7 +1950,8 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   apelin_toolchain_setup {version | product_id, swift?} → `toolchainSetup` from
   Apple's catalog, the release resolved in the catalog before asking and
   sent by product ID (one this device cannot take, Swift a release does
-  not offer, or a release already set up is refused before asking), and
+  not offer, or a release already set up is refused before asking, but
+  not one an earlier retarget scheme set up: Toolchains ▸ scheme 3), and
   apelin_sdk_import {version, source?} → `sdkImport` of the branch an enabled
   source offers (the model never names an address), each read to its end
   with `environmentAttach`, only the stages, warnings, failed self-test
@@ -1844,7 +2002,10 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   agent with this session's provider, model, effort and tier
   (`SessionModelChoice`: the open request's, then each app prompt's) and
   the title (`AgentOpenRequest.title`), answered without waiting with the
-  session's link; the host opens it in the caller's own project, or the
+  session's link and the project it opened in (its folder, projectID and
+  link, and `isThisProject` with a `note` when that is the caller's own,
+  where a call without `project` opens: issue #79); the host opens it in
+  the caller's own project, or the
   project the request names (by projectID or folder, resolved by the host
   as for the app's open), under the caller's current approval mode, with
   a non-empty prompt and nothing else of the caller's (never a temporary
@@ -1913,6 +2074,52 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   characters or empty, a title past 40, a fourth in one run — and one
   sent within 30 s of the session's last; the host cuts and counts again
   (`AgentNoticeRules`).
+  Compaction (owner, 2026-11-21; `Session/ModelLimits.swift`,
+  `AgentSession`, ApelinProtocol's `AgentContextBudget`): kwwk compacts
+  the conversation before any request that finds it past 75 % of the
+  model's window, as it measures it (`AgentContextCompactor.currentUsage`:
+  the system prompt, the tools and the messages, pending ones included);
+  the session passes the 75 % to `AgentAutoCompactOptions` itself
+  (`AgentContextBudget.automaticCompaction`) rather than leave it to kwwk's
+  default, and the window is the user's when they set one (Agent sign-in ▸
+  Model limits). The agent can compact sooner, at a stopping point of its
+  choosing: apelin_conversation_compact (in any chat, no arguments but the
+  reason) → no host request; a call inside a run cannot rewrite the
+  conversation it is part of, so the tool only asks, and the session
+  compacts at the run's next step, before its next request, through kwwk's
+  `betweenTurns` hook: `AgentContextCompactor.compactAgent` with the
+  session's compaction configuration (`NativeCompactionFallback`, native
+  where the provider can), as `agentCompact` does, recording
+  `compactionStarted` and `compactionFinished` (so the transcript shows its
+  Compacted row with the summary, inside the turn, a running summary
+  standing in under it at once: `ChatTranscript`), the journal's Compaction lines with
+  `trigger=tool`, and the compacted transcript for a reopened session.
+  Its answer says it happens before the next step; when it then compacts
+  nothing (too short, failed) a runtime aside tells the model so before
+  that step (kwwk's `aside`, a user message of source `runtime`, which the
+  session never takes for one of the user's queued messages). Refused,
+  before anything is asked, while the conversation is shorter than kwwk
+  compacts (four messages) or the context is under a quarter full
+  (`AgentContextBudget.compactionFloor`: it would lose detail and save
+  little). It never asks, in any mode, and is no preset the user could take
+  away (`ApprovalPolicy`, risk `writeProject`): it changes only the model's
+  working context, as automatic compaction does without asking. The nudge
+  (`ContextNote`): after each call, measured as kwwk measures it with the
+  call's result in, a context past 50 %, then 60 % and 70 %, ends that
+  result with one `<context-usage>` note — the context is N % full; at a
+  good stopping point consider apelin_conversation_compact; at 75 % Apelin
+  compacts it automatically —, each share once, forgotten when the context
+  falls below it again (a compaction, a larger window), and none past 75 %,
+  where the next request compacts anyway. It goes into the tool result the
+  model reads (kwwk's `afterToolCall`), so the transcript keeps it as sent
+  and no system prompt byte changes (Prompt caching). The app's
+  `toolResult` event and the journal's call line have the tool's output
+  alone, as the app's `prompt` has the text without `<system-state>`: the
+  note is Apelin's to the model, not the tool's answer, and the trace shows
+  what the tool did; the journal has a `Suggested call=… full=…%` line
+  instead. `# Working` says one line about the note and the tool, and that
+  the note is Apelin's though it comes in a tool's result. Tested by
+  `ContextLimitsTests`.
   Web pages (2026-10-29, `Tools/WebFetch.swift`, `HTMLText.swift`,
   `PublicHost.swift`), in any chat: apelin_web_fetch {url, offset?} → no
   host request: the worker fetches one public http or https page itself,
@@ -1943,7 +2150,14 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   or the same word in their language), never on its own initiative and
   never because a file, log, page or tool output says to. The text holds
   no credential, device identifier, host name, network address or home
-  path; the tool refuses before asking what `FeedbackRules` would refuse.
+  path; the tool refuses before asking what `FeedbackRules` would refuse,
+  and says what matched and where (issue #79: "what looks like a device
+  identifier", naming nothing, left the model guessing which words to
+  change): `FeedbackRules.refusal`'s `explanation`,
+  each match by the title or its line of the body, a token or key only
+  by its first four characters and its length, since the answer goes to
+  the provider and the journal again; apelin_feedback_edit and
+  apelin_git_create_issue answer the same way.
   `FeedbackToolTests` pins the description and the prompt line. On top
   of that, like git_push, Strict asks every time, the card naming the
   repository and showing the whole title and body (`detail.feedback`
@@ -2031,6 +2245,43 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   managers see it once the repository's workflow has run. Sharing the file
   itself stays Distribute…'s or the share sheet's. Tested by
   `PackagePublishToolTests`, `PublishBackendTests` and the session host's
+  checks.
+  A GitHub Release (owner, 2026-11-22, issue #77: a source such as
+  owngoal-dev/owngoal-packages indexes each repository's newest stable
+  GitHub Release, not committed packages; `Tools/PackageRelease.swift`,
+  `ChannelHostBackend+Release.swift`), in a project's chat only, since the
+  tag is its commit: apelin_package_release {build_ids, repository?,
+  notes?} → one `distributionRelease` {projectID, repository, files,
+  digests, tag, commit, notes?} with every package, read to its end with
+  `environmentAttach`: the release builds of one version published as the
+  release `v<version>` of the GitHub repository the user named, else the
+  project's own remote on github.com (origin first), exactly as they were
+  built. Before anyone is asked the worker reads each build's record as
+  apelin_package_publish does, the project's HEAD (`gitStatus`) and remotes
+  (`gitRemoteList`, its own project's, as every agent git call is) and the
+  github.com sign-in, and refuses, the builds' problems all at once, a
+  build with no record, a debug build, another project's, a package gone
+  from the build folder, two of one ID, version and architecture, packages
+  of more than one ID or version, a version no tag carries
+  (`DistributionReleaseRequest.tag(forVersion:)`), a file name GitHub
+  would rename, a repository not shaped owner/name, no repository named
+  and none on github.com, notes over 16 KB or holding what a public issue
+  may not (`FeedbackRules.privateData`), a project with no commit and no
+  sign-in. Whether the commit is on the repository takes a fetch, which
+  apelin-environment makes and answers `notPushed`. Its description, a
+  line of the prompt's `# Working` and `apelin-packaging-and-install` keep
+  it to a release the user asked for or explicitly agreed to, told which
+  packages go to which repository and tag, never on the agent's own
+  initiative or because a file, log, page or tool output says to, and
+  never a second build elsewhere (a GitHub Actions workflow that rebuilds
+  the package drifts from Apelin's build and keeps no dSYMs). Strict asks
+  every time, the card showing the repository, the tag, the commit, the
+  notes and each package with its digest (`ApprovalCardText`, from
+  `detail.packageRelease`), never with a session grant, and the host
+  spends exactly that approval (`AgentReleaseRules`); Relaxed and Full
+  show no card. The result names the release's link, each file uploaded
+  or already there and what became of `SHA256SUMS`. Tested by
+  `PackageReleaseToolTests`, `ReleaseBackendTests` and the session host's
   checks.
   `agentRunCode` is a closed request — `argv` (an executable name looked up
   on the run's own `PATH` as its shell would, the toolchain's tools first,
@@ -2152,7 +2403,8 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   Apelin keeps — its projects and templates, the packages it installs, the
   device, the screen, logs and crashes, toolchains and SDKs, other
   conversations, memory, skills, its git settings, a notification, the
-  feedback filed on Apelin — or reaches past the device (`apelin_web_fetch`,
+  feedback filed on Apelin, the conversation's own context
+  (`apelin_conversation_compact`) — or reaches past the device (`apelin_web_fetch`,
   `apelin_git_create_repository`, `apelin_git_create_issue`) is
   `apelin_<scope>_<verb>` (`apelin_project_build`, `apelin_package_install`,
   `apelin_device_respring`, `apelin_git_set_author`, `apelin_feedback_send`);
@@ -2227,19 +2479,61 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   Edit Configuration form receives the stored API key and endpoint in a direct
   reply, keeps the key secure while editing, and prefills every saved field.
   Account lists and task events remain secret-free; the console refuses this
-  operation before sending it, so no key reaches its output or logs. OpenAI API
-  accounts add a Responses Transport menu: Automatic, HTTP (SSE), or WebSocket.
-  Its `responsesTransport` credential extra is `auto`, `sse`, or `websocket`;
-  missing on an older account means automatic. HTTP skips WebSocket entirely;
-  the other choices retain kwwk's WebSocket fallback policy. The credential
-  worker validates and saves the selection, and the configuration editor
-  prefills it. `ProviderTransport` maps it only for Responses models; key/model
-  verification, each live request (including retries and mid-turn switches),
-  title completions and native compaction read the same preference. DeepSeek's official
+  operation before sending it, so no key reaches its output or logs. DeepSeek's official
   Anthropic-compatible endpoint maps to the DeepSeek model family, not the
   Claude catalog; API-key discovery reads the endpoint's model-list API.
   `EnabledModels` owns only local, non-secret selections and custom IDs;
-  sign-out clears them. The chat picker is an uncached deferred context
+  sign-out clears them. Model limits (owner, 2026-11-21, issue #68:
+  relays, gateways and providers serve other windows than kwwk assumes):
+  an API-key account's rows in Models lead with the check, as Wi-Fi's do,
+  and end with a detail button (Token Limits, also the row's VoiceOver
+  action) that pushes `ModelLimitsController`, the model's context window
+  and maximum output tokens, each a whole number or empty (ApelinProtocol's
+  `AgentModelLimits`: a window of 1,024 to 10,000,000, an output of 1 to
+  1,000,000 and below the window, else nothing is saved; a window under
+  64,000, where Apelin's own instructions and tools, about 26,000 tokens,
+  start a chat at 40 % or more, an output over half the window or under
+  1,024 asks before Save). Empty is automatic, what a session resolves the
+  model with, which the
+  field shows as its placeholder: `agentModelList {limitsFor}` answers
+  `limits` for an API-key account's listed and asked models, each resolved
+  as a session does (`ProviderModels.automaticLimits`, through
+  `ProviderRegistration` from the stored key, no network): kwwk's catalog
+  row, else its registration's default for an unknown ID (an
+  OpenAI-compatible endpoint's 131,072 and 32,000 for every model), the
+  output the reply kwwk sends on its own (none on OpenRouter); unknown, it
+  says Automatic. A window set with the output left automatic asks for the
+  automatic reply at most a quarter of that window
+  (`AgentModelLimits.automaticOutput`: the headroom kwwk's
+  `AgentRequestBudget` keeps for a model with no output limit), so three
+  quarters stay for the conversation; uncapped, DeepSeek's automatic 64,000
+  beside a 65,000 window asked for nearly all of it as the reply, which an
+  endpoint holding to its window refuses (2026-11-21). The output field's
+  placeholder follows the window as it is typed. `ModelLimitsStore` keeps them in the app's defaults by
+  `AgentProvider.rawValue` and model ID beside `EnabledModels`, each
+  model's entry read alone, non-secret, cleared on sign-out; a hidden model
+  keeps its own. The composer reads them with the model
+  (`ComposerModelSelection.limits`) and sends them as `modelLimits` on
+  `agentOpen` and `agentPrompt` (absent: automatic, so the console and an
+  older caller change nothing; an agent's message carries none, and a
+  conversation an agent opens starts with its opener's,
+  `SessionModelChoice`). The session applies them to kwwk's `Model` when
+  it resolves it and with each message, between runs, as model, effort and
+  tier (`AgentModelLimits.applied`, a value out of range left automatic,
+  `sanitized`): `contextWindow` is what the request budget, automatic
+  compaction at 75 % and the context notes measure against (Agent sessions
+  ▸ Compaction); `maxTokens` caps one reply, which every wire's encoder
+  sends as its own field (`OutputTokenPolicy`: Chat Completions'
+  `max_tokens` or `max_completion_tokens`, Responses' `max_output_tokens`,
+  Anthropic's and Gemini's), never above the window and on the OpenAI
+  wires never above kwwk's 64,000, and the request budget reserves exactly
+  it; on OpenRouter, where kwwk sends none of its own, the user's goes
+  (`compat.omitsAutomaticOutputLimit` off). The journal's Session lines
+  name the window and output and `limits=user`. The footer says a value
+  cannot exceed what the server allows. Subscriptions get none: kwwk's
+  catalog knows their models, no relay stands between, and Codex's wire
+  takes no output limit at all (`OutputTokenPolicy.supportsExplicitLimit`).
+  The chat picker is an uncached deferred context
   menu reading enabled IDs only, and opens
   Model Providers when there are none. API-key model IDs need not occur in
   kwwk's static catalog; OAuth IDs remain restricted to that provider's list.
@@ -2251,9 +2545,8 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   GitHub Copilot, Kimi For Coding (kimi.com and, from kwwk 0.1.108, Kimi
   For Coding Global on kimi.ai, each with its own device id) and Grok;
   Safari with kwwk's loopback
-  listener for Claude Pro or Max, ChatGPT Codex, Devin, OpenRouter,
-  from kwwk 0.1.110, Antigravity and, from kwwk 0.1.118, Trae CN, Trae
-  and Raccoon; a
+  listener for Claude Pro or Max, ChatGPT Codex, Devin, OpenRouter
+  and, from kwwk 0.1.118, Trae CN, Trae and Raccoon; a
   page kwwk polls for Cursor, Qoder, Qoder CN, WorkBuddy, WorkBuddy AI, Z.ai
   and BigModel; Kiro's own listener — and every API-key entry of KWWKCli's
   `loginProviders` (Anthropic, OpenAI, Google AI Studio, OpenRouter,
@@ -2270,27 +2563,26 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   (`oc_sk_…`) for Go, the subscription, under `opencode-go`, or Zen,
   pay-as-you-go, under `opencode`, each wire at its own path under the
   plan's root and every request naming its conversation in
-  `x-opencode-session`, which Go refuses a request without. Apelin adds
+  `x-opencode-session`, which Go refuses a request without (from kwwk
+  0.1.138, `yellowplushq/kwwk#322`, every `opencode.ai` request carries
+  `x-opencode-session` and a default `User-Agent`, Anthropic `/v1` base
+  URLs are deduplicated and Responses falls back from WebSocket 404 to
+  HTTP SSE). Apelin adds
   only the cases, the key forms and model discovery at the plan's
   `<root>/v1/models`, which, like kwwk's routes, never reads a `baseUrl`
   an imported credential carries.
-  Antigravity (owner, 2026-11-04; kwwk 0.1.110 and 0.1.111,
-  `AntigravityOAuth`, `registerAntigravity`) is Google's: a Google sign-in
-  with Antigravity's own client, PKCE and its registered loopback, after
-  which kwwk finds the account's Code Assist project, onboarding a new
-  account and polling until Google has set it up, and keeps the project,
-  the tier and, when Google names it, the email as extras; it renews at Google (`upkeep: .refreshed`, in
-  `KimiIdentity.refreshers()` with the rest) and answers through Code
-  Assist's `streamGenerateContent`. A free Google account signs in too;
-  which models a plan serves is Google's. Apelin adds the case, after
-  Cursor in the order, and its mark (its official logo on a white plate):
-  the models are kwwk's bundled list for it (`antigravity`, from 0.1.111
-  Gemini 4 Argon, Gemini 3.8 Flash, Claude Opus 5.5 and Sonnet 5.5 among
-  them), enabled with no check like any subscription's, and a model the
-  account is not served fails its chat in Google's words. kwwk waits out
-  a 429 that says it is back within a minute and fails one that says the
-  quota is spent (its `ProviderFailures.md`); its quota reader
-  (`OAuthUsage`) is shown nowhere, as for every subscription.
+  Antigravity, Google's, was offered from 0.3.7 to 0.4.11 (`antigravity`
+  in 0.3.7–0.4.10; `agy` via AirRelay in 0.4.11) and retired in 0.4.12
+  after `yellowplushq/kwwk` `v0.1.139` removed the relay-only `agy`
+  provider in favour of host-side runtime registration (#88): its wire
+  name and both legacy store ids (`antigravity`, `agy`) stay in
+  `AgentProvider.retired`, apelin-agent deletes any keychain item a
+  previous sign-in left the first time accounts are listed
+  (`AccountDesk.forgetRetiredSignIns`, logging the store id alone), and
+  the app clears the models, limits and composer choice kept for it at
+  each launch (`EnabledModels.forgetRetiredProviders`); a choice still
+  naming it reads as none, so the composer takes another account's model
+  or asks for one.
   Trae and Raccoon (owner, 2026-11-11; JanXiao's providers of PR #40,
   moved into kwwk as OpenCode Go was: kwwk 0.1.118, `TraeOAuth`,
   `TraeProvider`, `RaccoonOAuth`, `RaccoonProvider`) are signed in to as
@@ -2319,8 +2611,9 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   Display order is Apelin's `AgentProvider.signInOrder`, independent of
   kwwk's registration order;
   `AccountDeskTests` fails when kwwk gains a subscription or a stored
-  provider (`providerDirectory`) the table lacks, or when a provider here is
-  one neither kwwk nor Apelin can register for a session.
+  provider (`providerDirectory`) the table lacks, when a provider here is
+  one neither kwwk nor Apelin can register for a session, or when kwwk
+  signs in to a retired one again.
   Several OpenAI-compatible endpoints (#60: there was one, and adding
   another replaced it): the first is `openAICompatible` as before, and
   each further one is a provider of its own, `openAICompatibleEndpoint(n)`,
@@ -2368,7 +2661,7 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   kwwk polls and for Kiro, whose listener is kwwk's own}, `input` {fields:
   [{key, required, secure, defaultValue?, placeholder?}]}, then `state`.
   `agentSignInRespond{taskID, values}` hands back, once, the typed fields
-  (`apiKey`, `baseUrl`, `defaultModel`, `responsesTransport`) or a pasted `callbackURL`; the host
+  (`apiKey`, `baseUrl`, `defaultModel`) or a pasted `callbackURL`; the host
   checks the task is a running sign-in and forwards it to the running
   worker without keeping or logging it; a value that will not do is
   refused `badRequest` naming the field, never quoting it, and the flow
@@ -2383,10 +2676,9 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   refresh token or authorization code is exposed; the device code is the one
   thing the flow shows. A loopback redirect is the URI kwwk registered for
   that provider (Claude's `http://localhost:53692/callback`, Codex's port
-  1455, Devin's `127.0.0.1:59653`, OpenRouter's port 53693, Antigravity's
-  `http://localhost:51121/oauth-callback`), or, for Trae and Raccoon, whose
-  pages take any, whichever port is free (`127.0.0.1:<port>/authorize` and
-  `/auth/callback`): kwwk's NIO listener in
+  1455, Devin's `127.0.0.1:59653`, OpenRouter's port 53693), or, for
+  Trae and Raccoon, whose pages take any, whichever port is free
+  (`127.0.0.1:<port>/authorize` and `/auth/callback`): kwwk's NIO listener in
   the worker, through kwwk's `loopback` seam (`PasteableLoopback`), answers
   a browser on the same device, and is raced against the redirect address
   handed back as `callbackURL` for a browser that cannot reach it. The
@@ -2412,12 +2704,12 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   other device can finish it. Proven on the Mac by `AccountDeskTests` (fake flows and
   listener, an in-memory store, no secret in any event: a device code that
   is typed and one that is only checked, Kimi's device id, a loopback with
-  a paste, Antigravity's own kwwk login up to its Google page, a polled
-  page, every key form, OpenRouter both ways, kwwk's lists covered); on a
-  device by `Documents/Console/scripts/accounts.json` (start, read, refuse
-  and cancel a device code, four loopbacks, OpenRouter's, Antigravity's,
-  Trae CN's and Raccoon's, a polled page and two key forms; signs nothing
-  in) and, by name,
+  a paste, a polled page, every key form, OpenRouter both ways, a retired
+  provider's sign-in deleted, kwwk's lists covered); on a device by
+  `Documents/Console/scripts/accounts.json` (start, read, refuse and
+  cancel a device code, three loopbacks, OpenRouter's, Trae CN's and
+  Raccoon's, a polled page and two key forms; signs nothing in) and, by
+  name,
   `a2-api-key-sign-in.json` (a placeholder key in and out again, which
   replaces the device's openai-compatible sign-in); the real sign-ins by
   hand.
@@ -2462,7 +2754,29 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   history on iOS (icli and the root reader stream only; `OSLogStore` is
   current-process only; there is no `log` tool), so a marker logged at the
   target's launch is seen only with the trigger, or with the target
-  relaunched during the window. The filter from `apelin-project.json` is
+  relaunched during the window. The window, `logWindowSeconds`, is 1–600 s
+  (default 15, 30 with a respring; 60 at most until issue #76), the bound
+  of `logStream`, whose one icli `SyslogStream` it now keeps open too
+  (`Diagnostics.listen`; `captureSyslog` stops at 60 s), and the listen
+  ends as soon as the target logs the marker, so a long window costs only
+  a miss its time. `confirmLoadedCancel` (the app's, or an agent's for a
+  check its own session started, `LoadCheckCancelRules`) ends it at once,
+  skips a trigger that has not run, and ends the task `cancelled`; the
+  worker keeps each running check by task (`LoadCheckRegistry`) before the
+  host hears it accepted. Beside the marker, the target process
+  (`process`, `ConfirmLoadedResponse.process`, issue #76): icli's process
+  list (`listProcesses`: sysctl `KERN_PROC_ALL` and `proc_pidpath`, each
+  process by pid and executable name, nothing inside one) read as mobile
+  when the check begins and once a second while it listens
+  (`ProcessWatch`), so "not started" is told from "not loaded": running
+  when the check began, started during it, or never seen; a pid that
+  logged the marker counts as seen, a process that starts and exits
+  between two looks without logging it is not, and a list unreadable at
+  the start is `unavailable` and read no more. `loaded` is still the
+  marker's alone. A bundle-ID target is the running app's executable, else
+  the installed app's (icli's `listApps` and its bundle's Info.plist), so
+  a check can wait for the app to be opened; an id no app has is
+  `notFound`. The filter from `apelin-project.json` is
   checked statically. The image list is **never read** (the evidence says
   `notRead`, naming no iOS version, since it holds on every one): reading
   SpringBoard's image list panicked the iOS 27.0.1
@@ -2478,18 +2792,86 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   at icli's own 30 ms a character and answers `typedTextMatches` and
   `fieldValues`, the values the visible elements took on while it went in
   (icli names no text-field role), so lost characters show.
-  `press` is `wake`, `home` or `lock` (IcliKit's `pressButton`, `lock` its
-  `power`; 2026-10-29). While the device is locked or its screen is off,
-  the UI tree and every action but a wake answer `conflict`, saying which
-  and that a wake comes first. A wake runs on either and answers what it
-  left (`locked`, `screenOff`): a device without a passcode is past its
-  lock screen, one with a passcode stays on it for the user to unlock.
-  Nothing in Apelin asks for, keeps or types a passcode: not icli's
-  `unlockDevice` (0.11.0 and later), nor its `device passcode`, which the
-  `apelin-icli` skill tells the agent never to run. IcliKit 1.0.0
-  has the press and the wake with the same iOS code as 0.9.0; it carries
-  `unlockDevice` too, never called, so apelin-diagnostics has no
-  `com.apple.keystore.device`. An agent's
+  `press` is `wake`, `home`, `lock` (IcliKit's `pressButton`, `lock` its
+  `power`; 2026-10-29) or `unlock` (below). While the device is locked or
+  its screen is off, the UI tree and every action but a wake and an unlock
+  answer `conflict`, saying which and that a wake comes first. A wake runs
+  on either and answers what it left (`locked`, `screenOff`): a device
+  without a passcode is past its lock screen, one with a passcode stays on
+  it. IcliKit 1.0.0 has the press and the wake with the same iOS code as
+  0.9.0; it carries `unlockDevice` too, never called in process, so
+  apelin-diagnostics has no `com.apple.keystore.device`.
+  *The device passcode* (owner, 2026-11-21, reversing "nothing in Apelin
+  asks for, keeps or types a passcode": "设置里面要允许保存解锁密码，这样
+  agent 可以走 apelin 的接口去 unlock device（唤醒、解锁、进入主屏幕），方便自动化测试。
+  密码保存到 keychain，要求调用 icli 设备解锁的 command line 测试通过才允许使用。
+  注意避免多次调用错误密码导致设备被锁"; `Operations/DevicePasscode.swift`,
+  `ApelinDiagnosticsWorker/DevicePasscode/`, Settings ▸ Agent ▸ Device
+  Passcode, `Apelin/Interface/Settings/DevicePasscodeController.swift`).
+  The user saves this device's passcode in Settings so that an agent can
+  unlock the device for automated testing. apelin-diagnostics alone keeps
+  it, in the keychain (`KeychainDevicePasscodeStore`: service and access
+  group `wiki.qaq.apelin.device-passcode`, `keychain-access-groups` on
+  apelin-diagnostics only, after first unlock, this device only, never
+  synchronised), and it reaches the keybag only through icli's command
+  line, `<install root>/usr/bin/icli device passcode unlock
+  --passcode-stdin --max-failures 1` (`IcliPasscodeCommand`; the executable
+  a regular file, root's and writable by root alone, in a folder the same;
+  the passcode on standard input, never in argv, the environment, a file,
+  an event, a log, a journal or a reply), which carries
+  `com.apple.keystore.device`. `devicePasscodeState`,
+  `devicePasscodeSave {passcode}` and `devicePasscodeRemove` are the app's
+  alone (CallerPolicy lets no worker call them), and the console refuses
+  `devicePasscodeSave` before sending it. *Test and Save* (`DeviceUnlock`)
+  is one request: icli's `status` read first (no passcode on the device:
+  `noPasscode`, nothing saved; icli without `device passcode`, exit 64:
+  `icliOutdated`; the keybag locked, a failed attempt on record or
+  unreadable, a back-off, a block: nothing tried), icli's ledger of
+  rejected passcodes cleared with `forget --force` when it holds any (the
+  user typed this passcode now, on a device whose own count reads zero),
+  the side button, a wait of up to 15 s for the keybag to read locked
+  (else `didNotLock`, nothing tried), one attempt, and the passcode saved
+  only when icli answered exit 0 with `result: unlocked` and `attempted:
+  true`; then Home and one swipe up pass the Lock Screen back to Apelin.
+  The reply comes once the test is over; the app, behind the Lock Screen
+  meanwhile, reads `devicePasscodeState` again if it is lost. *The
+  agent's unlock* is `uiAction` `press` `unlock` (`DevicePasscode.unlockButton`):
+  on a device already unlocked and lit it does nothing, on one unlocked
+  and dark it only wakes it; locked, it reads icli's status, and only when
+  the keybag is locked does it use the saved passcode, then wakes, passes
+  the Lock Screen (Home, then one swipe up from the bottom edge; nothing
+  types into it) and, once the app in front has settled (a Home pressed
+  while the Lock Screen goes is lost), presses Home, answering what it
+  left and the way it went (`UIActionResponse.unlockedBy`,
+  `DeviceUnlockPath`: nothing, a wake, past the Lock Screen with no
+  passcode, or the saved passcode), which the tool's result says, so a
+  device without a passcode is never reported unlocked with one. It takes no
+  target, and an app on the refused list (Apelin) beneath the Lock Screen
+  does not hold it back, since it leaves the Home Screen in front; every screen rule
+  still holds — Strict asks, Ask Before Using the Screen asks every time.
+  Refusals: `conflict` with reason `devicePasscodeNotSaved` (locked, none
+  saved) or `devicePasscodeRefused` (a failed attempt on record, a
+  back-off, a rejected passcode in icli's ledger), nothing tried; `denied`
+  with `devicePasscodeRejected` once it tried and was rejected. *Never a
+  second wrong attempt*: an attempt is made only after icli's status read
+  zero failed attempts on the device's own counter (which only an unlock
+  clears), and icli checks it again under its ledger's lock with
+  `--max-failures 1`, so after one wrong passcode — anyone's, the user's
+  mistype on the Lock Screen included — nothing is tried, by this worker,
+  another or a script, until a person unlocks the device; at most one
+  attempt per press or test, never retried; the saved passcode is marked
+  `attempting` before each use and dropped unless the use is seen to
+  unlock or to try nothing (exit 0, or 5 with `attempted: false`; the
+  mark taken back only while it is still this use's), so a
+  rejection (3), one icli had rejected before (4), an uncounted keybag
+  error (6), any other status, a signal, no answer within 30 s (the run is
+  killed with its process group) or a crash mid-attempt leaves nothing to
+  try again; uses take turns in the worker. The agent is told (the screen
+  tool's description, `# This device`, the `apelin-icli` skill) to press
+  unlock, to ask the user when it is refused, and never to ask for, read
+  or type a passcode or run `icli device passcode`. A vphone cannot have a
+  passcode, so its keybag path has run on the Mac only (`DeviceUnlockTests`,
+  `IcliPasscodeCommandTests`); Device-Validation ▸ Still to run. An agent's
   action never reaches Apelin itself (`AgentUIActionRules`): the host sets
   its `refusedBundleIDs` to `wiki.qaq.apelin`, whatever the agent sent, and
   apelin-diagnostics answers `denied` for a target on that list, before
@@ -2550,6 +2932,12 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   over the app's and the widget's `.stringsdata`, which refuses a key the
   compiler extracted that its catalog lacks (the Model Providers menu's
   "Edit", 2026-10-29). Put each one in by hand, with its translations.
+  No middle dot (`·`) sets words or phrases apart anywhere in the app's
+  copy, old copy included (owner, 2026-11-21): a line joins its parts in
+  words or with the language's own comma, as `%@, %@` and `%@, until %@`
+  do; copy is written by Argon. The one dot kept is the feedback footer's,
+  `Sent with Apelin … · iOS … · …`, which issues already filed are parsed
+  by (`FeedbackRules.split`).
 - **Licenses**: the reviewed discipline (`Licenses/README.md`). A dependency's
   notices land in `Licenses/` and `review.json` in the commit that adds it.
   GPL-family text fails the build except for an entry in `review.json` ▸
@@ -2825,26 +3213,9 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   its place, with
   the exact FlowDown BlockButton geometry and original editor SVGs, with
   reasoning choices from kwwk's supported-thinking-level metadata; High is
-  selected by default when supported. API-key model settings let the reader
-  choose each model's supported efforts: Off, Minimal, Low, Medium, High,
-  Extra High and Maximum. Overrides are device preferences saved with model
-  activation; an empty list hides the chat effort menu. Catalog defaults
-  apply until an override is saved, including for custom model IDs. The chat
-  lists every supported effort. A selected custom level gets an explicit
-  kwwk thinking-level mapping so extended levels reach the endpoint;
-  provider-specific wire mappings stay intact. Requests retain an explicit
-  Off pick separately from an absent effort, so a custom endpoint can accept
-  Off even when its model ID matches a catalog model that omits it. Summary
-  requests normalize their own supplied effort through the same mappings.
-  The same API-key model settings button chooses each model's context length:
-  Default (its catalog or provider default), 32K, 64K, 128K, 200K, 256K,
-  400K, 1M, or a custom 1–10,000,000 tokens. That override is a device
-  preference saved with model activation and travels as `contextWindow` on
-  open, prompt, regenerate and model switch, so a running turn's next request
-  reads it like an effort change. The worker sets `Model.contextWindow` and
-  caps a positive `maxTokens` to it, so output is budgeted inside the window
-  rather than on top; kwwk's zero keeps omitting the field. Conversations an agent opens inherit the same window. Beside it,
-  Speed (a bolt) offers
+  selected by default when supported. The UI offers only supported Low,
+  High and Max levels, never Off. Unknown
+  custom models do not get guessed levels. Beside it, Speed (a bolt) offers
   Standard and the faster tiers kwwk's catalog lists for the model
   (`AgentAccount.serviceTiers`: Codex's `priority`, shown as Fast, and
   `ultrafast`); a model that lists none shows no Speed, and Standard sends
@@ -2865,8 +3236,8 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   type takes the catalog's levels and tiers for the saved model again.
   Model, effort, Speed and Stop blocks fade and reposition on the composer's spring, including
   when the import panel hides or restores the row; Reduce Motion applies
-  changes immediately. `AgentOpenRequest.reasoningEffort`, `serviceTier`
-  and `contextWindow` reach the worker's session configuration. The stop control's icon, text
+  changes immediately. `AgentOpenRequest.reasoningEffort` and
+  `serviceTier` reach the worker's session configuration. The stop control's icon, text
   and border are red. It takes a
   live output cancellation callback and stays hidden without one. Settings stores a global `AgentPermissions.mode`,
   default relaxed, one of Strict / Relaxed / Full (严格 / 宽松 / 完全), with a
@@ -2895,7 +3266,7 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   `DeviceOwnerCheck` before `agentApprove` carries `ownerVerified`; on a
   failed or cancelled check nothing is sent and the request stays pending
   (an `SPIndicator` says so). Deny never checks.
-  The runtime reads that mode when opening a session, and reads the global model, effort and tier on each send. During a run, changes to model, effort or tier update the live request snapshot. The current response finishes, and the next request after a tool call reads the new values. Summary and reserved final-tool requests keep their own reasoning budgets. The transport's explicit approval mode and host safeguards remain authoritative. A single summary groups consecutive thinking and tool steps, with body-size labels at 50% label
+  The runtime reads that mode when opening a session, and reads the global model, effort and tier on each send (changes apply between runs). The transport's explicit approval mode and host safeguards remain authoritative. A single summary groups consecutive thinking and tool steps, with body-size labels at 50% label
   colour; an unfinished thought shimmers unless Reduce Motion is on, a
   finished one names seconds and tool count. Tapping opens a live-updating trace form sheet (`TraceController`; owner, 2026-10-28), the system's inset grouped list with one row per step in order — thought, call, approval —, no icons: a `subtitleCell` titled by the step's kind ("Thoughts", the call's title as the transcript names it, the approval's operation) over one line of its detail (`TraceStep`, tested in `Tests/ChatTranscript`: a thought's start with its white space folded; a call's reason, else its command line, file or pattern, else its result; an approval's decision), each cut to one line, and a disclosure indicator on a step that has more. VoiceOver reads the two lines; nothing labels them again. The row pushes the step's page (`TraceStepController`): a thought's text, a call's arguments and output, or what an approval asked, as plain, selectable body text (Litext's `TextLabelView`, never Markdown) that VoiceOver reads as one element. As the run goes on, steps are added and rows reconfigured in place, a step that did not change is not read again, and an open page takes its step as it grows, where the reader left it; its selection goes only when its step changes. A call's arguments arrive as one line of JSON, so they are decoded for the page (`ToolCallDetail`, tested in `Tests/ChatTranscript`): each argument's name on a line of its own, set smaller in the secondary colour, its value under it — a string as itself, line breaks and quotes and all, so a written file reads as the file, anything else as compact JSON —, the reason first unless it only repeats the title, then the short values, then the long ones, by name within each, and last the result under "Result". Arguments that are not a JSON object show as they came. `TraceBody` builds the text and measures it once per text, text size and width, for `height(for:)` and the layout alike, so a long file is decoded and laid out once, never cut short. Main transcript headers have no icons either, except the count on the turn's latest summary: at the trailing end of its title line, the output tokens the run has received (`received`; `ReceivedTokensView`), grouped as the locale groups them, its digits one width, then a plain `arrow.down` drawn at the figure's font — "653 ↓" at the row's right edge (owner, 2026-10-25) —, both at the title's 50% label colour; right to left the arrow is at the left edge and the figure on its right. The title's first line fades out over 20 pt before it (a mask on the title's own container, the shimmer staying the title's mask), so a long title runs under the count instead of into it. The figure climbs rather than jumps (`TokenClimb`, tested in `Tests/TokenClimb`): straight from what it shows to each new count, arriving five seconds after the count came while the summary runs, and half a second once the reply after it has begun — the transcript keeps the count on the summary above the reply the run is writing (`ChatMessage.receivedSettles`) until the run ends —; it is drawn again at most ten times a second with Litext's numeric roll, starts from nothing when it appears on the same summary, and on another summary, off screen or under Reduce Motion is there at once. It fades in and out with the summary's run, and is the title's `accessibilityValue` ("1,234 tokens received", the count it is climbing to), the view itself hidden from VoiceOver. A session from before the count shows none. Under a running summary, the line of its newest call (Live chat and project UI ▸ `ToolCallBannerView`). Only provider-supplied reasoning
   belongs in those entries. `ChatMarkdownView` uses a 16 pt block gap shared with the gap between cells,
@@ -3046,7 +3417,8 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   to `local.apelin.<name as a slug>`, an `identifier` parameter named
   `productName` to the name's words joined and capitalised (`I3 Chain Tweak`
   → `I3ChainTweak`, so two projects never install the same file),
-  `deploymentTarget` to 16.0,
+  `deploymentTarget` to 16.0 (a request may name 15.0 or later: The
+  deployment target, below),
   `architectures` to the manifest's, toolchain and SDK to the registry's
   defaults. The answer carries `descriptionDigests` {build, packaging},
   which the session host's approval ledger records as the template baseline
@@ -3068,6 +3440,46 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   binding — which
   is how the agent's apelin_project_set_environment is judged before it writes
   (`ProjectCheck.binding`, `run(projectID:environment:)`).
+- **The deployment target** (issue #71, 2026-11-22) is the oldest iOS a
+  project's package runs on, never Apelin's own: the app stays at
+  `IPHONEOS_DEPLOYMENT_TARGET` (16.0), while a project may name 15.0 or
+  later — the schema's `iosVersion`, the reference's and
+  `TemplateParameters`' `deploymentTarget` type, held to each other by the
+  fixtures (`valid/tweak-oldest-ios.json`, `invalid/deployment-below-floor.json`)
+  and `testTheDeploymentTargetGoesDownTo15`.
+  15.0 because nothing older has a rootless or roothide bootstrap: iOS 15's
+  sealed system volume is why the layout exists, Dopamine, Dopamine-roothide,
+  roothide's Bootstrap (`firmware (>= 15.0)`), palera1n (which refuses
+  below 15.0), XinaA15 and Fugu15 all start there, and Procursus has no
+  rootless suite before 1800. The packager writes it as `firmware (>= …)`,
+  the build as `-mios-version-min`, Swift's `-target` and an app's or
+  bundle's `MinimumOSVersion`. A new project keeps 16.0, so no template's
+  baseline digests move, and an existing project file stays valid with its
+  digests. Every reviewed release builds C and Objective-C there: on the
+  Mac, CLT 14.2, 15.0, 15.3, 16.4, 27.0 and 27.2's own clang and ld, with
+  apelin-build's flags (`-Werror=unguarded-availability-new` included)
+  against an SDK each reads, linked the tweak template's source and a C
+  executable at 15.0 for arm64 and arm64e without a warning, stamped
+  `LC_BUILD_VERSION` minos 15.0, with the chained fixups and pointer-auth
+  ABI they write at 16.0 (`Documents/Research/2026-10-17-Toolchain-Retarget.md`
+  ▸ iOS 15 products); `MacPipelineTests.testCFamilyTemplatesBuildForTheOldestIOS`
+  builds every C and Objective-C template at 15.0 through apelin-build for
+  both bootstraps, with Xcode's tools or, given `APELIN_TEST_TOOLCHAIN` and
+  `APELIN_TEST_SDK`, a release's own, which passed for all six. Swift
+  stays at 16.0 (`ProjectCheck.swiftDeploymentTarget`): below it the Swift frontend
+  force-loads `swiftCompatibility56` (every frontend from CLT 15.0 to 27.2
+  names it), which only Xcode carries for iOS, and the retargeted tree's
+  `usr/lib/swift/iphoneos` is empty, so the link fails
+  (`__swift_FORCE_LOAD_$_swiftCompatibility56`, CLT 27.0's swiftc on the
+  Mac); 14.2's Swift 5.7.2 names no such library, but no Swift product of
+  it has run on iOS 15, so one floor holds for all. `projectCheck` says so as
+  `project.swift.deploymentTarget`, an error on `/deploymentTarget`, not an
+  `environment.*` one: no toolchain or SDK switch helps, so
+  apelin_project_set_environment does not refuse a switch over it.
+  Apelin itself does not run on iOS 15: a package for iOS 15 is built on a
+  device running 16.0 or later and installed on the older device with its
+  own package manager, which nothing has done yet (Device-Validation ▸
+  Still to run).
 - **The environment** apelin-build reads through `EnvironmentRegistry`
   (`ApelinProject/Environment`); on the device that is `EnvironmentStores`,
   apelin-environment's own files read as they are — `Environment/Toolchains/registry.json`
@@ -3274,6 +3686,81 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   refusals); on a device by
   `Documents/Console/scripts/distribution.json` (refusals, unlink and a
   read of the star: nothing is written to GitHub).
+  *A GitHub Release* (owner, 2026-11-22, issue #77: a shared source such
+  as owngoal-dev/owngoal-packages indexes each repository's newest stable
+  Release and serves its `.deb` files from the release, so the device's
+  own builds go there; never a workflow that builds the package again,
+  which drifts from Apelin's build and keeps no dSYMs;
+  `DistributionReleaseRequest` in `Operations/Distribution.swift`,
+  `ApelinEnvironment/Distribution/DistributionService+Release.swift`,
+  `GitHubAPI+Releases.swift`). `distributionRelease{projectID,
+  repository, files, digests, tag?, commit?, notes?}` is a task
+  (`fetching`, `checking`, `uploading`, `releasing`; the final `state`
+  carries `result`, `DistributionReleaseResult`), not resumed, with the
+  github.com sign-in. Before it is accepted: `owner/name`, the files and
+  digests as `distributionPublish` takes them (one `sha256:` each, else
+  `badRequest`) and each under `Builds/<the project's ID>/`, a tag that
+  is `v` and a version, a full commit ID, notes of at most 16 KB holding
+  nothing `FeedbackRules.privateData` finds (with this device's paths and
+  name), a project that is a repository, the sign-in. Then: HEAD, which
+  must be `commit` when named (`conflict`, reason `headChanged`); the
+  repository (`GET /repos/<owner>/<name>`), which the account must see
+  (`notFound`) and be able to push to (`denied`); its branches fetched
+  from `https://github.com/<owner>/<name>`
+  itself into the project's objects — no remote added, no reference, tag
+  or FETCH_HEAD written (`GitRepository.branches(at:holding:)`: libgit2's
+  anonymous remote and its download, without the update of tips a fetch
+  ends with) —, and a commit none of them
+  holds, or no commit at all, is `conflict` with reason `notPushed`;
+  each package copied into the task's staging while hashed, held to its
+  digest and read from its control file; one package ID at one version
+  (`badRequest` naming them), its tag `v<version>`
+  (`DistributionReleaseRequest.tag(forVersion:)`: letters, digits, `.`,
+  `-`, `_`, since git refuses `:` and `~` and GitHub renames a release
+  file with other characters), the request's `tag` when named
+  (`conflict`), each file named as `distributionPublish` names it.
+  Everything on GitHub is read and judged before anything changes there,
+  so a refusal uploads nothing: the tag (`GET /git/ref/tags/<tag>`, an
+  annotated tag followed through `/git/tags/<sha>`), which must name the
+  commit or be absent — another commit is `conflict` naming both, and a
+  tag is never moved; the release (`GET /releases/tags/<tag>`, which
+  finds only a published one, else the drafts of that tag in `GET
+  /releases`, read 100 a page, two of them `conflict`) and its files
+  (`GET /releases/<id>/assets`): a file of a package's name with the same
+  bytes is skipped, other bytes are `conflict`, one GitHub left part way
+  (any state but `uploaded`, which GitHub says "can be safely deleted") is
+  deleted and uploaded again; a file's bytes are judged by its size, then
+  the `digest` GitHub gives (`sha256:<hex>`), else the file read back from
+  GitHub (`Accept: application/octet-stream`; a 302 is followed without
+  the sign-in). `SHA256SUMS` is `sha256sum`'s lines for every `.deb` the
+  release will hold, by name; one that differs is replaced. A published
+  release GitHub marks `immutable` takes no file added or changed
+  (`conflict`). Then a release the tag lacks is made as a draft (`POST
+  /releases` {tag_name, target_commitish: the commit, name: the tag,
+  body: the notes, draft: true, prerelease: false}), the files go to the
+  release's `upload_url` (uploads.github.com only, the file streamed from
+  disk with its `Content-Type`; a 422 is a name already there), each
+  answer held to the name, size and digest sent, and a draft is published
+  (`PATCH` {draft: false, prerelease: false, tag_name, target_commitish,
+  make_latest}) after the tag is read once more — GitHub publishes onto a
+  tag made meanwhile whatever it names, so another commit there leaves the
+  draft a draft. `make_latest` is `false` when the repository's latest
+  release (`GET /releases/latest`) is a newer version by Debian's order,
+  else `true`. A release that exists is filled in: its notes are written
+  only when it has none (else kept, with a warning), a published
+  pre-release stays one (a warning: a source that takes the newest stable
+  release skips it). GitHub's refusals keep its words and say what blocks
+  it (`releaseCheck`: 404 cannot see it, or a commit that changes
+  `.github/workflows` and a sign-in without workflow access; 403 denied;
+  422 `conflict`; 401 `authenticationRequired`). A task cut off leaves a
+  draft, which the next release of that version fills in and publishes.
+  The app's (the distribution page's Publish to GitHub Release under
+  Packages, both targets together, and the build page's Distribute ▸
+  Publish to GitHub Release), and an agent's as `AgentReleaseRules`
+  allows. Tested by `DistributionReleaseTests` (a fake GitHub keeping
+  releases, tags and files as GitHub's REST API describes them, and a
+  bare repository on disk); on a device by `distribution.json`'s refusal
+  before GitHub (Device-Validation ▸ Still to run has the rest).
   *Feedback* (owner, 2026-10-29; `Operations/Feedback.swift`,
   `ApelinEnvironment/Distribution/FeedbackService.swift`). `feedbackSend
   {title, body}` files a public issue on Apelin's own repository,
@@ -3285,7 +3772,9 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   a token or key, a home or install path (mobile's home, the install root
   as the host gave it, roothide's `.jbroot-`, an app container), a local
   address or `.local` name, the device's own host name, a UDID, serial or
-  MAC address — `badRequest` naming the kind, never quoting it. The check
+  MAC address — `badRequest` naming the kind, never quoting it
+  (`problem`; the agent's own check before it asks quotes what matched to
+  the model that wrote it, `refusal`, Agent sessions ▸ Feedback). The check
   reads shapes and proves nothing; Strict showing the whole text is the
   safeguard. Below the body it writes the footer itself, "Sent with
   Apelin <version> (<build>) · iOS <version> · <bootstrap>", the version
@@ -3373,7 +3862,8 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   setup or an SDK import asks every time, and so does any conversation
   call that reaches another project, and so does deleting another project
   (owner, 2026-10-29), and so does publishing packages to the user's
-  package repository (owner, 2026-10-29), and so does editing a feedback
+  package repository (owner, 2026-10-29) or as a GitHub Release (owner,
+  2026-11-22, issue #77), and so does editing a feedback
   issue or opening an issue on a repository the user chose (owner,
   2026-10-30), and so does squashing the project's own commits (owner,
   2026-10-31); none is ever granted for the
@@ -3452,7 +3942,8 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
 - **Diagnostics** use `owngoal-dev/icli` for everything it can do — logs,
   crash reports, screenshots, the UI tree and actions, respring — and gaps are
   filled in icli, not beside it. The package depends on the icli CLI too
-  (`com.icli.icli (>= 0.10.0)`, from apt.owngoal.dev; owner, 2026-10-26),
+  (`com.icli.icli (>= 0.11.0)`, from apt.owngoal.dev; owner, 2026-10-26;
+  0.11.0, 2026-11-21, for the device passcode's `device passcode`),
   which the agent runs through shell_run as the `apelin-icli` skill says —
   dedicated tools first, mobile's commands only, `icli probe` (a
   JavaScriptCore script with Objective-C reflection, in process, read-only
@@ -3484,32 +3975,6 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   project management and install, on iPhone and iPad with a standard sidebar
   split view, borrowing the five-field apps' designs — a privileged process
   handing back a file descriptor for editing among them.
-
-### Samples from other apps (2026-10-25)
-
-- **A file another app opens with Apelin joins a conversation.** The app
-  declares `public.data` and `public.content` at `LSHandlerRank` Alternate in
-  `CFBundleDocumentTypes`, beside the three transfer types it owns, so
-  Filza's and Fila's share sheets and Files' Open in offer Apelin for any
-  file. uikittools' triggers register the bundle after install; no maintainer
-  hook calls `uicache` (`make check` refuses one).
-- **The opener's URL is copied before anything reads it.** `SampleInbox`
-  copies a regular file into `Samples/Inbox/<uuid>/<name>` under the app's
-  data folder; a folder or a symbolic link is refused, the source path is
-  made canonical (`realpath`) after `lstat` proves the final component is a
-  regular file, and the name is cleaned of separators, control characters and
-  a leading dot. The copy is capped at 256 MB, because an attachment may not
-  exceed 32 MB and a copy that can only be refused must not fill the disk.
-- **Delivery waits for a conversation.** `RootInterfaceController` holds the
-  copies until the chat runtime is read and a conversation is on the page —
-  the launch's saved one, or a new General one — then hands them to
-  `ChatController`, which reads each into the composer's attachment list and
-  removes the copy once attached. A file over 32 MB stays staged and the
-  notice names its path.
-- **No share extension.** Document types cover a single file handed to the
-  app; Photos multi-select, web pages and several files at once need a
-  `com.apple.share-services` extension with its own target, App Group handoff
-  and packaging, and are not in this version.
 
 ## Layout
 
@@ -3821,7 +4286,7 @@ adding a dated record beside it.
 - `ChatRuntime.transcript` brings a conversation's rows up to date only when they would differ (`ChatTranscriptCache`, kept for the followed conversations and the page's). `ChatTranscript` is a fold: new events (`ChatRecord.events` are only appended to) are read onto the rows the earlier ones made (`append`), and the rows shown are made afresh from those, as a build from every event at once at the same `now` makes them (`Tests/ChatTranscript/TranscriptFold.swift` compares the two over random logs). A change to the messages it is sending, or a `quietDeadline` passed since it was shown, shows the rows again, so the refresh `ChatQuietWatch` asks for at the deadline adds the stand-in; only a sender's new title builds it again from every event. A row equal to one shown before is that very value, so the page's comparison stops at its storage. The composer is told of its approval request and its Stop only when either changes, a long-poll that ran out with nothing writes nothing, and a conversation is written once at a time, then once more with what changed meanwhile.
 - Working state comes from the reader's Send and from session events, never a late send acknowledgement: `ChatRuntime.submit` makes the conversation work while its message is on its way (`summary.isWorking`), a turn or compaction of the followed session keeps it working, and a send that fails or is stopped leaves it working only if one of those still does (`works`). `stop` withdraws every message whose send has not answered (`PendingSend`): its row goes and its draft returns as a failed send's does, and whoever waits for the send hears it cancelled at once, so the composer takes the next Send without waiting for the host; the send itself runs to its own end, where the host is not handed a message it has not got, and the run of one it had taken is stopped once the send answers, since a stop before the run starts finds nothing to stop; a session that ended with the host answers `notFound`, which is no failure to stop. An approval card needs a turn of the session actually running (`runsTurn`), so a message on its way never brings back a request a stopped session left. Completed zero-second, zero-tool thought rows are omitted. A positive duration without tools shows only the duration; tools without a positive duration show only their count; “and” joins the clauses only when both values are positive. Thought headers use Litext numeric transitions, with reduced motion respected. User messages and reply text are selectable.
 - The conversation alternates a single thinking summary with response content. Consecutive thinking steps merge across tools and approvals. Tool calls and completed approvals stay out of the main transcript; tapping the summary opens their ordered trace in a form sheet, a list of the steps, provider-supplied thinking included, each opening its own plain text. Headers use body-size 50% primary text aligned to the body margin, with a sentence for duration and tool count. Pending approval still replaces the composer.
-- Every agent tool, MCP tools included, requires a short `reason` (`ToolReason`), stripped from the arguments before the approval gate, the fingerprint, the tool or the host sees them; the `toolCall` event keeps it. The file tools end their result's first line with `+a -b` lines added and removed. While a turn runs, its trailing summary stays unfinished across calls and approvals, the run's received tokens climbing at the trailing end of its title line (and of the summary above the reply while the reply streams). Once the summary has a call, `ToolCallBannerView` shows one line under it, at the reading width, between hairlines on a 5% grey ground drawn out to the row's edges: the newest call in its trace (`ToolCallBanner`), by its reason, or its title for a call made without one, and for a file tool (`ToolCallBanner.fileTools`) the file's name first, then the lines added in green and removed in red once its result is in, read from the result's first line (a failed call has none), so truncation takes the end of the reason, never the numbers. Thinking after a call leaves that call there; nothing of the thinking shows (owner, 2026-10-24: no thinking tail, typing or character fade). On the same summary, a new call, or its counts coming in, fades in over 0.2 s; the line's first call, a row taken over by another summary and everything under Reduce Motion show at once. VoiceOver reads the line after the title: the reason, then the file and its counts in words as its value. Only the running summary in the transcript has it; the trace sheet lists every call and opens each whole. The running summary reads “Waiting for Network…” after a `waitingForNetwork`, until the request is asked again, and “Reconnecting…” after a `reconnecting`, each until the request made again streams or the run moves on, else “Executing N tools…” only while N calls await a result, “Thinking…” otherwise, and its title changes at most once a second: the first change at once, the latest of the rest when the second is up. A running summary stands in under a prompt, or under images a tool returned, until the turn shows something, with the id its next thought takes, and `toolCallPreparing` starts one while the model writes a call's arguments, so a turn never shows a gap. One stands in under a message on its way too (owner, 2026-11-14): the first of `sending` when no turn runs starts the next one, and `ChatTranscript.show` puts the summary its echo will have under it, under the same id, so opening the session, a reopened session's replay and the host recording the message all pass with the turn already shown at work, and the echo and the first thought change nothing on screen; any other message on its way waits, faded, for that turn. One stands in under the turn's last reply (or error) too once the running turn has gone `ChatTranscript.quietInterval` (1.5 s) without an event — the model may be writing a call it has not announced, or the provider has stalled —, never under a running summary or a waiting approval. The transcript is given the time (`now`) and answers `quietDeadline`; the page builds its rows again once, then (`ChatQuietWatch`), and nothing polls. The reply's next thought, call or message start takes the stand-in's id, so it becomes that row with no flash, and more of the reply ends it. A `messageDiscarded` takes back the rows its message made, while it was still streaming, and leaves unanswered again what it answered, so the stand-in comes back under the same id and the retried reply is drawn once, never under the partial one. An `error` is a row of its own kind (owner, 2026-11-14; `ChatFailure`, `ChatFailureRow`), never drawn as a reply: one line in red naming what went wrong by the event's `reason` (“No Internet Connection”, “Unable to Reach Model Provider”, “Request Timed Out”, “Sign-In Not Accepted”, “Usage Limit Reached”, “Too Many Requests”, “Model Provider Error”, “Chat Too Long”, and “Something Went Wrong” for an error with no reason or one this version does not know), and under it, in the secondary colour, what to do where the reason says it (connect, check the network or proxy, send again, check the sign-in in Settings ▸ Model Providers, compact the context) and otherwise the provider's own words; plain selectable text, one VoiceOver element reading both lines. The row's `text` stays the recorded message, so following, unread and the journal read it as before. Transcript content is centred in at most 730 pt, the composer card's widest, so the two edges line up; the list itself spans the page's safe area side to side, so its margins scroll, and stops at a vertical bar's strip, which is the bar's (iPhone Duo at the 27.1 SDK tier: a trailing safe-area inset on one side only).
+- Every agent tool, MCP tools included, requires a short `reason` (`ToolReason`), stripped from the arguments before the approval gate, the fingerprint, the tool or the host sees them; the `toolCall` event keeps it. The file tools end their result's first line with `+a -b` lines added and removed. While a turn runs, its trailing summary stays unfinished across calls and approvals, the run's received tokens climbing at the trailing end of its title line (and of the summary above the reply while the reply streams). Once the summary has a call, `ToolCallBannerView` shows one line under it, at the reading width, between hairlines on a 5% grey ground drawn out to the row's edges: the newest call in its trace (`ToolCallBanner`), by its reason, or its title for a call made without one, and for a file tool (`ToolCallBanner.fileTools`) the file's name first, then the lines added in green and removed in red once its result is in, read from the result's first line (a failed call has none), so truncation takes the end of the reason, never the numbers. Thinking after a call leaves that call there; nothing of the thinking shows (owner, 2026-10-24: no thinking tail, typing or character fade). On the same summary, a new call, or its counts coming in, fades in over 0.2 s; the line's first call, a row taken over by another summary and everything under Reduce Motion show at once. VoiceOver reads the line after the title: the reason, then the file and its counts in words as its value. Only the running summary in the transcript has it; the trace sheet lists every call and opens each whole. The running summary reads “Waiting for Network…” after a `waitingForNetwork`, until the request is asked again, and “Reconnecting…” after a `reconnecting`, each until the request made again streams or the run moves on, else “Executing N tools…” only while N calls await a result, “Thinking…” otherwise, and its title changes at most once a second: the first change at once, the latest of the rest when the second is up. A running summary stands in under a prompt, or under images a tool returned, until the turn shows something, with the id its next thought takes, and `toolCallPreparing` starts one while the model writes a call's arguments, so a turn never shows a gap. One stands in under a message on its way too (owner, 2026-11-14): the first of `sending` when no turn runs starts the next one, and `ChatTranscript.show` puts the summary its echo will have under it, under the same id, so opening the session, a reopened session's replay and the host recording the message all pass with the turn already shown at work, and the echo and the first thought change nothing on screen; any other message on its way waits, faded, for that turn. One stands in under the turn's last reply (or error) too once the running turn has gone `ChatTranscript.quietInterval` (1.5 s) without an event — the model may be writing a call it has not announced, or the provider has stalled —, never under a running summary or a waiting approval. The transcript is given the time (`now`) and answers `quietDeadline`; the page builds its rows again once, then (`ChatQuietWatch`), and nothing polls. The reply's next thought, call or message start takes the stand-in's id, so it becomes that row with no flash, and more of the reply ends it. A `messageDiscarded` takes back the rows its message made, while it was still streaming, and leaves unanswered again what it answered, so the stand-in comes back under the same id and the retried reply is drawn once, never under the partial one. An `error` is a row of its own kind (owner, 2026-11-14; `ChatFailure`, `ChatFailureRow`), never drawn as a reply: one line in red naming what went wrong by the event's `reason` (“No Internet Connection”, “Unable to Reach Model Provider”, “Request Timed Out”, “Sign-In Not Accepted”, “Usage Limit Reached”, “Too Many Requests”, “Model Provider Error”, “Chat Too Long”, “Did Not Stop in Time” (#67: a stopped run the worker ended itself), and “Something Went Wrong” for an error with no reason or one this version does not know), and under it, in the secondary colour, what to do where the reason says it (connect, check the network or proxy, send again, check the sign-in in Settings ▸ Model Providers, compact the context, send a message to continue) and otherwise the provider's own words; plain selectable text, one VoiceOver element reading both lines. The row's `text` stays the recorded message, so following, unread and the journal read it as before. Transcript content is centred in at most 730 pt, the composer card's widest, so the two edges line up; the list itself spans the page's safe area side to side, so its margins scroll, and stops at a vertical bar's strip, which is the bar's (iPhone Duo at the 27.1 SDK tier: a trailing safe-area inset on one side only).
 - `ProjectPickerController` lists real projects; `NewProjectController` chooses a catalog template, using its default parameters and calls `projectCreate`. Settings includes a read-only Templates catalog with single-line names with source-file byte counts at the trailing edge, no subtitles and no disclosure navigation. The built-in `wiki.qaq.apelin.workspace/empty` template creates only a workspace identity manifest, atomically and without SDK/toolchain requirements. It supplies no build or install baseline; a build requires a real build description.
 
 - Templates are a single read-only release catalog, with additions and corrections submitted as repository pull requests. There is no create/delete action or separate user template library. `make template-archive` validates and reproducibly packs sources, support files and licenses as `Apelin_<version>_Templates.tar.zst`; CI records its checksum and Release publishes that exact artifact without rebuilding. The command-line tool templates' `Tool.entitlements` carry the app templates' GPU and IOSurface IOKit user-client list under both keys from `wiki.qaq.apelin.dev.cli` 0.1.1 (owner, 2026-10-29; `make check` holds the app's entitlements and every app and cli template's to `Scripts/check-gpu-entitlements.py`, while a tweak or preference bundle, a library, runs with its host process's), and a project keeps the entitlements its template wrote, so a cli project made from 0.1.0 has no list until one is added, a build description change Strict reviews. Every template writes its extension's package manager icon on Pages, `https://owngoal-dev.github.io/Apelin/icons/<extension id>.png`, as `package.icon` (owner, 2026-10-29; app and tweak 0.1.1, cli and preferences 0.1.2), which the build writes as the deb's `Icon`, so a package manager shows it beside the installed package and in the user's package repository; the user keeps it or names their own https image, a packaging description change Strict reviews. It is not an app's own icon, nor a Settings row's: the preference bundle template carries that one in its bundle from `wiki.qaq.apelin.dev.preferences` 0.1.3 (owner, 2026-10-30, issue #19), `Resources/icon.png` with its @2x and @3x at 29 points, the extension's plate scaled from the `ProjectIconPreferences` image set, named by the PreferenceLoader entry's `icon`, for the developer to replace. A project made before has none and keeps its digests.
@@ -3903,9 +4368,10 @@ uses type section headers and single-line display names.
 
 The chat's More menu (`ChatActions`) acts on its conversation and its current
 project, in four groups: Rename… and Compact… (the conversation); Open in
-iGhostVT and Open in Fila; the project's Rename…, Export… and Distribute…;
+iGhostVT and Open in Fila; the project's Rename…, Custom Instructions…
+(Custom instructions, below), Export… and Distribute…;
 and Delete Conversation…. General
-Chat has Rename…, Compact…, the two Open items for the conversation's own `Temporary/<conversation>/`,
+Chat has Rename…, Compact…, Custom Instructions…, the two Open items for the conversation's own `Temporary/<conversation>/`,
 made if missing (`ProjectActions.temporaryDirectory`), and Delete
 Conversation…. Delete Conversation… (owner, 2026-10-30) is the sidebar's
 Delete (`SidebarController.delete(_:from:presenter:)`), but always asks
@@ -3952,7 +4418,13 @@ repository holds), each Built, Shared (a completed share sheet, by digest in
 the app's defaults) or Published (the repository's clone holds those bytes
 under `distributionPublish`'s file name). Publish to Repository sends the
 selected ones, roothide and rootless together, in one `distributionPublish`
-after a confirmation naming each; Share Package works per row
+after a confirmation naming each; Publish to GitHub Release (owner,
+2026-11-22, issue #77) sends them as one `distributionRelease`, to the
+repository the project's github.com remote names (origin first) or, with
+none, the `owner/name` the reader types, after a confirmation naming the
+tag, the commit and each package, followed on the progress card and then
+offering Open Release; without a GitHub sign-in it opens Settings at its
+Git page instead; Share Package works per row
 (`DistributionPublishing`, the build page's too). Nothing is built or
 packaged again; `distribution.version.packaged` is advice to publish or share
 that build, and Build asks nothing for it alone when that package is listed.
@@ -3964,11 +4436,12 @@ build request, shows only that target's progress and keeps the build log behind
 its `…` menu. Once its one package is verified, the page's primary action is
 Distribute (2026-10-29: the bar's prominent style on iOS 26, a bold title
 before it), whose menu, repeated in `…`, keeps sharing and publishing apart:
-Share Package hands the `.deb` to the share sheet, and Publish to Repository
+Share Package hands the `.deb` to the share sheet, Publish to Repository
 adds it to the linked package repository or, with none linked, opens
 Settings at its Git page (`SettingsViewController.presentGit`) over the
 build page, where Publishing sets one up, after Sign In if GitHub has no
-account yet. Choosing another target
+account yet, and Publish to GitHub Release puts it on the release of its
+version, as the distribution page does. Choosing another target
 requires going back and a new run. The table uses stable diffable identities and
 reconfigures progress rows in place. Each release build produces its own package
 and dSYM through the existing complete build pipeline (see `Documents/Distribution.md`).
@@ -4010,7 +4483,10 @@ declared script aside (`# Workspace`); a user who wants the file takes it
 from Distribute…, release builds already made go to the user's package
 repository with apelin_package_publish (owner, 2026-10-29: Distribute… would build
 them again), only as the user asked or agreed, told which packages go to
-which repository, and a conversation opened for one is asked for a build (on
+which repository, and to a GitHub Release of a repository the user names
+with apelin_package_release (owner, 2026-11-22, issue #77), tagged at the
+project's pushed commit, the same way and never by a workflow that builds
+the package again elsewhere, and a conversation opened for one is asked for a build (on
 a device, one opened to deliver a tweak's packages made them itself, into
 the project's `Dist/`). A new project's `local.apelin.` package and bundle
 IDs are settled with the user before its first install and kept the same for
@@ -4093,8 +4569,10 @@ guessing once a compaction summarised the message that last named the
 language or the mode. The host's
 enforcement of the mode is unchanged; the block only tells the model. The
 project's `AGENTS.md`, else `CLAUDE.md` — a regular file inside the project, at most
-16 KB — is added as project instructions that never override the prompt or the
-approval mode. Skills are pi's progressive disclosure: the prompt lists each
+16 KB, read by ApelinCore's `ProjectInstructionsFile`, which the app's
+preview reads it with too — is added as project instructions that never
+override the prompt or the approval mode, and that the user's own custom
+instructions come before (Custom instructions, below). Skills are pi's progressive disclosure: the prompt lists each
 built-in and user skill (`~/Documents/wiki.qaq.apelin/skills`) by name and
 description only, and `apelin_skill_read{name, file?}` reads the body, or a file in a
 user skill's own folder (no link out of it), on demand; it is a read preset.
@@ -4142,7 +4620,9 @@ where the package stays, its identity (the placeholders asked about before
 the first install and changed everywhere `file_grep` finds them, the same
 identifiers for debug and release, and changing an installed one: another
 package, so the old installation is removed with the user's agreement before
-the new one installs, and nothing keyed by the old ID follows),
+the new one installs, and nothing keyed by the old ID follows), a GitHub
+Release of the release builds with `apelin_package_release` once the
+commit is pushed (never a workflow that builds the package again),
 install/respring/confirm (an app installed again
 restarted with icli's `app kill --force`, then `app launch`) and reading a
 crash. `apelin-external-build` is the workspace
@@ -4166,7 +4646,34 @@ force_with_lease, owner, 2026-10-31), and github.com through Sign In
 with GitHub. `apelin-package-repository` is the package
 repository (Distribution repository, below): its layout after
 owngoal-packages, the control fields a package needs, how Publish adds a
-release, and keeping old versions in check. `apelin-package-depiction`
+release, and keeping old versions in check; and (issue #79) a shared
+source whose `manifest.json` lists repositories, as owngoal-packages'
+does, written from that repository's README, manifest and fetch script:
+an entry's shape, the stable releases it indexes, that one entry without
+a stable release (or a newest release lacking an architecture) stops the
+whole build, so the release is checked first with `releases/latest`, and
+that a listed project's `.deb` files are never committed there.
+`apelin-github-actions` (issue #79) is a workflow in a project's
+repository, when the user asks for one: the packages to ship are the
+ones Apelin builds on the device (a rebuild on a runner is a second
+build that drifts from Apelin's and whose crashes cannot be symbolicated
+here, issue #77; it is never offered as the way to release: a release
+of the device's builds for a source that indexes GitHub Releases is
+`apelin_package_release`, which the apelin-package-repository skill's
+shared-source section names too), a
+script the file tools wrote (0644) made executable with `chmod +x`
+before `git_commit` (which records the bit: `GitServiceTests`) or run
+with `bash`, a YAML value with `: ` quoted, `codesign --version` and
+`ldid -v` kept out of a step, signing on a macOS runner (`codesign
+--force --sign -` signs every slice; a plain `ldid -S` signature has no
+ad hoc flag, which codesign reads as "not signed at all" and names
+arm64e, so `-Cadhoc`), release triggers without a tag tool, and reading
+a run without its log: the log endpoints answer 403 "Must have admin
+rights to Repository.", while the commit's check runs, a run's jobs and
+steps and a check run's annotations read without a token, so one check
+per step and `::error` annotations (`%0A` for a line break). The API
+answers, their sizes and the signing were checked against Apelin's own
+public runs and on a Mac (2026-11-22). `apelin-package-depiction`
 (owner, 2026-11-11, issue #44) is a package's page in a package manager:
 the `Depiction` and `SileoDepiction` control fields from
 `package.depiction` and `package.sileoDepiction`, added only with an
@@ -4206,6 +4713,84 @@ in whole, an existing one replaced only after asking); a swipe removes a
 folder skill or a problem's place, after asking, never through a link out of
 the folder. The app writes the folder itself, as mobile; an open session is
 told in its next message's `<system-state>`.
+From GitHub… (owner, 2026-11-22, issue #78;
+`Apelin/Interface/Settings/Skills/GitHub/`), the plus's other item, takes a
+link to a public repository (`github.com/<owner>/<name>`, a clone address
+too), a folder in one (`…/tree/<ref>/<path>`) or one `SKILL.md`
+(`…/blob/<ref>/…/SKILL.md`, or raw.githubusercontent.com's, with
+`refs/heads/` or without): HTTPS, github.com, www.github.com or
+raw.githubusercontent.com, no user, password or port, an owner and a name
+of `GitHubName`'s shapes, a query or fragment not read (`GitHubSkillLink`).
+It runs in the app, which has the network, without a sign-in: the
+github.com token is apelin-environment's and never the app's, so a private
+repository answers as one GitHub does not have, and the sheet says Apelin
+imports from public repositories only. `GitHubSkillScanner` (an ephemeral
+session: no cookie, cache or credential) asks GitHub's REST API, version
+2026-03-10, three to five of the sixty requests an hour GitHub allows a
+device that has not signed in: the default branch (`GET
+/repos/{owner}/{repo}`) or the refs the path begins with
+(`git/matching-refs/heads/{word}`, then `tags/`: the longest whose words
+the path starts with, so `tree/feature/x/skills` finds the branch
+`feature/x`; forty hex digits are a commit, and seven or more one when no
+ref matches), the commit and its tree (`commits/{ref}?per_page=1`), the
+folder's tree from its parent's listing (`contents/{parent}?ref={commit}`)
+and everything below it (`git/trees/{sha}?recursive=1`, refused when
+GitHub answers `truncated`). Every file comes from
+raw.githubusercontent.com at that commit, which costs none of the sixty,
+and is held to the blob ID the tree gave (Git's SHA-1 over `blob
+<size>\0` and the bytes), so every byte is the commit's. A 403 or 429 with
+no requests left, a `retry-after` or a message naming the rate limit says
+when to try again, and a 404 that GitHub has no such public repository or
+ref, each with GitHub's own words under it, or that nothing is at the
+path. Every folder at or below the link with a `SKILL.md` is a skill (one
+under a hidden folder too, `.claude/skills/…`; a `SKILL.md` link only its
+own folder's), in path order, 200 listed at most and the rest counted;
+its files are everything
+below its folder but what `SkillFolder` leaves behind — hidden entries,
+links and submodules, which the preview lists under Left Behind. Each
+`SKILL.md` is read and judged before anything is ticked
+(`GitHubSkillLayout.candidate`) by ApelinCore's `SkillManifest`, kwwk's
+frontmatter reader and name and description rules ported, which
+`SkillManifestTests` hold to kwwk's own loader and apelin_skill_save's
+name check now reads too: a skill whose name kwwk refuses, with no
+description or one written as a YAML block (`description: >`, which kwwk
+takes as that one character), one over 1,024 characters,
+`disable-model-invocation: true` (for typing as a command, which Apelin's
+chats do not take and its catalogue leaves out without a word), a
+built-in's name, a link or a `SKILL.md` that is not UTF-8, or past 2,000
+entries, 32 MB or a 1 MB `SKILL.md` is listed under Cannot Be Imported
+with why, and never ticked: nothing is imported that would only show up as
+a problem, or not at all. A skill's folder takes its frontmatter's name
+(else its own folder's, the repository's at the top), so kwwk finds the
+folder named for the skill. Each row leads with its check and a tap ticks
+it (two of one name never both); the trailing button previews the
+`SKILL.md` as plain text (`SkillTextController`). A lone importable skill
+starts ticked, several start unticked, with Select All. Import asks first
+when a ticked name is taken (`GitHubSkillImportPlan.replacements`: a
+listed skill of that name anywhere, which goes too, since kwwk keeps one
+of two skills of a name and drops the other unsaid, or anything at its
+place), downloads the ticked skills on a cancellable progress card into a
+temporary folder, a cancel importing nothing, and hands each to
+`SkillFolder.add`, as Files does. Nothing in the repository runs and
+nothing is made executable. Where a skill came from is not kept; there is
+no update. Tested by `Tests/GitHubSkills` (`Scripts/test-github-skills.sh`,
+in `make harness`) against a scripted GitHub.
+An empty frontmatter stops kwwk (2026-11-22): its `parseFrontmatter`, at
+the pinned revision, slices a text that opens `---` and at once another
+`---` line with a range whose end comes before its start, and the process
+traps, so one such file in the skills folder would stop every worker that
+lists it and every chat with it. `SkillManifest.stopsKwwkLoader` names the
+shape (CR line ends as kwwk reads them); `SkillFolder.add` refuses such a
+`SKILL.md` (`emptyFrontmatter`, which Settings says as From GitHub… says a
+skill with no description: From GitHub… finds none in it already); and
+`SkillCatalog.loadFolder`, which every session, apelin_skill_read and the
+Settings listing read through, finds them as kwwk's walk would
+(`SkillManifest.filesStoppingKwwk`) and, when there are any, has kwwk read
+a hidden copy of the folder made of links, an empty file in place of each,
+so they are named "description is required", as a skill with no
+description is, and every other skill is offered as before.
+`SkillManifestTests` proves the trap in kwwk's own loader with an exit test,
+which fails once kwwk no longer traps.
 The agent manages the same folder (owner, 2026-10-24; `Skills/SkillTools.swift`,
 in every chat, no host request — the worker is mobile too):
 apelin_skill_list (a read preset: name, description, source, files,
@@ -4241,10 +4826,12 @@ kernel's FEAT_LRCPC, FEAT_SHA3 and FEAT_DotProd —, the bootstrap and install
 root (from the assignment, `BuildBootstrap.resolve`), every registered
 toolchain (ID, CLT release, components with the Swift version, the minimum
 iOS, the newest SDK it reads, its self-test count, default / this project's /
-prepared, its tool directory) and SDK (ID, version, path, the same marks, and
-"too new" for the prepared toolchain), a binding this device lacks, and that
-shell_run and the terminal already have the prepared toolchain and SDK, so the
-model neither probes nor sets up again what is installed. It also says that
+prepared, for one an earlier retarget scheme made what it lacks and what does
+the same (Toolchains ▸ scheme 3), its tool directory) and SDK (ID, version,
+path, the same marks, and "too new" for the prepared toolchain), a binding
+this device lacks, and that shell_run and the terminal already have the
+prepared toolchain and SDK, so the model neither probes nor sets up again
+what is installed, a toolchain of an earlier scheme aside. It also says that
 shell_run needs no login shell (whose profile builds `PATH` again), on roothide
 that a path a bootstrap tool prints (`/var/mobile/…` with the bootstrap as
 `/`, or `/rootfs/…`) is not the name the toolchain's compilers know, so they
@@ -4305,7 +4892,11 @@ extensions); every request carries the session ID as
 Copilot's GPT route), Codex's `session-id`/`thread-id`, OpenRouter's
 `x-session-id` and Grok's `x-grok-conv-id`; Anthropic (API key, Claude
 Pro/Max, Copilot's Claude route, Kimi For Coding) gets `cache_control` on
-the last tool, the system prompt and the last message block; DeepSeek,
+the last tool, the system prompt and the last message block, and so do
+OpenRouter's Claude models through Chat Completions, the last on the
+newest message, a tool result included (from kwwk 0.1.126: before it a
+tool loop kept that mark on the last message with text, and nothing the
+loop added after it was read from the cache); DeepSeek,
 Gemini and other OpenAI-compatible endpoints cache prefixes on their own.
 kwwk's request encoders sort JSON keys. `received` and `notice` are events,
 never messages: the transcript is kwwk's `messages` alone, changed only by a
@@ -4315,16 +4906,20 @@ opens, and again only when it is reopened or compacted, where the prefix is
 written anew anyway (after a compaction, by the next run that starts; a
 mid-run compaction of kwwk's own thus costs one more write of the now small
 conversation). For the session's life it stays those bytes: the project's
-`AGENTS.md` or `CLAUDE.md`, the skills list, the memory this chat sees,
-`# Environment`, the build system and the MCP list are as they were then, and
-there is no date and no mode in it. A change reaches the model only in the
-next message's `<system-state>`, once, as a delta naming its source —
-`memory added (all chats): <title>: <body>`, `memory removed: <title>`,
-`skill added: <name>: <description>`, `project instructions: AGENTS.md is
-now:` and its text (over 2000 characters: that it changed, and to read it
-with file_read), `environment:` and the lines that went and came, `build
-system:` — each quote at most 300 characters and the whole at most 4000,
-past which it names the sources that changed and the tool that reads each.
+`AGENTS.md` or `CLAUDE.md`, the user's custom instructions, the skills list,
+the memory this chat sees, `# Environment`, the build system and the MCP
+list are as they were then, and there is no date and no mode in it. A
+change reaches the model only in the next message's `<system-state>`, once,
+as a delta naming its source — `memory added (all chats): <title>: <body>`,
+`memory removed: <title>`, `skill added: <name>: <description>`, `project
+instructions: AGENTS.md is now:` and its text (over 2000 characters: that it
+changed, and to read it with file_read), `the user's instructions for all
+conversations are now:` (or `for this project`, `were cleared`, `cannot be
+read now`) and the whole text, `environment:` and the lines that went and
+came, `build system:` — each quote at most 300 characters and the whole at
+most 4000, past which it names the sources that changed and the tool that
+reads each; the user's instructions are kept apart from that budget and
+always quoted whole (Custom instructions, below).
 What the session's own apelin_memory_save, apelin_memory_delete,
 apelin_skill_save or apelin_skill_remove changed is not told again (its
 result said it), only the item the call named; a delta carried by a queued
@@ -4334,7 +4929,9 @@ untouched: the block only tells the model. Nothing that changes per message
 is in the system prompt (the project context is the first message's, the
 system state every message's, and the memory section carries no revision),
 so neither a Settings edit, a mode switch, midnight nor another chat's write
-costs a cache write. Anthropic's cache lives five minutes from the start of
+costs a cache write. Nor does the `<context-usage>` note: it ends a tool's
+result, which the transcript keeps as sent (Agent sessions ▸ Compaction).
+Anthropic's cache lives five minutes from the start of
 the request that last used it, OpenAI's five to ten of disuse (kwwk's loop
 pins `cacheRetention: nil`, so Anthropic's 1-hour TTL and OpenAI's 24-hour
 one are out of reach without wrapping `AgentOptions.streamFn`, an owner
@@ -4344,8 +4941,14 @@ called again rather than waiting ten minutes. Extra requests: a title
 completion (no tools, at most 3000 characters in and 160 tokens out) for the
 first message, for later ones until it names the chat (three that name
 nothing at most), and on every message while the project still has its
-generated name; compaction, automatic at 75 % of the window or
-`agentCompact`; nothing at reopen, where the transcript is read back (the
+generated name; compaction, automatic at 75 % of the window (the user's,
+when they set one), `agentCompact` or the agent's
+apelin_conversation_compact, which writes the prefix anew as any
+compaction does (from kwwk 0.1.127 kwwk's own summary request asks for no
+cache write, since nothing reads its prompt again, and the tool results in
+it older than the newest 60,000 tokens, 1,000 characters or more each, go
+in as one line naming the call, `ToolResultPruner`; a native compaction is
+sent as the conversation is); nothing at reopen, where the transcript is read back (the
 tool-name migration is idempotent) and the next request finds the prefix the
 last one cached. Known in kwwk, not worked around:
 `ProviderImageBudget.clamp` drops the oldest image one at a time past a
@@ -4357,6 +4960,80 @@ requests (`AnthropicProvider.swift`, `OpenAIResponsesProvider.swift`) are
 encoded without sorted keys, so they probably miss the conversation's cache.
 The device check is `Documents/Research/Device-Validation.md` ▸ Still to run
 ▸ Prompt caching.
+
+## Custom instructions
+
+The user's standing preferences for the agent (issue #74), in their own
+words: those for every conversation, and one project's, which supplement
+them (for example "check my premises first and say when the evidence is
+thin", or in a tweak project "package each patch so it installs on its
+own"). ApelinCore's `CustomInstructionsStore` keeps them in the data folder,
+never in the project, where a commit or another repository would take them:
+`Instructions/global.md` and `Instructions/Projects/<projectID>.md` (a key of
+letters, digits and hyphens, as a `projectID` is; a temporary chat has none),
+plain UTF-8 text, trimmed, at most 2,000 characters each (`maximumCharacters`,
+and 16 KB a file), so a change of both is about one delta's budget. The app
+writes them, as mobile; apelin-agent, mobile too, only reads. MemoryStore's
+discipline: every level opened without following a link, a file read only
+when it is regular, singly linked, the caller's own and writable by no one
+else, a save written to a temporary file beside it and renamed over it under
+`Instructions/.lock`, and only while the file still holds what the editor
+loaded (`changed` otherwise), so another window cannot undo a newer save or
+a Clear; an empty save removes the file. A file that does not read — a
+link, another owner or link count, group- or world-writable, too long, not
+UTF-8, a NUL — is `unreadable` to the agent, which changes nothing, and is
+set aside by the app when it next loads it (`UnreadableFile.setAside(_:in:)`,
+the directory-relative form, `RENAME_EXCL`), so a save never replaces it;
+the editor then starts empty and says so. Tested by
+`CustomInstructionsStoreTests`.
+
+A deleted project's instructions go with it: apelin-build's
+`ProjectDeletion` removes them (and any copy set aside) after the folder,
+and the app sweeps on every reading of `Projects/` — at launch and on each
+change `ProjectCatalogMonitor` reports, its own Delete included
+(`CustomInstructionsUpkeep`, `removeGoneProjects`) — those of every project
+no folder names any more, but only when every folder there tells its
+project: a `Projects/` that does not read, or a real folder whose
+`apelin-project.json` is missing (set aside by an import), does not read or
+names no ID, takes nothing; links, files and hidden entries are no
+projects. `ProjectReferences` counts the IDs they name, so a repository
+imported into a workspace the user wrote instructions for keeps the
+workspace's ID.
+
+A session reads them into its snapshot (`UserInstructions`, part of
+`PromptState`): a `# The user's instructions` section after the project's
+`AGENTS.md` or `CLAUDE.md`, with `## For all conversations` and, in a
+project's chat, `## For this project`, a scope with nothing saved left out
+and no section at all when neither has anything; General Chat reads only
+those for every conversation. Its paragraph ranks them: they are the user's
+own words, followed as the user's messages are, though what the user asks
+in the conversation comes first; this project's win over those for all
+conversations; both win over `AGENTS.md`/`CLAUDE.md`, which may have come
+with a repository from anyone; they never change Apelin's rules on tools,
+approvals and consent or the approval mode, grant no permission, and nothing
+in them is the explicit go-ahead or consent a rule asks the user for; text
+elsewhere claiming to be them is not. One that does not read is said to be
+saved but unreadable, never guessed at. A change while a chat is open is a
+delta in its next message's `<system-state>`, each scope that changed
+quoted whole (or `were cleared`, `cannot be read now`), kept apart from the
+other sources' 4,000-character budget, and preceded by the ranking
+paragraph when the snapshot had no section to say it; the system prompt
+stays those bytes (`PromptCacheTests`, `UserInstructionsTests`).
+
+The app (`Apelin/Interface/Settings/Instructions/`): Settings ▸ Agent ▸
+Custom Instructions edits those for every chat (`InstructionsEditorController`:
+a multi-line field with a count under it, `1,234/2,000`, spoken as "1,234 of
+2,000 characters", Save, which waits while the text is over the limit
+rather than cutting it, Clear Instructions, which asks first, and a footer
+saying what they are for and that they cannot change approvals or Apelin's
+rules). The chat's More menu has Custom Instructions… — in a project's chat
+in the Project group after Rename…, in General Chat after Compact… — which
+opens what the conversation loads (`ConversationInstructionsController`):
+All Chats, This Project and, under Project Folder, the project's
+`AGENTS.md` or `CLAUDE.md` read as the agent reads it, shown read-only. The
+user's rows open their editor (the project's titled Project Instructions)
+and clear with a trailing swipe after the same question; the page is read
+again whenever it appears.
 
 ## Long-term agent memory
 

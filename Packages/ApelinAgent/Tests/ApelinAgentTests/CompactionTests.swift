@@ -57,7 +57,7 @@ struct CompactionTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func `summaries retain extended efforts with their own request budget`() async throws {
+    func `summaries use a small effort even when the chat runs extended`() async throws {
         let home = try TemporaryHome()
         defer { home.remove() }
         let faux = await registerFauxProvider()
@@ -69,9 +69,10 @@ struct CompactionTests {
             .message(fauxAssistantMessage("Third: " + long)),
             .factory { context, options, _, model in
                 #expect(context.tools?.isEmpty == true)
-                #expect(options?.reasoning == .xhigh)
+                // 后台摘要不能被会话的高思考强度带偏，否则网关会只吐思考。
+                #expect(options?.reasoning == .minimal)
                 #expect(options?.serviceTier == nil)
-                #expect(resolveThinkingLevel(model, .xhigh) == "xhigh")
+                #expect(resolveThinkingLevel(model, .minimal) == "minimal")
                 return fauxAssistantMessage("The user built a tweak; the hook loads.")
             },
         ])

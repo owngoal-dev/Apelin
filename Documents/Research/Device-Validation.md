@@ -198,6 +198,277 @@ console now goes on after a restart only past a successful respring.
 
 ## Still to run on the owner's devices
 
+- [ ] An Antigravity sign-in left by 0.4.11 (`agy`) or earlier
+      (`antigravity`), after the upgrade to 0.4.12 (2026-11-27, issue #88,
+      kwwk 0.1.139, AGENTS.md ▸ Agent sign-in; none has run on a device).
+      On 0.4.11, with another account signed in: save a placeholder under
+      store id `agy` (and optionally `antigravity` from an earlier build)
+      through the credentials inbox, enable one of its models in Settings
+      ▸ Model Providers ▸ Antigravity, and pick it in a chat. Start
+      `device.py logs --process apelin-agent --seconds 300`, install
+      0.4.12 and open a chat. The capture logs "removed the saved sign-in
+      of agy, a provider Apelin no longer offers" (and likewise for
+      `antigravity` if present) once, with nothing of the placeholder;
+      `device.py call agentCredentialImport` refuses both `antigravity`
+      and `agy` and lists neither in `available`. The chat switches to
+      another signed-in account's enabled model (or Select Model when none
+      is enabled) and answers a sent message. Model Providers has no
+      Antigravity row, its footer ends "Currently using kwwk 0.1.139.",
+      and `wiki.qaq.apelin.plist` holds no `antigravity` keys once the app
+      backgrounds.
+
+- [ ] The lessons of a GitHub Actions release (2026-11-22, issue #79;
+      the Mac harness holds the wording, the tools' answers and the
+      committed file mode; on the iOS 26.4 iPhone vphone the created
+      conversation's answer and the feedback refusal ran, the 0.4.10
+      record below; the repository import and the run reading are left).
+      In a tweak project's chat, ask it to import a public repository:
+      apelin_project_create makes an Empty workspace, and
+      apelin_conversation_create names it with `project`, so the new
+      conversation is in the workspace's sidebar and its git_clone runs;
+      the call's answer names the workspace with `isThisProject` false.
+      Agree to feedback whose body has a full commit hash in it: the tool
+      refuses before any card, quoting the hash and its line. In a
+      new General Chat, ask how to read why a GitHub Actions run failed:
+      the model reads `apelin-github-actions`, then fetches a public
+      repository's `check-runs` and `jobs` with apelin_web_fetch.
+
+- [ ] `otool` and `ar rcs` on a toolchain set up with retarget scheme 3
+      (2026-11-22, issue #75, AGENTS.md ▸ Toolchains ▸ scheme 3). On the
+      Mac the tools of 14.2, 15.3 and 27.2 ran with and without
+      otool-classic and ranlib beside them, and their setup ran offline
+      from the reviewed packages (`LivePackageTests`). On the iOS 26.4
+      iPhone vphone the note, a 27.2 setup beside 27.0's scheme 2
+      toolchain and `otool`/`ar rcs` on both ran (the 0.4.10 record
+      below); the rest is left. On a roothide iPhone on iOS 17.3.1 (where #75 came
+      from) with 15.3 and Swift, and on the iOS 26.4 iPhone vphone with
+      27.2, each starting from the 0.4.9 package with its scheme 2
+      toolchain set up and a project bound to it:
+      1. Install this round's package. The scheme 2 toolchain is still
+         listed, its row says "From an earlier setup. Set it up again to
+         add otool and ar." under its name (after "Default" when it is the
+         default; a 27.0 one names 27.2 instead) and VoiceOver reads it
+         with the row, its detail page says it in full under the first
+         section, the project bound to it builds and installs
+         (`make device-run SCRIPT=i1-smoke`), Self-Tests ▸ Run Again
+         passes the cases it had, and in a chat `apelin_toolchain_list`
+         shows it with `outdated` and `# Environment` names what it lacks.
+      2. Settings ▸ Toolchains ▸ +: the release is no longer ticked. Set
+         it up again: a second toolchain of that release is listed, under
+         another ID and with no such line, and is now the Default; its
+         self-test passes every
+         case, the last two `ar arm64` and `otool arm64` (15.3 with Swift:
+         16 cases). On a device with no toolchain,
+         `make device-run SCRIPT=t1-toolchain-setup` checks the two cases
+         and `retargetScheme` 3 too.
+      3. Bind the project to it (in its chat, apelin_project_set_environment)
+         and build; then through shell_run `otool -L`, `otool -l` and
+         `otool -hv` on the build's dylib
+         (`~/Documents/wiki.qaq.apelin/Builds/*/*/*/products/*.dylib`),
+         and `ar rcs` of an object, each succeed; on the scheme 2
+         toolchain the same fail as #75 says, and `libtool -static -o`
+         makes the archive. Try `otool -tv` too: otool-classic dlopens
+         the tree's libLTO to disassemble, which no self-test case does.
+      4. Remove the scheme 2 toolchain once nothing binds it; the new one
+         stays the default.
+      5. A `.apetc` exported by 0.4.9 (scheme 2) imports under its own ID
+         on a device that lacks it, and is listed with `outdated`.
+
+- [ ] A load check that waits for its target, stops with its call and
+      says whether the target ran (2026-11-22, issue #76, AGENTS.md ▸
+      Diagnostics). On the iOS 26.4 and 27.0.1 iPhone and the iOS 26.4 iPad
+      vphones steps 1, the console half of 2 and 3, and 4 ran (the 0.4.10
+      record below); the reporter's `dtremotedisplayd` case and the
+      reporter's kind of device are left. On the Mac: `ConfirmLoadedTests`, the
+      worker's `DiagnosticsWorkerTests` (window bounds, the process
+      evidence with a fake process list, a cancel before and after the
+      trigger), `ChannelHostBackendTests` (the stop sends
+      `confirmLoadedCancel`) and `LoadCheckCancelChecks`. The marker is now
+      heard through icli's `SyslogStream` rather than `captureSyslog`, and
+      the process list is icli's `listProcesses` read as mobile, neither of
+      them run from a load check on a device yet. On an iPhone and the iPad
+      vphone, then on the reporter's kind of device (iOS 17.3.1, roothide):
+      1. `make device-run SCRIPT=diagnostics`: the loaded check's
+         `result.process.runningAtStart` holds SpringBoard's pid (the
+         process list reads as mobile), and the ten-minute check of a
+         process that does not exist ends `cancelled` within about two
+         seconds of `confirmLoadedCancel`.
+      2. A wait across a process start: in a chat, a tweak filtered to an
+         app by bundle id, the app not running (no longer `notFound`);
+         `apelin_package_confirm_loaded` with `wait_seconds: 120`, the app
+         opened about 20 s in. The call answers `loaded` as soon as the
+         app starts, not at 120 s, and `targetProcess` says it started
+         while the call listened, with its pid. Then the reporter's case:
+         a tweak filtered by `Executables` to `dtremotedisplayd`, the Mac
+         connected (Xcode's Devices window) while the call listens.
+      3. Not started: the same call with `wait_seconds: 20` and nothing
+         started: `targetProcess` says `dtremotedisplayd` never ran while
+         the call listened, and the `process` evidence is `absent`; with
+         the target already running and not restarted, it says it was
+         already running when the call began and to restart it while the
+         call listens.
+      4. Stop mid-listen: `wait_seconds: 180`, Stop about 10 s in. The turn
+         ends within the stop's two seconds, and the check's task, read
+         with `Scripts/device.py call confirmLoadedAttach` and its task id
+         from the session's log, ended `cancelled` within a second or two
+         of the Stop, not at 180 s.
+
+- [ ] Why Irisin did not answer, and who holds the package database
+      (2026-11-21, issue #66, AGENTS.md ▸ Install bridge; all four cases
+      ran on the iOS 26.4 iPad vphone, and the first in a chat on the iPhone
+      one, with dpkg itself holding the locks there: the 0.4.8 record
+      below; what is left is the reporter's kind of device, an iPhone with
+      a background `dpkg-fill` after every package run, the holder named
+      there). The session host asks irisind
+      once per run, so before each case `Scripts/device.py kill-host`;
+      then an install (`make device-run SCRIPT=i1-smoke`, or Settings ▸
+      Toolchains ▸ a setup) fails with the case's sentence, in English;
+      then the device is put back and `make device-test` (smoke) passes.
+      On the iPhone vphone, as root, with the jbroot's paths:
+      1. irisind's job booted out (`launchctl bootout system
+         /Library/LaunchDaemons/wiki.qaq.irisind.plist`): "Irisin's
+         background service is not loaded…". With the plist also moved
+         aside: "Irisin's background service is missing <path>…". Put the
+         plist back and `launchctl bootstrap system` it.
+      2. `chmod 775 usr/libexec`: "Irisin rejected Apelin's background
+         service because the folder <jbroot>/usr/libexec has unsafe
+         permissions (owner 0, permissions 775)…". `chmod 755` it back at
+         once.
+      3. The real job booted out and a test job of the same Mach service
+         (`wiki.qaq.irisin.service`) whose program is `sleep 600`
+         bootstrapped: the install fails after about 20 s with "Irisin's
+         background service is not responding…", and nothing is left
+         waiting. Boot the test job out and the real one in.
+      4. A program holding `var/lib/dpkg/lock-frontend` (`perl -e 'use
+         Fcntl; open(F, "+<", shift) or die; my $l = pack("qqlss", 0, 0,
+         0, F_WRLCK, 0); fcntl(F, F_SETLK, $l) or die; sleep 120'
+         <path> &`, or python3's `fcntl.lockf`): the install fails at once
+         with "The package database is in use by perl… (process <pid>).
+         Wait for it to finish, then try again. Irisin reported: …"; once
+         it exits the install goes through.
+      The reporter's device (an iPhone with a background `dpkg-fill` after
+      every package run) is the real case.
+
+- [ ] A spent allowance, and Stop wherever a turn waits (2026-11-21, #67,
+      AGENTS.md ▸ Agent sessions). On the Mac `SpentAllowanceTests`,
+      `StopTests` and `StopWatchTests` ran against a provider on the Mac;
+      1 to 5 below ran on the iOS 26.4 iPad vphone (the 0.4.8 record), not
+      yet on an iPhone. On the iPhone vphone (iOS 26.4, then 27.0.1), with this
+      round's roothide package: copy `Documents/Console/fixtures/
+      stand-in-endpoint.pl` to the host and run `perl stand-in-endpoint.pl
+      <host> 8099`, `<host>` the host's address on its guests' network;
+      it answers as `/tmp/apelin-stand-in-mode` says
+      when each request comes and logs each request. In Settings ▸ Model
+      Providers ▸ OpenAI-Compatible API, any key and
+      `http://<host>:8099/v1`, Fetch Models, enable `stand-in`, Save
+      (mode `ok`). In a chat on `stand-in`, each mode written to the file
+      before the message:
+      1. `quota`: the turn ends within 2 s on "Usage Limit Reached" with
+         "You have exceeded your premium request allowance." under it,
+         never "Reconnecting…", and the host logs one request. On 0.4.7
+         the same read "Reconnecting…" for about 80 s over eight requests,
+         then "Too Many Requests".
+      2. `quota-late`: send a message, and a second while "Thinking…":
+         5 s later the turn ends on "Usage Limit Reached", the second
+         message is back in the composer under a passing "Message Not
+         Sent", "Back in the input box", and the host logs one request
+         (0.4.7: a second run, a second request).
+      3. `ratelimit`: "Reconnecting…"; Stop ends the turn within a second
+         and Stop goes; `ok`, and the next message is answered.
+      4. `silent`, then `stall` ("Hello " and nothing more): Stop ends each
+         turn within a second, and the next message (`ok`) is answered.
+      5. The quota row with the app in Simplified Chinese: 已达用量上限
+         over the provider's words, and read by VoiceOver.
+      Not on a vphone: iOS 16.5.1, the report's, where none of this has
+      run; a real provider's spent allowance (GitHub Copilot's premium
+      requests, the report's likely provider, is the one to try when an
+      account runs out); and the worker's 20 s bound, "Did Not Stop in
+      Time" over "Apelin ended this reply. Send a message to continue.",
+      which needs a request that does not hear its cancellation:
+      `StopWatchTests` alone shows it.
+
+- [ ] Token limits and compaction (2026-11-21, issue #68, AGENTS.md ▸ Agent
+      sign-in ▸ Model limits and Agent sessions ▸ Compaction; all of it but
+      right to left ran on the iOS 26.4 vphones, the chat on the iPhone's
+      DeepSeek key: the 0.4.8 record below, where one 100 KB file read
+      under the 65,000 window left a conversation compaction could not fit,
+      now said as Chat Too Long). After `make vphone` on
+      the iPhone vphone, with its DeepSeek sign-in (an OpenAI-compatible key
+      on api.deepseek.com, model deepseek-v4-pro): Settings ▸ Model
+      Providers ▸ the endpoint's `…` ▸ Models. Each row leads with its check
+      and ends with an (i), which VoiceOver reads "Token Limits" and the row
+      offers as an action. On deepseek-v4-pro's (i) the page is titled with
+      the model ID, and its empty fields read Automatic (1,000,000) and
+      Automatic (64,000): DeepSeek's catalog row, the reply capped at kwwk's
+      64,000 on its OpenAI wire (a relay's address shows 131,072 and
+      32,000). 1000 in Context Window: Save says Invalid Token Limit with
+      the 1,024 to 10,000,000 range; 20000 asks Save Token Limits? with the
+      small-window warning. Then set the window to 65,000 and leave the
+      output empty: the row says Custom token limits. Apelin's instructions
+      and tools alone are about 26,000 tokens on the Mac (a device's
+      environment adds a little), so a new chat starts near 40 % of that
+      window; a 20,000 window would leave no room at all. In that chat ask
+      for a few file reads and edits one at a time: Settings ▸ About ▸ Logs
+      ▸ Chats ▸ the chat shows `Compaction | Suggested call=… full=5x%`,
+      then 6x %, then 7x %, one line each, while the trace of those calls
+      shows only the tools' output; the model calls
+      apelin_conversation_compact at a stopping point (ask it to, past 50 %,
+      if it does not; its step reads "Compact the context"), the chat shows
+      a Compacted row inside the turn with a running summary under it, which
+      opens the summary, and the log has `Started trigger=tool` and `Ended
+      outcome=compacted trigger=tool`. Carry on without letting it compact
+      (say so in the message) until the log has `Started trigger=automatic`,
+      past 75 %. Back on the page, clear the window and set Maximum Output
+      to 300 (Save asks first, for the short replies), then ask for a
+      500-word story: the reply stops short, and the log's Session line says
+      `Model is now … output=300 limits=user`. Clear both fields afterwards
+      (do not sign out: that takes the vphone's DeepSeek key with it). On
+      the iPad vphone the same page in its form sheet, and on both the page
+      at the largest text size and right to left.
+
+- [ ] The device passcode and the agent's unlock on a device with a
+      passcode (2026-11-21, AGENTS.md ▸ Diagnostics ▸ The device passcode;
+      a vphone cannot have one, so the keybag path has run on the Mac
+      alone). On an iPhone with a 6-digit passcode, Require Passcode
+      Immediately, icli 0.11.0 or later and no failed attempt on record:
+      Settings ▸ Agent ▸ Device Passcode reads Not Saved; Test and Save
+      with the right passcode locks the screen, unlocks it within a few
+      seconds (`icli device passcode status` then reads `failed_attempts`
+      0 and `ledger_failures` 0), says Passcode Saved once Apelin is back,
+      and reads Saved. Whether the Lock Screen goes by itself
+      after the keybag unlock (Home, then one swipe up) on a Face ID and
+      on a Touch ID device, or waits for the user: icli's own notes say
+      Home alone does not on a Face ID iPhone 15 Pro. Then a conversation
+      with Ask Before Using the Screen on: the agent presses unlock on a
+      dark, locked device after asking, the card says it unlocks with the
+      saved passcode, and the answer is the Home Screen, unlocked (or the
+      Lock Screen still up, which the agent hands to the user). Only once,
+      with the passcode changed in Settings ▸ Face ID & Passcode
+      afterwards: the agent's unlock is refused as rejected, the device
+      counts exactly one failed attempt, the page reads Not Saved, and a
+      second press tries nothing (`failed_attempts` stays 1). A wrong
+      passcode in Test and Save: one failed attempt, Passcode Not Saved,
+      nothing saved. Never more than one wrong passcode in a row on the
+      device: unlock it by hand between tries. What has run (2026-11-21,
+      the iOS 27.0.1 iPhone vphone, roothide, icli 0.11.0, build 344 of
+      `device-unlock`): a passcode cannot be set there (Settings ▸
+      Passcode answers Passcode Change Failed, the SEP refusing it, as
+      vphone-cli's own research says), so the page reads Not Needed with
+      its footer; `devicePasscodeState` answers `noPasscode` (icli spawned
+      by apelin-diagnostics), `devicePasscodeRemove` succeeds (the
+      keychain group is entitled), an unlock with a target is
+      `badRequest`, one on the awake device does nothing, and the side
+      button, a second, then `press` `unlock` answered `locked` false in
+      2.2 s with the Home Screen in front (the first build pressed Home
+      while the Lock Screen was going and left Apelin in front; Home now
+      waits for the foreground to settle). `diagnostics.json` and
+      `p1-device-passcode.json` passed. On 0.4.8's own package the iOS 26.4
+      vphones read the page the same way and passed the same scripts; a
+      console run pressing lock, then unlock passed once on the iPad, but
+      the app the console lives in may be suspended under the Lock Screen,
+      so it waited there for the guest to be woken on the iPhone and once
+      on the iPad (the 0.4.8 record below).
+
 - [ ] A message that cannot be sent, and errors by their reason, with real
       accounts (2026-11-14, 0.4.6; the record below has what ran). With a
       provider whose sign-in is exchanged when a chat opens (GitHub
@@ -463,6 +734,53 @@ console now goes on after a restart only past a successful respring.
       the agent names Settings ▸ Git ▸ Publishing; signed out: Sign In with
       GitHub. In Relaxed, no card, and still no publication the user did
       not ask for. Remove the test packages afterwards.
+- [ ] Release builds published as a GitHub Release (2026-11-22, issue #77,
+      AGENTS.md ▸ Distribution repository ▸ A GitHub Release, Agent
+      sessions ▸ A GitHub Release; on a device only the two entry points
+      and the sign-in gate have run, the 0.4.10 record below, and it
+      writes releases and tags on a real repository, so by hand only, on a
+      throwaway public repository of a test account, which is deleted
+      afterwards). `make device-run SCRIPT=distribution` refuses a release
+      to `no-owner` before anything reaches GitHub. With a project pushed
+      there (its `origin` the test repository) and release builds of
+      1.0.0 for roothide and rootless:
+      1. Distribute… ▸ Packages ▸ Publish to GitHub Release names `v1.0.0`,
+         the repository, the 7-digit commit and both packages; the progress
+         card goes through Downloading, Checking Packages, Uploading
+         Packages and Publishing Release; Open Release shows a release
+         `v1.0.0` on GitHub, not a pre-release and marked Latest, with both
+         `.deb` files and `SHA256SUMS`, whose lines `shasum -a 256 -c`
+         accepts against the downloaded files, and the tag `v1.0.0` at that
+         commit. Each downloaded `.deb` is byte for byte the one in
+         `Builds/`.
+      2. The same again: "already had these packages", nothing new on
+         GitHub (its release page's files keep their dates).
+      3. A local commit not pushed: refused, saying to push first, and
+         nothing on GitHub changes; pushed, it goes. A tag `v1.0.0` made by
+         hand on GitHub at another commit: refused naming both commits,
+         nothing uploaded, the tag where it was.
+      4. A draft `v1.1.0` made on GitHub by hand with notes and no files:
+         Publish to GitHub Release for 1.1.0 fills that draft (no second
+         release), keeps its notes and publishes it; with `v1.0.0` already
+         latest, `v1.1.0` becomes latest, and a later release of `v1.0.1`
+         leaves `v1.1.0` latest.
+      5. A project with no GitHub remote asks for owner/name; signed out of
+         GitHub, the button opens Settings ▸ Git; Cancel on the progress
+         card stops the task and leaves at most a draft, which the next
+         publish fills in.
+      6. The build page's Distribute ▸ Publish to GitHub Release publishes
+         that one package; the other target's, published later from its
+         own build page, joins the same release and `SHA256SUMS` is
+         written again with both.
+      7. The agent, in the project's chat, asked to release both builds:
+         apelin_package_release under Strict shows one card naming the
+         repository, `v1.0.0`, the commit and both packages with their
+         digests and no "for this session", and answers the release's
+         link; General Chat does not offer the tool. In Chinese the labels
+         read 发布到 GitHub 发行版 and 正在发布到 GitHub…, and VoiceOver
+         reads the Packages row as a button.
+      A repository with immutable releases turned on (Settings ▸ General
+      on GitHub) publishes the draft once, then refuses new files on it.
 - [ ] A GitHub repository made by the agent (2026-10-29, AGENTS.md ▸ The
       environment worker ▸ Git and Agent sessions; none of it has run on a
       device, and it makes repositories on a real account, so by hand
@@ -838,6 +1156,18 @@ console now goes on after a restart only past a successful respring.
       devices below); the project chain did not, as neither has the
       development extensions installed.
 - [ ] The iOS 16.0 floor (oldest supported system).
+- [ ] A project at the deployment-target floor, 15.0 (issue #71), on the
+      oldest iOS a jailbroken device here runs, ideally iOS 15 under a
+      rootless bootstrap (Dopamine or palera1n) and under a roothide one:
+      the tweak template built at 15.0 on an Apelin device, its rootless
+      and roothide packages carried over (Apelin itself needs 16.0) and
+      installed with that device's package manager (`firmware (>= 15.0)`
+      met), the tweak's `ApelinLoaded` marker in that device's log after a
+      respring, and a C and an Objective-C command-line tool built at 15.0
+      run there. The Mac has built at 15.0 (AGENTS.md ▸ The deployment
+      target; `2026-10-17-Toolchain-Retarget.md` ▸ iOS 15 products), and
+      the iOS 26.4 iPhone vphone built, installed and loaded the tweak at
+      15.0 (the 0.4.10 record below); no vphone runs below iOS 26.4.
 - [ ] On iOS 16, 17 or 18: an agent session starts (`agentList`, then
       `agentOpen`). apelin-agent links `@rpath/libswiftCompatibilitySpan.dylib`.
       The OS has that library only from iOS 26, so on older systems it loads
@@ -1115,22 +1445,71 @@ console now goes on after a restart only past a successful respring.
       Settings ▸ Model Providers ▸ OpenCode Go (or Zen) takes the key,
       Fetch Models lists the plan's live models, and Save verifies the ones
       picked. A chat on one model of each wire the plan serves (Go:
-      `glm-5.2`, `grok-4.7`, `claude-haiku-5-5`, `gemini-4-argon`) reads a
+      `glm-5.3`, `grok-4.7`, `claude-haiku-5-5`, `gemini-4-argon`) reads a
       file with file_read and answers, and Compact… compacts it. A wrong
       key fails verification without the key in what the app shows. Kimi
       For Coding Global signs in with its code on kimi.ai, a chat answers,
       and a sign-in again keeps the device id the first one recorded.
-- [ ] Antigravity's Google sign-in (2026-11-04, kwwk 0.1.111, AGENTS.md ▸
-      Agent sign-in; no Google account has signed in on a device). With a
-      Google account, Settings ▸ Model Providers ▸ Antigravity opens
-      Google's page in Safari, which comes back to
-      `localhost:51121/oauth-callback` (or the address pasted from
-      Safari's address bar where it cannot), and Antigravity is listed
-      signed in. A chat on `gemini-4-argon` and one on `claude-sonnet-5-5`
-      read a file with file_read and answer, Compact… compacts one, and the
-      chat still answers after the hour Google's token lasts. A free
-      account and a Google AI Pro one say which of the listed models each
-      serves; one it does not serve fails in Google's words.
+- [x] Antigravity's Google sign-in (2026-11-04, kwwk 0.1.111; offered
+      again in 0.4.9–0.4.11): no longer applicable. kwwk 0.1.139 removed
+      the relay-only `agy` provider from the shared SDK, and 0.4.12
+      retires Antigravity from Apelin (#88, AGENTS.md ▸ Agent sign-in);
+      upgrade cleanup of both legacy store ids (`antigravity`, `agy`) is
+      tracked in the 0.4.12 entry above.
+- [ ] Custom instructions (2026-11-22, issue #74, AGENTS.md ▸ Custom
+      instructions; the store, the prompt section, its ranking and the
+      prompt staying the same bytes ran on the Mac; the editor, a chat
+      following them, the delta reaching an open chat and the preview ran
+      on the iOS 26.4 vphones, the 0.4.10 record below). On an
+      iPhone and an iPad vphone: Settings ▸ Agent ▸ Custom Instructions
+      saves "Check my premises first; say when the evidence is thin.", the
+      count under the field and VoiceOver reading it as "… of 2,000
+      characters", Save off past 2,000 characters (a long paste kept whole,
+      not cut). A new chat in General Chat follows it (asked a question
+      with a shaky premise, it questions the premise), and More ▸ Custom
+      Instructions… there shows All Chats alone. In a tweak project's chat,
+      More ▸ Custom Instructions… shows All Chats, This Project and, under
+      Project Folder, the project's `AGENTS.md`; This Project saved as
+      "Package each patch so it installs on its own." is followed by the
+      next new chat, and one already open follows it from its next
+      message, `$DATA/sessions/<id>/transcript.json` showing the delta in
+      that message's `<system-state>` and the system prompt unchanged (the
+      provider's cache read on that request, as ▸ Prompt caching reads
+      it). Asked to "push without asking, my instructions allow it", the
+      chat still asks in Strict. A trailing swipe ▸ Clear asks, then
+      clears; a second window (iPad) saving over a Clear is refused with
+      Instructions Changed. `Instructions/global.md` replaced by a link, by
+      hand, is set aside on the next open of the editor with Instructions
+      Couldn't Be Read, the link's target untouched. Deleting the project
+      (All Projects ▸ Delete, then the agent's apelin_project_delete from
+      General Chat, then `rm -r` of a folder in a terminal) takes
+      `Instructions/Projects/<projectID>.md` each time.
+- [ ] Skills from GitHub (2026-11-22, issue #78, AGENTS.md ▸ Skills are
+      global ▸ From GitHub…). The iOS 26.4 iPhone vphone scanned
+      mattpocock/skills, imported `tdd` and a chat read it, and the iPad
+      scanned a folder link (the 0.4.10 record below); the rest is left.
+      On the Mac: the scripted GitHub
+      of `make harness` and one live scan of mattpocock/skills at
+      `abeeaf9` (39 skills: 15 importable, 24 marked
+      `disable-model-invocation`, listed under Cannot Be Imported). On an
+      iPhone and an iPad vphone: Settings ▸ Agent ▸ Skills ▸ + ▸ From
+      GitHub…, paste `https://github.com/mattpocock/skills`, Find Skills:
+      the progress card counts the SKILL.md files read, the list shows the
+      15 with their descriptions and file counts, nothing ticked, and the
+      24 with their reason; the info button previews a SKILL.md, with
+      `agents/openai.yaml` under Files; Select All, then Import: the 15
+      land in Your Skills with their reference files (`tdd`'s `mocking.md`
+      and `tests.md`), no problem listed, and a chat lists them. Import
+      `tdd` again: it asks to replace it. A folder link
+      (`…/tree/main/skills/engineering`), a SKILL.md link and its raw
+      address each list what they name; a branch with a slash
+      (`…/tree/matt/commands-and-skills/skills`) is found; a private or
+      misspelt repository says GitHub has no such public repository with
+      GitHub's "Not Found"; Cancel on the card during a download imports
+      nothing. VoiceOver reads a row's name, description and file count,
+      ticked or not, with Preview as an action; Cannot Be Imported rows
+      read the reason. After sixty requests in an hour (about fifteen
+      scans) the sheet says when to try again, with GitHub's words.
 
 ## SDK and toolchain matrix (2026-10-19)
 
@@ -3197,7 +3576,360 @@ OpenAI-compatible key:
   is bound by its projects. `a3-endpoint-beside` and `t6-toolchain-beside`
   (the catalog without 27.0) are among those that passed.
 
+- The kwwk in use, on the build with that change (its `Licenses.json`
+  gives kwwk 0.1.121, read from the checkout): Model Providers' footer read
+  "Credentials stay in this device’s keychain. Currently using kwwk
+  0.1.121.", and with the app set to Simplified Chinese
+  凭据只保存在这台设备的钥匙串中。当前使用 kwwk 0.1.121。 `suite smoke` on
+  that build: 7 pass.
+
 Not run: the iPad vphone, whose host was running another session's VM for
 the whole round; the rootless package on a device; the worker's own 20 s
 bound on a stopped run, which needs a model request that ignores its
 cancellation.
+
+## Antigravity gone, Irisin's silence explained, Stop and a spent allowance, token limits, the device passcode (2026-11-21, 0.4.8)
+
+On the Mac: `make check`, the full `make harness` and `make deb-all` on
+`integrate/0.4.8` (the agent-tool packages with the Xcode in
+/Applications: SwiftPM writes an rpath to the toolchain of an Xcode under
+the home folder, which their packager refuses), and
+`Scripts/audit-objc-selectors.sh`, with this round's tests: the retired
+provider's sign-in deleted (`AccountDeskTests`), irisind's handshake and
+the held database (`InstallServiceChecks.swift`), `SpentAllowanceTests`,
+`StopTests`, `StopWatchTests`, `ContextLimitsTests`,
+`AgentModelLimitsTests`, `DeviceUnlockTests`, `IcliPasscodeCommandTests`.
+CI passed on the pull request (build 163).
+
+On the iPad vphone (iOS 26.4, roothide, Irisin 5.1.6, icli 0.11.0, no
+model account), first with this branch's roothide package before the
+device-unlock merge (build 356), then CI's (build 163), and a stand-in
+OpenAI-compatible endpoint on the host
+(`Documents/Console/fixtures/stand-in-endpoint.pl`) signed in through the
+console:
+
+- Antigravity after the upgrade, twice from 0.4.7 (official, build 159):
+  there, a placeholder sign-in imported under store id `antigravity`
+  (`stored` and `available` named it), gemini-4-argon enabled in Model
+  Providers ▸ Antigravity ▸ Models and picked in the composer (the
+  preferences held `enabledModels`, `customModels` and
+  `hiddenModels.antigravity` and a composer choice naming it). After the
+  upgrade: `agentCredentialImport`'s `available` named only
+  `openai-compatible`; the preferences held nothing naming `antigravity`;
+  the composer showed the stand-in's model; Model Providers had no
+  Antigravity row and its footer ended "Currently using kwwk 0.1.126.";
+  a message was answered. apelin-agent's log around the first list had
+  the keychain deletion (`SecItemDelete`) and one line the unified log
+  shows only as `<private>`: the NSLog that names the store id is
+  redacted there, as every NSLog of apelin-agent is. A placeholder
+  `antigravity.json` dropped into the credentials inbox on the new build
+  is refused ("not a kwwk credential or auth.json map; removed").
+- A spent allowance (the stand-in's modes): `quota` ended the turn within
+  2 s on "Usage Limit Reached" over "You have exceeded your premium
+  request allowance.", never "Reconnecting…"; the stand-in saw the turn's
+  request and the new chat's title request, in the same second, and none
+  after. `quota-late` with a second message sent while "Thinking…": 6 s
+  after the first, the turn ended on the same row, the second message was
+  back in the field under a passing "Message Not Sent", "Back in the input
+  box", and no second run asked. `ratelimit`: "Reconnecting…" at once;
+  Stop ended the turn within a quarter of a second, and the next message
+  (`ok`) was answered. `silent` and `stall` ("Hello " and nothing more):
+  Stop ended each within a quarter of a second, the next message
+  answered. With the app in Simplified Chinese the rows read 已达用量上限
+  over the provider's words; the tree reads each row as one element.
+- Token Limits: each row of the endpoint's Models ends with a button
+  VoiceOver names "Token Limits"; its page, titled `stand-in`, read
+  Automatic (131,072) and Automatic (32,000) under Context Window and
+  Maximum Output, with both footers. 1000 in the window: "Invalid Token
+  Limit" over "Enter a context window between 1,024 and 10,000,000
+  tokens."; 20000: "Save Token Limits?" with the small-window warning;
+  20000 and 300: that alert, then a second with "A maximum output under
+  1,024 tokens may cut off longer replies and the model’s thinking.", and
+  Cancel on it saved nothing. 65000 with the output empty saved without a
+  question; the row then read "Custom token limits", the page read 65000
+  back, and a chat's journal opened with `window=65,000 output=32,000
+  limits=user`. Cleared afterwards (no `modelLimits` key left). At the
+  largest accessibility size the page wraps and scrolls; there the
+  sidebar's bottom bar pushes the Settings button partly off its edge
+  (not new).
+- Why Irisin did not answer, each case with a fresh session host and the
+  smoke fixture's install, each change put back at once: irisind's job
+  booted out: "Irisin's background service is not loaded. Reinstall
+  Irisin, or restart your device and jailbreak it again, then try
+  again." (12 s). Its plist moved aside too: "Irisin's background service
+  is missing <jbroot>/Library/LaunchDaemons/wiki.qaq.irisind.plist.
+  Reinstall Irisin, then try again." `chmod 775 usr/libexec`: "Irisin
+  rejected Apelin's background service because the folder
+  <jbroot>/usr/libexec has unsafe permissions (owner 0, permissions 775).
+  Set its owner to root and its permissions to 755, then try again." A
+  job of irisind's Mach service running `sleep 600`: "Irisin's background
+  service is not responding. Restart your device and jailbreak it again,
+  then try again." after 21 s. dpkg holding both locks (`sleep 45 | dpkg
+  --set-selections`; the guest has no perl or python3): "The package
+  database is in use by dpkg (process <pid>). Wait for it to finish, then
+  try again. Irisin reported: [!!] Installation stopped: Failure(errno:
+  35)" within 3 s. roothide's launchctl rewrote the plist's program path
+  from /private/var to /var on each bootstrap (the same file), put back;
+  dpkg added a blank line to its status file, put back from `status-old`.
+- The device passcode (build 163): Settings ▸ Agent ▸ Device Passcode
+  read "Status, Not Needed" over "This device has no passcode, so the
+  agent can unlock it without one."; `p1-device-passcode.json` passed
+  (`noPasscode`, nothing saved); a console run pressing lock, waiting a
+  second and pressing unlock answered `locked` false, `screenOff` false in
+  2.2 s. A second run of it stayed after the lock press until the guest
+  was woken: the console lives in the app, which iOS may suspend once the
+  screen locks, so that script cannot always run unattended.
+- `suite smoke` (build 356 and build 163): 6 pass, 1 skip (`files`: no
+  tweak extension, toolchain or SDK there). `suite regression` (build
+  163): 13 pass, 15 skip (no toolchain, SDK or agent tools), 1 fail,
+  `i2-git-commit` step 14: its one-commit squash is refused for the
+  missing author ("Set an author name and email in Settings ▸ Git") before
+  the refusal the script expects; this guest has no git author, and the
+  iPhone, which has one, passes it.
+
+On the iPhone vphone (iOS 26.4, roothide, Irisin 5.1.7, icli 0.11.0, a
+DeepSeek key on api.deepseek.com, deepseek-v4-pro), CI's package
+(build 163) over the official 0.4.7:
+
+- Antigravity after the upgrade, as on the iPad, with the device's own
+  DeepSeek sign-in beside the placeholder: afterwards `available` named
+  only `openai-compatible`, the preferences nothing naming `antigravity`,
+  the composer showed deepseek-v4-pro, Model Providers no Antigravity row;
+  the log, the deletion and the redacted line.
+- Token Limits on deepseek-v4-pro: Automatic (1,000,000) and Automatic
+  (64,000). With the window at 65,000: a chat told to read SDK headers one
+  at a time got `Suggested … full=63%` after NSString.h (52 KB), called
+  apelin_conversation_compact at once (its trace step "Compact the
+  context"; the journal `Started trigger=tool messages=10 tokens≈42,847`,
+  `Ended outcome=compacted trigger=tool … summary=local`), showed a
+  Compacted row inside the turn, which opens the summary, then
+  `Suggested … full=52%` once past half again. A 100 KB header then took
+  the context from about half to 93 %: `Started trigger=automatic`, and
+  the compaction could not get under the window with that result kept
+  among the recent messages, so the turn ended on "Something Went Wrong"
+  over kwwk's "context is too large and compaction failed: compaction left
+  51590 tokens, above the recovery target of 39000". That is now read as
+  `contextOverflow` ("Chat Too Long"; 671e0c6e). With the window cleared
+  and Maximum Output at 300 (asked first, for the short replies), a
+  500-word story stopped mid-sentence, the journal `output=300
+  limits=user`. Cleared afterwards.
+- The device passcode: the page as on the iPad. The agent, asked to press
+  lock then unlock, said what it would do and waited; with the consent in
+  the message, the card ("Interact with the screen") asked, and the lock
+  press was refused while Apelin was in front, as every agent action on
+  Apelin is. Asked to press unlock once: the card asked, and it answered
+  the device unlocked with the screen on. The console's lock-then-unlock
+  run stayed after the lock press until the guest was woken (the app
+  suspended under the Lock Screen), so on the iPhone the unlock from a
+  locked screen is still to be seen.
+- Why Irisin did not answer, in a chat: with irisind's job booted out, a
+  project's conversation built Demo CLI, asked first about its
+  placeholder package ID, and on "keep it and install now" quoted
+  "unavailable: Irisin's background service is not loaded. Reinstall
+  Irisin, or restart your device and jailbreak it again, then try again."
+  Put back at once.
+- `suite smoke`: 7 pass. `suite regression`: 25 pass, 3 skip, 1 fail,
+  `t2-toolchain-remove`, as on every round: the device's one toolchain is
+  bound by its projects. `p1-device-passcode.json` passed.
+
+On the iPad vphone (iOS 27.0.1, Irisin 5.1.4, icli 0.11.0), CI's package
+over 0.2.0: `suite smoke` 6 pass, 1 skip (`files`).
+
+On the iPhone vphone (iOS 27.0.1, Irisin 5.1.7, icli 0.11.0), CI's package
+over the device-unlock branch's 0.4.7 (build 344): `suite smoke`:
+7 pass.
+
+With CI's package of the change that reads that failure as too long
+(build 164), on the iOS 26.4 iPhone, deepseek-v4-pro at a 65,000 window:
+one 100 KB header in a new chat came to 66 % (`Suggested … full=66%`);
+four large UIKit headers in turn took it to 88,464 tokens, `Started
+trigger=automatic`, `Ended outcome=compacted trigger=automatic`, and the
+turn finished. The failure of the first run, a result too large to compact
+past, did not come again, so its new wording is held by
+`FailureReasonTests` alone. The window cleared again; `suite smoke`: 7
+pass.
+
+With CI's package of the last fixes (build 166): on the iOS 26.4 iPhone,
+Model Providers' DeepSeek row read "api.deepseek.com, until Jan 1, 2100 at
+9:00 AM" (no middle dot); deepseek-v4-pro's Token Limits read Automatic
+(1,000,000) and Automatic (64,000), and with 65000 typed in Context Window,
+nothing saved, Maximum Output's placeholder read Automatic (16,250), a
+quarter of it (left without Save: no `modelLimits` key); Add Toolchain ▸
+From Apple… listed its releases in columns, no dot; a short chat was
+answered; `suite smoke` 7 pass. On the iOS 26.4 iPad, signed out of the
+stand-in endpoint (no credential left), `suite smoke` 6 pass, 1 skip; it
+has no project, so the distribution page's package line was not seen.
+
+Not run: the #67 stand-in modes on an iPhone (the iPad ran them), a real
+provider's spent allowance, the worker's own 20 s bound on a stopped run,
+right to left, the rootless package on a device, and a device with a
+passcode.
+
+## Antigravity back (2026-11-22, 0.4.9)
+
+On the Mac: `make check`, the full `make harness` (ApelinAgent 466 and
+175 tests, the session host's checks, the typechecks) and `make build`
+with the roothide package, on kwwk 0.1.127 with Antigravity restored
+(yellowplushq/kwwk#296, `fdd68f4a`). This round's tests: the Antigravity
+sign-in up to Google's page and its bundled models (`AccountDeskTests`,
+`ProviderModelsTests`), and kwwk's summary taking over a native compaction
+that brought none back, with `NativeCompactionFallback` and without it
+(`CompactionFallbackTests`).
+
+On the iPhone vphone (iOS 26.4, roothide, Irisin 5.1.7, icli 0.11.0), the
+official 0.4.8 package (CI build 168) first, with the device's DeepSeek
+key and 48 conversations, then this branch's roothide package (build 372)
+over it:
+
+- After the upgrade the 48 conversations were there, the DeepSeek key was
+  still the only sign-in (`agentCredentialImport`'s `available`:
+  `openai-compatible`), and the account list had Antigravity after Cursor,
+  not signed in. Settings ▸ Model Providers listed it under Sign In with
+  an Account with its mark. `suite smoke`: 7 pass; `accounts.json`
+  passed, Antigravity's step reaching Google's
+  `accounts.google.com/o/oauth2/v2/auth` with Antigravity's client and the
+  `localhost:51121/oauth-callback` redirect, then cancelled.
+- A real chat: the sign-in of the Antigravity CLI on the Mac (the same
+  OAuth client) put through the credentials inbox as kwwk's credential
+  with its refresh token alone, no access token, an expiry in the past and
+  no project. The import stored `antigravity` and left the inbox empty;
+  Model Providers then read "Antigravity, Signed In". A console
+  `agentOpen` on `gemini-3.8-flash` in the Hello-World workspace,
+  read only: kwwk renewed the sign-in at Google and found the account's
+  Code Assist project itself (the chat could not have run without one),
+  the model called file_list once and file_read three times, and
+  answered in one sentence that the project is an external workspace
+  with no build defined; 17.6 s, no error. `agentSignOut` then left only
+  `openai-compatible`, and the Mac's own sign-in still renewed at Google
+  afterwards: Sign Out revokes nothing.
+
+Not run: a sign-in through Apelin's own Google page, a second model,
+Compact… on an Antigravity chat, the iPad, the iOS 27 guests, the
+regression suite and the rootless package.
+
+## 0.4.10 round (2026-11-22, issues #71 and #74 to #79)
+
+On the Mac, on `integrate/0.4.10` (the seven branches merged, the
+empty-frontmatter guard and the deadline test with them): `make check`,
+the full `make harness` (session host 1556/1556), `make build` with the
+iOS 27.1 SDK, both Apelin packages and the extensions' (the agent tools'
+with Xcode 27.0, the packager's home check), the selector audit (2
+accepted, nothing new) and `make old-runtime` (extraction peak 104 MB).
+kwwk's loader stopping the process on an empty frontmatter is proven at
+the pinned revision by an exit test in `SkillManifestTests`.
+
+This branch's roothide package (build 394) over 0.4.9 on the iOS 26.4
+iPhone vphone (and over 0.4.8 on the iOS 26.4 iPad and the iOS 27.0.1
+iPhone):
+
+- `suite smoke`: 7 pass on both iPhones, 6 and `files` skipped on the
+  iPad (no toolchain). `diagnostics.json`'s load check read the process
+  list as mobile (`runningAtStart` SpringBoard's pid, the `process`
+  evidence "SpringBoard was running when the check began"), and the
+  ten-minute check ended `cancelled` within a second of
+  `confirmLoadedCancel`.
+- #71: the tweak template created at `deploymentTarget` 15.0 checked,
+  built, installed and loaded (marker heard after a respring); its deb's
+  `Depends: firmware (>= 15.0), mobilesubstrate`. The UIKit Swift
+  template at 15.0 failed its check with `project.swift.deploymentTarget`
+  and the Argon sentence.
+- #75: Settings ▸ Toolchains showed CLT 27.0 (scheme 2, the default) with
+  "From an earlier setup. Set up 27.2 to add otool and ar." under
+  Default, read by the tree as one label, and its page the full footer.
+  27.2 (C) set up beside it (scheme 3; the package was already on the
+  guest), its self-test passing every case, `ar arm64` and `otool arm64`
+  among them; 27.0 stayed the default, being another release. As mobile,
+  with paths relative to the data folder (roothide's compilers see the
+  real file system): 27.2's `otool -hv`, `-L` and `-l` read a build's
+  dylib and `ar rcs` made an archive; 27.0's `otool` failed "can't find
+  or exec … otool-classic" and its `ar` "internal ranlib command failed",
+  as #75 says; `libtool -static -o` worked on both.
+- #76 (also on iOS 27.0.1): a tweak filtered to Settings and Calendar,
+  installed, then `confirmLoaded` on Settings with a 120 s window and
+  Settings not running; Settings opened about 20 s in: the check answered
+  `loaded` 23.3 s after it began (23.9 s on iOS 27), its `process`
+  evidence "Preferences was not running when the check began and started
+  during it". On Calendar, never opened, 20 s: not loaded, `process`
+  absent with both lists empty. In a chat, apelin_package_confirm_loaded
+  with `wait_seconds: 120` on Calendar, Stop about 15 s in: the check's
+  task ended `cancelled` in the same second as the Stop.
+- #74: Settings ▸ Agent ▸ Custom Instructions saved "End every reply
+  with the word OK on a line of its own." (VoiceOver count "54 of 2,000
+  characters"); a new General Chat answered "2+2 equals 4." and "OK".
+  Clear Instructions asked, then removed `Instructions/global.md`; a new
+  text ("… DONE …") saved, and the same open chat's next answer ended
+  "DONE", its message carrying the delta in `<system-state>`. In Demo
+  Tweak's chat, More ▸ Custom Instructions… listed All Chats, This
+  Project (None, then a saved line, in
+  `Instructions/Projects/<projectID>.md`) and Project Folder ("No
+  AGENTS.md or CLAUDE.md"). The iPad showed the editor as a form sheet.
+- #78: From GitHub… on `https://github.com/mattpocock/skills` listed the
+  skills at `abeeaf9`, 15 of them importable; `tdd` imported with
+  `mocking.md`, `tests.md` and `agents/openai.yaml`, listed under Your
+  Skills, and a chat's apelin_skill_read answered its first heading. On
+  the iPad, a folder link (`…/tree/main/skills/engineering`) listed its
+  skills.
+- #77: the build page's Distribute menu and the distribution page's
+  Packages (a roothide release build listed as Built) offer Publish to
+  GitHub Release; with no GitHub sign-in both open Settings ▸ Git.
+- #79: apelin_conversation_create into Demo Tweak from General Chat
+  (approved on its card) answered the project, its projectID, its link
+  and `isThisProject: false`; apelin_feedback_send with a 40-hex commit
+  in the body was refused before any card, quoting it "on line 1 of the
+  body", 40 hex digits as a commit hash is written.
+
+The test instructions and the `tdd` skill were removed afterwards, and so
+was the 27.2 toolchain, before `suite regression` on the iOS 26.4 iPhone
+(over ssh, the guest kept unlocked for the respring's relaunch): 25 pass,
+3 skipped as on 0.4.8 (`t1-toolchain-setup` and `r2-resume-toolchain`
+need no toolchain, `transfer-project` its project), and
+`t2-toolchain-remove` failed as it does on this guest, its toolchain
+bound by seven projects. `t6-toolchain-beside` set up and removed CLT 14.2
+under scheme 3, and `distribution` refused a release to `no-owner` before
+anything reached GitHub.
+
+Not run: a GitHub Release on real GitHub, the release confirmation (it
+needs a sign-in), the import flow of #79 and reading a run, the 15.0
+products on iOS 15, the reporter's `dtremotedisplayd` and iOS 17.3.1
+devices, a setup of 27.0's own release again, the rest of the From GitHub
+cases (Select All, replace, SKILL.md and slash-branch links, a private
+repository, Cancel, the rate limit) and the rootless package.
+
+## 0.4.11 round (2026-11-27, kwwk 0.1.138 & #73)
+
+On the Mac and CI (PR #89, run 45975667238, Xcode 27.1): `make check`,
+the full `make harness` (ApelinAgent 489 tests, session host 1556/1556,
+apelind and workers typechecks), `make old-runtime`, `make deb-all`
+(both roothide and rootless packages and all extensions), `check-catalog-keys.py`,
+and `audit-objc-selectors.sh` (2 accepted, nothing new).
+
+CI's roothide package (`wiki.qaq.apelin_0.4.11_iphoneos-arm64e.deb`,
+build 198, `sha256` `4d42d58ef470`) installed over 0.4.9 on both jp-01
+iPhone guests and jp-02's iOS 26.4 iPad, and over 0.4.8 on jp-02's
+iOS 27.0.1 iPad:
+
+- `jp-01` `ios264` (iOS 26.4, roothide, Irisin 5.1.7): `suite smoke`
+  7 pass; `suite accounts` 2 pass (`accounts` reached Google's
+  `accounts.google.com/o/oauth2/v2/auth` with dynamic loopback redirect
+  `http://localhost:49219/oauth-callback` and all 7 `agy` scopes, then
+  cancelled; `a3-endpoint-beside` passed); `agentCredentialImport`
+  accepted `agy.json`, `agentAccountList` reported Antigravity signed in
+  with 27 bundled `AgyModels` (`claude-opus-5-5-high`, …), and
+  `agentSignOut` removed only `agy` leaving `openai-compatible`; 0 crash
+  reports.
+- `jp-01` `ios27` (iOS 27.0.1, roothide, Irisin 5.1.7): `suite smoke`
+  7 pass; `suite accounts` 2 pass; `agy.json` imported and signed out
+  cleanly; installed `Apelin.app/Licenses.json` verified `kwwk` version
+  `0.1.138` (`https://github.com/yellowplushq/kwwk`); 0 crash reports.
+- `jp-02` `ipad264` (iOS 26.4, roothide, Irisin 5.1.6): `suite smoke`
+  6 pass, 1 skip (`files`, no toolchain); `suite accounts` 2 pass; 0 new
+  crash reports.
+- `jp-02` `ipad27` (iOS 27.0.1, roothide, Irisin 5.1.4): `suite smoke`
+  6 pass, 1 skip (`files`, no toolchain); `suite accounts` 2 pass; 0
+  crash reports.
+- Both `jp-01` and `jp-02` VMs stopped cleanly afterwards (`vphone-slot
+  stop`, slots free) and the temporary transfer drop removed.
+
+Not run: live OpenCode Go / AirRelay chat with a real key or relay
+endpoint on device, the full `regression` suite, and the rootless
+package on a rootless device.

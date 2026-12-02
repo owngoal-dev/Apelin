@@ -11,10 +11,6 @@ enum EnabledModels {
         "enabledModels.\(provider.rawValue)"
     }
 
-    private static func contextWindowKey(_ provider: AgentProvider) -> String {
-        "modelContextWindows.\(provider.rawValue)"
-    }
-
     static func ids(for provider: AgentProvider) -> Set<String> {
         Set(UserDefaults.standard.stringArray(forKey: key(provider)) ?? [])
     }
@@ -24,7 +20,6 @@ enum EnabledModels {
         custom: Set<String>,
         hidden: Set<String>,
         reasoningEfforts: [String: [AgentReasoningEffort]],
-        contextWindows: [String: Int],
         for provider: AgentProvider,
     ) {
         UserDefaults.standard.set(models.sorted(), forKey: key(provider))
@@ -38,17 +33,24 @@ enum EnabledModels {
             },
             forKey: "modelReasoningEfforts.\(provider.rawValue)",
         )
-        UserDefaults.standard.set(contextWindows, forKey: contextWindowKey(provider))
         NotificationCenter.default.post(name: .enabledModelsChanged, object: nil)
     }
 
     static func remove(for provider: AgentProvider) {
-        UserDefaults.standard.removeObject(forKey: key(provider))
-        UserDefaults.standard.removeObject(forKey: "customModels.\(provider.rawValue)")
-        UserDefaults.standard.removeObject(forKey: "hiddenModels.\(provider.rawValue)")
-        UserDefaults.standard.removeObject(forKey: "modelReasoningEfforts.\(provider.rawValue)")
-        UserDefaults.standard.removeObject(forKey: contextWindowKey(provider))
+        forget(provider.rawValue)
         NotificationCenter.default.post(name: .enabledModelsChanged, object: nil)
+    }
+
+    /// The enabled, custom, hidden and limited models kept for the provider of
+    /// this wire name.
+    private static func forget(_ name: String, in defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: "enabledModels.\(name)")
+        defaults.removeObject(forKey: "customModels.\(name)")
+        defaults.removeObject(forKey: "hiddenModels.\(name)")
+        ModelLimitsStore.remove(forName: name, in: defaults)
+        // 旧版本保存的自定义思考强度和上下文窗口也一并清掉。
+        defaults.removeObject(forKey: "modelReasoningEfforts.\(name)")
+        defaults.removeObject(forKey: "modelContextWindows.\(name)")
     }
 
     static func customIDs(for provider: AgentProvider) -> [String] {
@@ -74,20 +76,16 @@ enum EnabledModels {
         }
         return account.reasoningEfforts?[model] ?? []
     }
-
-    /// The context windows chosen in model settings, keyed by model ID.
-    static func contextWindowOverrides(for provider: AgentProvider) -> [String: Int] {
-        let stored = UserDefaults.standard.dictionary(forKey: contextWindowKey(provider)) ?? [:]
-        return stored.compactMapValues { value in
-            guard let tokens = value as? Int, (1...10_000_000).contains(tokens) else { return nil }
-            return tokens
+    /// What a provider Apelin no longer offers left here
+    /// (`AgentProvider.retired`): its enabled, custom, hidden and limited
+    /// models, which nothing reads or signs out of any more, and a composer
+    /// choice of one of them. At each launch; once they are gone it changes
+    /// nothing.
+    static func forgetRetiredProviders(in defaults: UserDefaults = .standard) {
+        for name in Set(AgentProvider.retired.map(\.name)) {
+            forget(name, in: defaults)
         }
-    }
-
-    /// A model's saved context window; only an API-key account keeps one,
-    /// anything else uses the provider's.
-    static func contextWindow(for model: String, in account: AgentAccount) -> Int? {
-        account.isAPIKeyAccount ? contextWindowOverrides(for: account.provider)[model] : nil
+        ComposerModelSelection.forgetRetiredProvider(in: defaults)
     }
 
     static func accounts(from accounts: [AgentAccount]) -> [AgentAccount] {

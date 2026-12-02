@@ -121,12 +121,21 @@ final class ServiceTableTests: XCTestCase {
             }
         case .confirmLoadedAttach:
             return Row(reply: batch) { _ = try await $0.confirmLoadedAttach(ConfirmLoadedAttachRequest(taskID: id)) }
+        case .confirmLoadedCancel:
+            return Row(reply: ack) { try await $0.confirmLoadedCancel(taskID: id) }
         case .captureScreen:
             return Row(reply: CaptureScreenResponse(image: Self.slot, width: 1, height: 1)) { _ = try await $0.captureScreen() }
         case .readUITree:
             return Row(reply: ReadUITreeResponse(tree: .object([:]))) { _ = try await $0.readUITree() }
         case .uiAction:
             return Row(reply: UIActionResponse()) { _ = try await $0.uiAction(.tap(x: 1, y: 2)) }
+        case .devicePasscodeState:
+            return Row(reply: DevicePasscodeState(saved: false, device: .noPasscode)) { _ = try await $0.devicePasscodeState() }
+        case .devicePasscodeSave:
+            let tested = DevicePasscodeSaveResponse(outcome: .noPasscode, state: DevicePasscodeState(saved: false, device: .noPasscode))
+            return Row(reply: tested) { _ = try await $0.devicePasscodeSave(DevicePasscodeSaveRequest(passcode: "1472")) }
+        case .devicePasscodeRemove:
+            return Row(reply: ack) { try await $0.devicePasscodeRemove() }
         case .agentOpen:
             return Row(reply: AgentOpenResponse(sessionID: "s", task: TaskHandle(taskID: id, kind: .agent))) {
                 _ = try await $0.agentOpen(AgentOpenRequest(projectName: "Hello"))
@@ -191,6 +200,15 @@ final class ServiceTableTests: XCTestCase {
             return Row(reply: ack) { try await $0.distributionRepositoryUnlink() }
         case .distributionPublish:
             return Row(reply: handle) { _ = try await $0.distributionPublish(files: ["/tmp/a.deb"]) }
+        case .distributionRelease:
+            return Row(reply: handle) {
+                _ = try await $0.distributionRelease(DistributionReleaseRequest(
+                    projectID: "p",
+                    repository: "someone/tweak",
+                    files: ["/tmp/a.deb"],
+                    digests: ["sha256:" + String(repeating: "a", count: 64)],
+                ))
+            }
         case .feedbackSend:
             return Row(reply: FeedbackSendResponse(number: 1, url: "https://github.com/owngoal-dev/Apelin/issues/1")) {
                 _ = try await $0.feedbackSend(title: "t", body: "b")

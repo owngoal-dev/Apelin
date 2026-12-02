@@ -22,7 +22,7 @@ public extension ChannelHostBackend {
                 approvalMode: .confirm,
                 reasoningEffort: choice.reasoningEffort,
                 serviceTier: choice.serviceTier,
-                contextWindow: choice.contextWindow,
+                modelLimits: choice.modelLimits,
                 prompt: request.prompt,
                 title: request.title,
             ))
@@ -30,7 +30,8 @@ public extension ChannelHostBackend {
         return ConversationCreateToolResponse(
             sessionID: opened.sessionID,
             taskID: opened.task.taskID.rawValue,
-            project: request.target,
+            project: target,
+            isThisProject: request.target == nil,
         )
     }
 

@@ -50,6 +50,9 @@ actor ToolRunner {
     /// is decided, for the session's diagnostic journal.
     let journal: SessionJournal?
     private var notices = UserNotices()
+    /// apelin_conversation_compact's: asks the session to compact at the
+    /// run's next step, and answers what the model is told.
+    private var compaction: (@Sendable () async throws -> String)?
 
     init(
         sessionID: String,
@@ -104,6 +107,11 @@ actor ToolRunner {
     /// A run ended: the next one may send its own notices.
     func turnEnded() {
         notices.turnEnded()
+    }
+
+    /// The session's answer to apelin_conversation_compact, set once it is open.
+    func setCompaction(_ handler: @escaping @Sendable () async throws -> String) {
+        compaction = handler
     }
 
     /// The session closes: the extensions it started go with it.
@@ -371,17 +379,17 @@ actor ToolRunner {
     /// command as root, nor for an issue filed or edited in public as
     /// feedback, nor for a repository made on GitHub or an issue opened on
     /// one, nor for a project's deletion, which cannot be undone, nor for
-    /// packages published to the user's package repository, nor for a use
-    /// of the screen while Ask Before Using the Screen is on, nor for a
-    /// forced push, which takes commits off the remote's branch, nor for a
-    /// squash, which replaces the project's own, nor for a reset to a
-    /// remote, which discards work.
+    /// packages published to the user's package repository or as a GitHub
+    /// Release, nor for a use of the screen while Ask Before Using the
+    /// Screen is on, nor for a forced push, which takes commits off the
+    /// remote's branch, nor for a squash, which replaces the project's own,
+    /// nor for a reset to a remote, which discards work.
     static func allowsSessionScope(_ tool: InvocationFacts.Tool, detail: ApprovalDetail) -> Bool {
         switch tool {
         case .local(.packageRemove), .local(.gitPush), .local(.toolchainSetup), .local(.sdkImport),
              .local(.skillSave), .local(.skillRemove), .local(.feedbackSend), .local(.gitCreateRepository),
-             .local(.projectDelete), .local(.packagePublish), .local(.feedbackEdit), .local(.gitCreateIssue),
-             .local(.gitSquash), .local(.gitResetToRemote):
+             .local(.projectDelete), .local(.packagePublish), .local(.packageRelease), .local(.feedbackEdit),
+             .local(.gitCreateIssue), .local(.gitSquash), .local(.gitResetToRemote):
             return false
         default:
             break
@@ -389,7 +397,7 @@ actor ToolRunner {
         switch detail {
         case .gitSettings, .descriptionChanged, .toolchainSetup, .sdkImport, .otherProject, .externalBuild, .skillChange,
              .projectRename, .rootCommand, .feedback, .feedbackEdit, .repositoryCreate, .issueCreate, .projectDelete,
-             .packagePublish, .screenControl, .forcePush, .squash, .resetToRemote:
+             .packagePublish, .packageRelease, .screenControl, .forcePush, .squash, .resetToRemote:
             return false
         case .none, .command, .packageRemoval, .gitPush:
             return true
@@ -453,6 +461,12 @@ actor ToolRunner {
             let notice = try notices.take(arguments, now: Date())
             try await record(.notice(title: notice.title, body: notice.body))
             return text(notices.sentMessage)
+
+        case .conversationCompact:
+            // No host request: the session compacts its own conversation, at
+            // the run's next step (`AgentSession.compactIfAsked`).
+            guard let compaction else { throw ToolDeniedError(message: "Compaction is unavailable.") }
+            return try await text(compaction())
 
         case .webFetch:
             // No host request either: the worker fetches the page itself,
@@ -624,6 +638,13 @@ actor ToolRunner {
             }
             return try await json(backend.publishPackages(PackagePublishToolRequest(context: context, publication: publication)))
 
+        case .packageRelease:
+            // The repository, tag, commit and packages the card named.
+            guard let release = facts.packageRelease else {
+                throw ToolDeniedError(message: "the packages to release could not be read")
+            }
+            return try await json(backend.releasePackages(PackageReleaseToolRequest(context: context, release: release)))
+
         case .packageList:
             var projectID: String?
             if let reference = arguments.argNonEmptyString("project") {
@@ -643,6 +664,9 @@ actor ToolRunner {
                 buildID: arguments.requireString("build_id"),
                 target: arguments.requireString("target"),
                 respring: arguments.argBool("respring") ?? false,
+                waitSeconds: arguments.argInt("wait_seconds").map {
+                    min(ConfirmLoadedRequest.maximumWaitSeconds, max(1, $0))
+                },
             )))
 
         case .logRead:

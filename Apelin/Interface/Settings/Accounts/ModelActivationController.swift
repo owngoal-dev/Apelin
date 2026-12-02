@@ -10,8 +10,11 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
     @objc private dynamic var models: [String]
     @objc private dynamic var custom: Set<String>
     @objc private dynamic var hidden: Set<String>
+    // 每个模型被允许使用的思考强度，包含用户新增的原始值。
     private var reasoningEfforts: [String: [AgentReasoningEffort]]
-    private var contextWindows: [String: Int]
+    /// The limits each model has when the user sets none, as apelin-agent
+    /// read them with the list: what an empty field shows.
+    private var automaticLimits: [String: AgentModelLimits] = [:]
     private var loader: Task<Void, Never>?
     @objc private dynamic var saving = false
     private var verification: TaskHandle?
@@ -24,7 +27,6 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
         custom = Set(EnabledModels.customIDs(for: account.provider))
         hidden = account.isAPIKeyAccount ? EnabledModels.hiddenIDs(for: account.provider) : []
         reasoningEfforts = EnabledModels.reasoningEffortOverrides(for: account.provider)
-        contextWindows = EnabledModels.contextWindowOverrides(for: account.provider)
         selected = account.isAPIKeyAccount ? enabled.subtracting(hidden) : enabled.intersection(available)
         models = account.isAPIKeyAccount
             ? Array(Set(available).union(custom).union(selected).subtracting(hidden)).sorted()
@@ -68,15 +70,17 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
         search.searchBar.autocapitalizationType = .none
         navigationItem.searchController = search
         definesPresentationContext = true
-        tableView.register(ModelActivationCell.self, forCellReuseIdentifier: "model")
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "model")
         updateRows()
     }
 
     private struct ModelRow: Equatable {
         let id: String
         let selected: Bool
+        // 行上要显示的模型思考强度。
         let efforts: [AgentReasoningEffort]
-        let contextWindow: Int?
+        /// The user set its context window or largest reply.
+        let limited: Bool
     }
 
     private func efforts(for model: String) -> [AgentReasoningEffort] {
@@ -94,14 +98,15 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
         dataSource.headerTitle = { [weak self] _ in self.map { $0.account.account ?? $0.account.provider.displayName } }
         dataSource.footerTitle = { _ in String(localized: "Choose the models to show in the chat model picker. You can change this later in Model Providers.") }
         dataSource.allowsEditing = usesAPIKey
-        dataSource.update([(0, shown.map {
+        let rows = shown.map { model in
             ModelRow(
-                id: $0,
-                selected: selected.contains($0),
-                efforts: efforts(for: $0),
-                contextWindow: contextWindows[$0],
+                id: model,
+                selected: selected.contains(model),
+                efforts: efforts(for: model),
+                limited: usesAPIKey && ModelLimitsStore.limits(for: account.provider, model: model) != nil,
             )
-        })], reconfigure: true)
+        }
+        dataSource.update([(0, rows)], reconfigure: true)
     }
 
     @objc private dynamic var usesAPIKey: Bool {
@@ -116,9 +121,13 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
             guard let self else { return }
             do {
                 let fetched = try await ProviderProgress.run(title: "Fetching Models", from: self) {
-                    try await ApelinService.app.agentModelList(provider: self.account.provider).models
+                    try await ApelinService.app.agentModelList(
+                        provider: self.account.provider,
+                        limitsFor: self.custom.union(self.selected).sorted(),
+                    )
                 }
-                models = Array(Set(fetched).union(custom).union(selected).subtracting(hidden)).sorted()
+                automaticLimits = fetched.limits ?? [:]
+                models = Array(Set(fetched.models).union(custom).union(selected).subtracting(hidden)).sorted()
                 updateSearchResults(for: search)
             } catch {
                 presentNotice(title: "Unable to Fetch Models", message: error.readableMessage)
@@ -133,82 +142,70 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
     }
 
     private func cell(in tableView: UITableView, at indexPath: IndexPath, row: ModelRow) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "model", for: indexPath) as! ModelActivationCell
+        let cell = tableView.dequeueReusableCell(withIdentifier: "model", for: indexPath)
         let model = row.id
-        let summary = Self.summary(for: row)
         var content = cell.defaultContentConfiguration()
         content.text = model
         content.textProperties.numberOfLines = 0
-        let configuration = usesAPIKey ? settingsButton(for: model, summary: summary) : nil
-        if usesAPIKey {
-            content.secondaryText = summary
-            content.secondaryTextProperties.numberOfLines = 0
-            content.image = UIImage(systemName: row.selected ? "checkmark.circle.fill" : "circle")
+        cell.accessibilityTraits = row.selected ? [.button, .selected] : [.button]
+        guard usesAPIKey else {
+            cell.contentConfiguration = content
+            cell.accessoryType = row.selected ? .checkmark : .none
+            cell.accessoryView = nil
+            cell.accessibilityCustomActions = nil
+            return cell
         }
+        // 勾选图标在行首，行尾按钮同时打开思考强度和 Token 上限设置。
+        content.image = UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(weight: .semibold))
+        content.imageProperties.tintColor = row.selected ? .tintColor : .clear
+        content.secondaryText = Self.summary(for: row)
+        content.secondaryTextProperties.color = .secondaryLabel
         cell.contentConfiguration = content
-        cell.accessoryView = configuration
-        cell.accessoryType = !usesAPIKey && row.selected ? .checkmark : .none
-        cell.configureAccessibility(
-            model: model,
-            summary: usesAPIKey ? summary : nil,
-            selected: row.selected,
-            configuration: configuration,
-        ) { [weak self] in self?.toggleModel(model) }
+        cell.accessoryType = .none
+        let settings = UIButton(type: .system)
+        settings.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
+        settings.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        settings.accessibilityLabel = String(localized: "Model Settings")
+        settings.accessibilityValue = content.secondaryText
+        settings.showsMenuAsPrimaryAction = true
+        settings.menu = UIMenu(title: String(localized: "Model Settings"), children: [
+            effortMenu(for: model),
+            UIAction(title: String(localized: "Token Limits")) { [weak self] _ in
+                self?.showLimits(of: model)
+            },
+        ])
+        cell.accessoryView = settings
+        cell.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: String(localized: "Token Limits")) { [weak self] _ in
+                self?.showLimits(of: model)
+                return true
+            },
+        ]
         return cell
     }
 
-    private static func summary(for row: ModelRow) -> String {
-        let context = row.contextWindow.map(title(forContextWindow:)) ?? String(localized: "Default")
-        let efforts = row.efforts.isEmpty ? String(localized: "None") : row.efforts.map(title(for:)).joined(separator: " · ")
-        return "\(context) · \(efforts)"
+    private static func summary(for row: ModelRow) -> String? {
+        var pieces: [String] = []
+        if !row.efforts.isEmpty {
+            pieces.append(row.efforts.map(title(for:)).joined(separator: " · "))
+        }
+        if row.limited {
+            pieces.append(String(localized: "Custom token limits"))
+        }
+        return pieces.isEmpty ? nil : pieces.joined(separator: " · ")
     }
 
-    private func settingsButton(for model: String, summary: String) -> UIButton {
-        let button = UIButton(type: .system)
-        button.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
-        button.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
-        button.accessibilityLabel = String(localized: "Model Settings")
-        button.accessibilityValue = summary
-        button.showsMenuAsPrimaryAction = true
-        button.menu = UIMenu(title: String(localized: "Model Settings"), children: [
-            UIDeferredMenuElement.uncached { [weak self] completion in
-                guard let self else { completion([]); return }
-                completion([contextMenu(for: model), effortMenu(for: model)])
-            },
-        ])
-        return button
-    }
-
-    private func contextMenu(for model: String) -> UIMenu {
-        let chosen = contextWindows[model]
-        let attributes: UIMenuElement.Attributes = saving ? .disabled : []
-        let presets = Self.contextPresets.map { tokens in
-            UIAction(
-                title: Self.title(forContextWindow: tokens),
-                attributes: attributes,
-                state: chosen == tokens ? .on : .off,
-            ) { [weak self] _ in
-                self?.setContextWindow(tokens, for: model)
-            }
+    private static func title(for effort: AgentReasoningEffort) -> String {
+        switch effort.rawValue {
+        case "off": String(localized: "Off")
+        case "minimal": String(localized: "Minimal")
+        case "low": String(localized: "Low")
+        case "medium": String(localized: "Medium")
+        case "high": String(localized: "High")
+        case "xhigh": String(localized: "Extra High")
+        case "max": String(localized: "Maximum")
+        default: effort.rawValue
         }
-        let standard = UIAction(
-            title: String(localized: "Default"),
-            attributes: attributes,
-            state: chosen == nil ? .on : .off,
-        ) { [weak self] _ in
-            self?.setContextWindow(nil, for: model)
-        }
-        let custom = UIAction(
-            title: String(localized: "Custom…"),
-            attributes: attributes,
-            state: (chosen.map { !Self.contextPresets.contains($0) } ?? false) ? .on : .off,
-        ) { [weak self] _ in
-            self?.editContextWindow(for: model)
-        }
-        return UIMenu(
-            title: String(localized: "Context Length"),
-            children: [standard] + presets + [custom],
-        )
     }
 
     private func effortMenu(for model: String) -> UIMenu {
@@ -229,84 +226,21 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
         })
     }
 
-    private func setContextWindow(_ tokens: Int?, for model: String) {
+    /// The page that sets `model`'s context window and largest reply.
+    @objc private dynamic func showLimits(of model: String) {
         guard !saving else { return }
-        if let tokens {
-            contextWindows[model] = tokens
-        } else {
-            contextWindows.removeValue(forKey: model)
-        }
-        updateRows()
-    }
-
-    private func editContextWindow(for model: String) {
-        guard !saving else { return }
-        let alert = AlertInputViewController(
-            title: "Context Length",
-            message: "Enter a token count from 1 to 10,000,000.",
-            placeholder: "Tokens",
-            text: contextWindows[model].map(String.init) ?? "",
-            doneButtonText: "Save",
-        ) { [weak self] value in
-            guard let self else { return }
-            let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard text.allSatisfy(\.isNumber),
-                  let tokens = Int(text),
-                  Self.contextWindowRange.contains(tokens)
-            else {
-                presentNotice(
-                    title: "Invalid Context Length",
-                    message: "Enter a token count from 1 to 10,000,000.",
-                )
-                return
-            }
-            contextWindows[model] = tokens
-            updateRows()
-        }
-        present(alert, animated: true)
-    }
-
-    private static let contextPresets = [
-        32_000, 64_000, 128_000, 200_000, 256_000, 400_000, 1_000_000,
-    ]
-
-    private static let contextWindowRange = 1...10_000_000
-
-    private static func title(forContextWindow tokens: Int) -> String {
-        if tokens.isMultiple(of: 1_000_000) {
-            return "\(tokens / 1_000_000)M"
-        }
-        if tokens.isMultiple(of: 1_000) {
-            return "\(tokens / 1_000)K"
-        }
-        return tokens.formatted()
-    }
-
-    private static func title(for effort: AgentReasoningEffort) -> String {
-        switch effort.rawValue {
-        case "off": String(localized: "Off")
-        case "minimal": String(localized: "Minimal")
-        case "low": String(localized: "Low")
-        case "medium": String(localized: "Medium")
-        case "high": String(localized: "High")
-        case "xhigh": String(localized: "Extra High")
-        case "max": String(localized: "Maximum")
-        default: effort.rawValue
-        }
-    }
-
-    private func toggleModel(_ model: String) {
-        guard !saving else { return }
-        if !selected.insert(model).inserted {
-            selected.remove(model)
-        }
-        updateRows()
+        let page = ModelLimitsController(provider: account.provider, model: model, automatic: automaticLimits[model])
+        page.onSave = { [weak self] in self?.updateRows() }
+        navigationController?.pushViewController(page, animated: true)
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard let model = dataSource.itemIdentifier(for: indexPath) else { return }
-        toggleModel(model)
+        guard !saving, let model = dataSource.itemIdentifier(for: indexPath) else { return }
+        if !selected.insert(model).inserted {
+            selected.remove(model)
+        }
+        updateRows()
     }
 
     override func tableView(
@@ -429,47 +363,8 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
             custom: custom,
             hidden: hidden,
             reasoningEfforts: reasoningEfforts,
-            contextWindows: contextWindows,
             for: account.provider,
         )
         dismiss(animated: true)
-    }
-}
-
-private final class ModelActivationCell: UITableViewCell {
-    private final class ModelElement: UIAccessibilityElement {
-        var activate: (() -> Void)?
-
-        override func accessibilityActivate() -> Bool {
-            guard let activate else { return false }
-            activate()
-            return true
-        }
-    }
-
-    private lazy var modelElement = ModelElement(accessibilityContainer: self)
-
-    func configureAccessibility(
-        model: String,
-        summary: String?,
-        selected: Bool,
-        configuration: UIButton?,
-        activate: @escaping () -> Void,
-    ) {
-        isAccessibilityElement = false
-        modelElement.accessibilityLabel = model
-        modelElement.accessibilityValue = summary
-        modelElement.accessibilityTraits = selected ? [.button, .selected] : [.button]
-        modelElement.activate = activate
-        if let configuration {
-            accessibilityElements = [modelElement, configuration]
-        } else {
-            accessibilityElements = [modelElement]
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        modelElement.accessibilityFrameInContainerSpace = contentView.frame
     }
 }
