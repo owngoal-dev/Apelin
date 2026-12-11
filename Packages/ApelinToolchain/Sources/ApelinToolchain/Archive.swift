@@ -67,7 +67,7 @@ struct PackageArchive {
     }
 
     func extractCPIO(_ stream: ByteReader, root: URL) throws {
-        var count = 0, total: Int64 = 0, links: [(URL, String)] = [], seen = Set<String>()
+        var count = 0, total: Int64 = 0, links: [(URL, String, String)] = [], seen = Set<String>()
         var hardlinks: [String: URL] = [:], deferredHardlinks: [(URL, String)] = []
         func num(_ data: Data, _ start: Int, _ len: Int, radix: Int) throws -> Int {
             guard let n = Int(String(decoding: data[start ..< start + len], as: UTF8.self), radix: radix), n >= 0 else {
@@ -149,7 +149,7 @@ struct PackageArchive {
                 guard resolveRelative(link, from: relative, allowRoot: true) != nil else {
                     throw ToolchainFailure("A package symbolic link points outside the extraction folder: \(relative) -> \(link).")
                 }
-                links.append((target, link))
+                links.append((target, relative, link))
             default: throw ToolchainFailure("The package contains an unsupported file type.")
             }
             _ = try stream.read((alignment - bytes % alignment) % alignment)
@@ -164,7 +164,7 @@ struct PackageArchive {
                 hardlinks[key] = target
             }
         }
-        let linkMap = try Dictionary(uniqueKeysWithValues: links.map { try (relativePath($0.0, under: root), $0.1) })
+        let linkMap = Dictionary(uniqueKeysWithValues: links.map { ($0.1, $0.2) })
         // Validate complete link chains before creating any link (missing in-tree targets are allowed).
         for name in linkMap.keys {
             var pending = name.split(separator: "/").map(String.init), resolved: [String] = [], hops = 0
@@ -181,10 +181,10 @@ struct PackageArchive {
                 resolved.removeLast(); pending = destination.split(separator: "/").map(String.init) + pending
             }
         }
-        for (target, link) in links {
+        for (target, _, link) in links {
             try FileManager.default.createSymbolicLink(atPath: target.path, withDestinationPath: link)
         }
-        for (target, _) in links {
+        for (target, _, _) in links {
             guard let resolved = try? canonical(target), !contained(resolved, in: root) else { continue }
             throw ToolchainFailure("A package symbolic link resolves outside the extraction folder.")
         }

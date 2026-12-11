@@ -8,12 +8,6 @@ struct Diagnostics: LiveLogSource, ProcessListSource {
     var elementTimeout: TimeInterval = 3
     var elementInterval: TimeInterval = 0.3
 
-    #if os(iOS) && canImport(IcliKit)
-        init() {
-            self.init(icli: IcliKitSurface())
-        }
-    #endif
-
     // MARK: Logs
 
     static let refusalProbeSeconds: TimeInterval = 1
@@ -379,3 +373,11 @@ struct Diagnostics: LiveLogSource, ProcessListSource {
         )
     }
 }
+
+#if os(iOS) && canImport(IcliKit)
+    extension Diagnostics {
+        init() {
+            self.init(icli: IcliKitSurface())
+        }
+    }
+#endif

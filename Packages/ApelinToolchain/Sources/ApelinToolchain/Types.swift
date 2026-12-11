@@ -148,6 +148,10 @@ func checkPlainPath(_ relative: String) throws {
 }
 
 func relativePath(_ item: URL, under root: URL) throws -> String {
+    let raw = item.pathComponents, rawBase = root.pathComponents
+    if raw.starts(with: rawBase), raw.count > rawBase.count {
+        return raw.dropFirst(rawBase.count).joined(separator: "/")
+    }
     let components = item.standardizedFileURL.pathComponents, base = root.standardizedFileURL.pathComponents
     guard components.starts(with: base), components.count > base.count else { throw ToolchainFailure("A file of the toolchain is outside it.") }
     return components.dropFirst(base.count).joined(separator: "/")
