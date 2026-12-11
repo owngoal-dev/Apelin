@@ -1,17 +1,7 @@
-/// A project's name is its directory under `Projects/`: one path component.
-/// Renaming moves the directory; the project's ID lives in
-/// `apelin-project.json` and does not change.
 public enum ProjectName {
     public enum Problem: String, Codable, Sendable, Equatable {
-        case empty
-        case tooLong
-        case containsSlash
-        case containsNUL
-        case containsControlCharacter
-        case dotName
-        case leadingDot
+        case empty, tooLong, containsSlash, containsNUL, containsControlCharacter, dotName, leadingDot
 
-        /// The sentence a person reads when a name is refused.
         public var reason: String {
             switch self {
             case .empty: "Enter a project name."
@@ -23,10 +13,8 @@ public enum ProjectName {
         }
     }
 
-    /// Longest name in UTF-8 bytes: one path component on APFS.
     public static let maximumLength = 255
 
-    /// Nil when the name is acceptable, otherwise the first rule it breaks.
     public static func validate(_ name: String) -> Problem? {
         if name.isEmpty {
             return .empty

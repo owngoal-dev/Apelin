@@ -3,21 +3,15 @@ import ApelinProtocol
 import Foundation
 import os
 
-/// Where the console's lines go besides a run's output file.
 public protocol ConsoleLogSink: Sendable {
-    /// One output line, exactly as written to the run's file.
     func line(_ text: String)
-    /// A problem outside any run's output (a folder the console cannot make).
     func problem(_ text: String)
 }
 
-/// The unified log: subsystem `wiki.qaq.apelin`, category `console`. The
-/// app's sink.
 public struct UnifiedLogSink: ConsoleLogSink {
     private let log = Logger(subsystem: DataFolder.bundleIdentifier, category: "console")
 
     public init() {}
-
     public func line(_ text: String) {
         log.log("\(text, privacy: .public)")
     }
@@ -27,7 +21,6 @@ public struct UnifiedLogSink: ConsoleLogSink {
     }
 }
 
-/// One run's JSON lines: to the file, and each to the log sink.
 final class ConsoleOutput: @unchecked Sendable {
     private let handle: FileHandle?
     private let runID: String

@@ -5,102 +5,31 @@ import Then
 import UIKit
 import UniformTypeIdentifiers
 
-/// Settings ▸ Agent ▸ Skills: every skill a chat is offered — Apelin's own,
-/// then those in the skills folder — and what in that folder is not offered
-/// as it stands. The list is the agent worker's (`agentSkillList`), read as
-/// a session reads it. A skill opens its instructions; the plus copies one
-/// in from Files (`SkillFolder`) or from a public repository on GitHub
-/// (`GitHubSkillsController`); a skill of the folder, or a problem, is
-/// removed with a trailing swipe after a confirmation.
-final class SkillsController: TableController {
-    private enum Section: Hashable {
-        case builtIn
-        case user
-        case problems
-    }
-
-    private enum Row: Equatable {
-        case skill(AgentSkill)
-        case problem(AgentSkillProblem)
-        case empty
-    }
-
-    private lazy var dataSource = TableDataSource<Section, String, Row>(
-        tableView: tableView,
-        identifier: { row in
-            switch row {
-            case let .skill(skill): "skill:" + skill.name
-            case let .problem(problem): "problem:" + (problem.location ?? "") + "\u{1f}" + problem.message
-            case .empty: "empty"
-            }
-        },
-    ) { [weak self] table, _, row in
-        self?.cell(in: table, row: row)
-    }
-
+final class SkillsController: FormTableController {
     private let folder = SkillFolder(root: DataFolder.app.root.appendingPathComponent("skills", isDirectory: true))
     private var listing: AgentSkillListResponse?
     private var loader: Task<Void, Never>?
-
-    init() {
-        super.init(style: .insetGrouped)
-    }
-
-    @available(*, unavailable)
-    required init?(coder _: NSCoder) {
-        fatalError("Use init()")
-    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = String(localized: "Skills")
         navigationItem.backButtonDisplayMode = .minimal
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            systemItem: .add,
-            menu: UIMenu(children: [
-                UIAction(title: String(localized: "From Files…"), image: UIImage(systemName: "folder")) { [weak self] _ in
-                    self?.pickSkill()
-                },
-                UIAction(title: String(localized: "From GitHub…"), image: UIImage(systemName: "link")) { [weak self] _ in
-                    self?.importFromGitHub()
-                },
-            ]),
-        ).then { $0.accessibilityLabel = String(localized: "Import Skill") }
-        dataSource.allowsEditing = true
-        dataSource.headerTitle = { section in
-            switch section {
-            case .builtIn: String(localized: "Built-in")
-            case .user: String(localized: "Your Skills")
-            case .problems: String(localized: "Problems")
-            }
-        }
-        dataSource.footerTitle = { section in
-            switch section {
-            case .user:
-                String(localized: """
-                Import a folder that holds a SKILL.md or a Markdown file from Files, or skills from a public \
-                repository on GitHub. Every chat is offered these skills, and the agent reads one when a task \
-                matches its description.
-                """)
-            case .builtIn, .problems: nil
-            }
-        }
+        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .add, menu: UIMenu(children: [
+            UIAction(title: String(localized: "From Files…"), image: UIImage(systemName: "folder")) { [weak self] _ in self?.pickSkill() },
+            UIAction(title: String(localized: "From GitHub…"), image: UIImage(systemName: "link")) { [weak self] _ in self?.importFromGitHub() },
+        ])).then { $0.accessibilityLabel = String(localized: "Import Skill") }
         tableView.backgroundView = LoadingView()
-        refreshControl = UIRefreshControl().then {
-            $0.addAction(UIAction { [weak self] _ in self?.load() }, for: .valueChanged)
-        }
+        installRefresh { [weak self] in self?.reloadSkills() }
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        load()
+        reloadSkills()
     }
 
-    /// Reads the list again; a problem the agent finds at one of the places
-    /// in `check`, just imported, is shown.
-    @objc private dynamic func load(then check: [String] = []) {
+    @objc private dynamic func reloadSkills(then check: [String] = []) {
         loader?.cancel()
-        dataSource.beginLoad()
+        formDataSource.beginLoad()
         loader = Task { [weak self] in
             do {
                 let listing = try await ApelinService.app.agentSkillList()
@@ -113,11 +42,7 @@ final class SkillsController: TableController {
                 guard !Task.isCancelled, let self else { return }
                 refreshControl?.endRefreshing()
                 if listing == nil {
-                    tableView.backgroundView = EmptyStateView(
-                        symbolName: "exclamationmark.triangle",
-                        title: String(localized: "Error"),
-                        text: ToolchainController.unavailableText(error),
-                    )
+                    showErrorEmptyState(ToolchainController.unavailableText(error))
                 }
             }
         }
@@ -127,100 +52,60 @@ final class SkillsController: TableController {
         self.listing = listing
         refreshControl?.endRefreshing()
         tableView.backgroundView = nil
-        let user = listing.skills.filter { $0.source == .user }.map(Row.skill)
-        var sections: [(Section, [Row])] = [
-            (.builtIn, listing.skills.filter { $0.source == .builtIn }.map(Row.skill)),
-            (.user, user.isEmpty ? [.empty] : user),
+        func skillRow(_ skill: AgentSkill) -> FormRow {
+            .value(
+                "skill:" + skill.name, title: skill.name, detail: skill.description, style: .explanatory,
+                textLines: 1, detailLines: 2, accessory: .disclosureIndicator,
+                swipe: skill.location.map { loc in { [weak self] in self?.removeSwipe(location: loc, name: skill.name) } },
+                onSelect: { [weak self] in
+                    self?.navigationController?.pushViewController(Self.skillTextPage(name: skill.name, summary: skill.description, text: skill.body, files: skill.files), animated: true)
+                },
+            )
+        }
+        let user = listing.skills.filter { $0.source == .user }.map(skillRow)
+        var sections = [
+            FormSection("builtIn", header: String(localized: "Built-in"), rows: listing.skills.filter { $0.source == .builtIn }.map(skillRow)),
+            FormSection(
+                "user", header: String(localized: "Your Skills"),
+                footer: String(localized: """
+                Import a folder that holds a SKILL.md or a Markdown file from Files, or skills from a public \
+                repository on GitHub. Every chat is offered these skills, and the agent reads one when a task \
+                matches its description.
+                """),
+                rows: user.isEmpty ? [.value("empty", title: String(localized: "No skills yet"), style: .stacked, textColor: .secondaryLabel)] : user,
+            ),
         ]
         if !listing.problems.isEmpty {
-            sections.append((.problems, listing.problems.map(Row.problem)))
+            sections.append(FormSection("problems", header: String(localized: "Problems"), rows: listing.problems.map { problem in
+                .value(
+                    "problem:" + (problem.location ?? "") + "\u{1f}" + problem.message,
+                    title: problem.location ?? String(localized: "Skills Folder"), detail: problem.message, style: .stacked, detailLines: 0,
+                    swipe: problem.location.map { loc in { [weak self] in self?.removeSwipe(location: loc, name: loc) } },
+                )
+            }))
         }
-        dataSource.update(sections, reconfigure: true)
+        apply(sections)
     }
 
-    private func cell(in tableView: UITableView, row: Row) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "skill")
-            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "skill")
-        var content = UIListContentConfiguration.stackedValueCell()
-        switch row {
-        case let .skill(skill):
-            content = .explanatoryCell()
-            content.text = skill.name
-            content.textProperties.numberOfLines = 1
-            content.secondaryText = skill.description
-            content.secondaryTextProperties.numberOfLines = 2
-            cell.accessoryType = .disclosureIndicator
-            cell.selectionStyle = .default
-        case let .problem(problem):
-            content.text = problem.location ?? String(localized: "Skills Folder")
-            content.secondaryText = problem.message
-            content.secondaryTextProperties.numberOfLines = 0
-            cell.accessoryType = .none
-            cell.selectionStyle = .none
-        case .empty:
-            content.text = String(localized: "No skills yet")
-            content.textProperties.color = .secondaryLabel
-            cell.accessoryType = .none
-            cell.selectionStyle = .none
+    static func skillTextPage(name: String, summary: String, text: String, files: [String], leftBehind: [String] = []) -> MonospacedTextViewController {
+        let size = UIFont.preferredFont(forTextStyle: .footnote).pointSize
+        let mono = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: size, weight: .regular))
+        let page = NSMutableAttributedString(string: summary + "\n\n", attributes: [.font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: UIColor.secondaryLabel])
+        page.append(NSAttributedString(string: text, attributes: [.font: mono, .foregroundColor: UIColor.label]))
+        for (heading, paths) in [(String(localized: "Files"), files), (String(localized: "Left Behind"), leftBehind)] where !paths.isEmpty {
+            page.append(NSAttributedString(string: "\n\n" + heading + "\n", attributes: [.font: UIFont.preferredFont(forTextStyle: .headline), .foregroundColor: UIColor.label]))
+            page.append(NSAttributedString(string: paths.joined(separator: "\n"), attributes: [.font: mono, .foregroundColor: UIColor.secondaryLabel]))
         }
-        cell.contentConfiguration = content
-        return cell
+        return MonospacedTextViewController(title: name, attributedText: page)
     }
 
-    override func tableView(_: UITableView, shouldHighlightRowAt indexPath: IndexPath) -> Bool {
-        if case .skill = dataSource.value(at: indexPath) {
-            return true
-        }
-        return false
-    }
-
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        guard case let .skill(skill)? = dataSource.value(at: indexPath) else { return }
-        navigationController?.pushViewController(SkillTextController(skill: skill), animated: true)
-    }
-
-    /// What a swipe at `indexPath` removes: a skill of the folder, or a
-    /// problem's place in it; nil for a built-in.
-    private func removable(at indexPath: IndexPath) -> (location: String, name: String)? {
-        switch dataSource.value(at: indexPath) {
-        case let .skill(skill): skill.location.map { ($0, skill.name) }
-        case let .problem(problem): problem.location.map { ($0, $0) }
-        default: nil
-        }
-    }
-
-    override func tableView(_: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle {
-        removable(at: indexPath) == nil ? .none : .delete
-    }
-
-    override func tableView(
-        _: UITableView,
-        trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath,
-    ) -> UISwipeActionsConfiguration? {
-        guard let target = removable(at: indexPath) else { return nil }
-        let delete = UIContextualAction(
-            style: .destructive,
-            title: String(localized: "Remove"),
-        ) { [weak self] _, _, completion in
-            // the row goes when the list is read again
-            completion(false)
-            self?.confirmRemoval(of: target.location, named: target.name)
-        }
-        delete.image = UIImage(systemName: "trash")
-        return UISwipeActionsConfiguration(actions: [delete])
-    }
-
-    // MARK: - Changes
-
-    @objc private dynamic func confirmRemoval(of location: String, named name: String) {
-        presentConfirmation(
-            title: "Remove \(name)?",
-            message: "Its files are removed from the skills folder, and chats are no longer offered it.",
-            confirmTitle: "Remove",
-            destructive: true,
-        ) { [weak self] in
-            self?.remove(location)
+    private func removeSwipe(location: String, name: String) -> UISwipeActionsConfiguration {
+        .destructive(String(localized: "Remove")) { [weak self] done in
+            done(false)
+            self?.presentConfirmation(
+                title: "Remove \(name)?", message: "Its files are removed from the skills folder, and chats are no longer offered it.",
+                confirmTitle: "Remove", destructive: true,
+            ) { [weak self] in self?.remove(location) }
         }
     }
 
@@ -230,31 +115,23 @@ final class SkillsController: TableController {
             do {
                 try await Task.detached { try folder.remove(location) }.value
                 SPIndicator.present(title: String(localized: "Removed"), preset: .done, haptic: .success)
-            } catch {
-                self?.presentNotice(title: "Unable to Remove Skill", message: error.readableMessage)
-            }
-            self?.load()
+            } catch { self?.presentNotice(title: "Unable to Remove Skill", message: error.readableMessage) }
+            self?.reloadSkills()
         }
     }
 
-    /// From GitHub…: skills from a public repository, chosen on a sheet.
     @objc private dynamic func importFromGitHub() {
         let page = GitHubSkillsController(folder: folder, listing: listing)
-        page.onImport = { [weak self] locations in
-            self?.load(then: locations)
-        }
+        page.onImport = { [weak self] in self?.reloadSkills(then: $0) }
         presentPageAsFormSheet(page)
     }
 
     @objc private dynamic func pickSkill() {
-        let markdown = UTType(filenameExtension: "md", conformingTo: .text) ?? .plainText
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder, markdown], asCopy: false)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder, UTType(filenameExtension: "md", conformingTo: .text) ?? .plainText], asCopy: false)
         picker.delegate = self
         present(picker, animated: true)
     }
 
-    /// Copies the pick in, asking first before it replaces a skill of the
-    /// same place; afterwards a problem the agent finds with it is shown.
     @objc private dynamic func add(_ url: URL, replacing: Bool) {
         let folder = folder
         Task { [weak self] in
@@ -268,45 +145,28 @@ final class SkillsController: TableController {
                 try DataFolder.app.makeLevels(to: folder.root)
                 let location = try await Task.detached { try folder.add(url, replacing: replacing) }.value
                 SPIndicator.present(title: String(localized: "Imported"), preset: .done, haptic: .success)
-                self?.load(then: [location])
+                self?.reloadSkills(then: [location])
             } catch let SkillFolder.Failure.exists(location) {
                 self?.presentConfirmation(
-                    title: "Replace \(location)?",
-                    message: "The skills folder already has a skill here. Replacing it removes its files.",
-                    confirmTitle: "Replace",
-                    destructive: true,
-                ) { [weak self] in
-                    self?.add(url, replacing: true)
-                }
+                    title: "Replace \(location)?", message: "The skills folder already has a skill here. Replacing it removes its files.",
+                    confirmTitle: "Replace", destructive: true,
+                ) { [weak self] in self?.add(url, replacing: true) }
             } catch let failure as SkillFolder.Failure {
-                switch failure {
-                case .tooLarge:
-                    self?.presentNotice(
-                        title: "Unable to Import Skill",
-                        message: "A skill can hold up to 2,000 files and 32 MB.",
-                    )
-                case .emptyFrontmatter:
-                    // From GitHub… says the same of such a skill.
-                    self?.presentNotice(
-                        title: "Unable to Import Skill",
-                        message: "Its SKILL.md has no one-line description, which chats need to know when to use it.",
-                    )
-                default:
-                    self?.presentNotice(
-                        title: "Unable to Import Skill",
-                        message: "Choose a folder that holds a SKILL.md, or a Markdown file.",
-                    )
+                let message: String.LocalizationValue = switch failure {
+                case .tooLarge: "A skill can hold up to 2,000 files and 32 MB."
+                case .emptyFrontmatter: "Its SKILL.md has no one-line description, which chats need to know when to use it."
+                default: "Choose a folder that holds a SKILL.md, or a Markdown file."
                 }
-            } catch {
-                self?.presentNotice(title: "Unable to Import Skill", message: error.readableMessage)
-            }
+                self?.presentNotice(title: "Unable to Import Skill", message: message)
+            } catch { self?.presentNotice(title: "Unable to Import Skill", message: error.readableMessage) }
         }
     }
 }
 
 extension SkillsController: UIDocumentPickerDelegate {
     @objc dynamic func documentPicker(_: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let url = urls.first else { return }
-        add(url, replacing: false)
+        if let url = urls.first {
+            add(url, replacing: false)
+        }
     }
 }

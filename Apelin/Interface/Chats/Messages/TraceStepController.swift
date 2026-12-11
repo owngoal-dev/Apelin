@@ -1,27 +1,30 @@
 import Litext
 import UIKit
 
-/// One step of the trace, opened from its row: a thought's whole text, a
-/// call's arguments by name and its result, or what an approval asked
-/// (`TraceBody`), as plain selectable text. A step still streaming grows
-/// here as it comes, below wherever the reader is.
+/// Detail page for a single trace step (thought, tool call, or approval), updating as it streams.
 final class TraceStepController: UIViewController {
+    private struct ContentKey: Equatable {
+        let source: String
+        let callTitle: String?
+        let size: UIContentSizeCategory
+    }
+
     let stepID: UUID
+    private var step: ChatMessage
     private let scrollView = UIScrollView()
     private let body = TextLabelView()
-    /// What the body shows, nil when it shows nothing.
-    private var key: TraceBody.Key?
-    /// Between the text and the page's top and foot.
-    private static let padding: CGFloat = 16
+    private var key: ContentKey?
+    private var measured: (width: CGFloat, height: CGFloat)?
 
     init(step: ChatMessage, title: String) {
         stepID = step.id
+        self.step = step
         super.init(nibName: nil, bundle: nil)
         self.title = title
         body.isSelectable = true
         body.isAccessibilityElement = true
         body.accessibilityTraits = .staticText
-        body.delegate = self
+        body.delegate = ChatSelectionMenu.delegate
         show(step)
     }
 
@@ -39,26 +42,26 @@ final class TraceStepController: UIViewController {
         setContentScrollView(scrollView)
     }
 
-    /// A step that did not change keeps the reader's selection.
     func show(_ step: ChatMessage) {
-        showBody(TraceBody.key(for: step))
-    }
-
-    private func showBody(_ key: TraceBody.Key?) {
-        guard key != self.key else { return }
-        self.key = key
+        self.step = step
+        let size = UIApplication.shared.preferredContentSizeCategory
+        let next: ContentKey? = switch step.role {
+        case .thinking: step.text.isEmpty ? nil : ContentKey(source: step.text, callTitle: nil, size: size)
+        case .approval: step.approvalDetail.isEmpty ? nil : ContentKey(source: step.approvalDetail, callTitle: nil, size: size)
+        default: step.detail.isEmpty ? nil : ContentKey(source: step.detail, callTitle: step.text, size: size)
+        }
+        guard next != key else { return }
+        key = next
+        measured = nil
         body.clearSelection()
-        body.attributedText = key.map(TraceBody.text) ?? NSAttributedString()
+        body.attributedText = next.map(Self.attributedText) ?? NSAttributedString()
         body.accessibilityLabel = body.attributedText.string
         viewIfLoaded?.setNeedsLayout()
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        // the text is set in the size it was built for
-        let size = UIApplication.shared.preferredContentSizeCategory
-        guard let key, key.size != size else { return }
-        showBody(TraceBody.Key(source: key.source, callTitle: key.callTitle, size: size))
+        show(step)
     }
 
     override func viewDidLayoutSubviews() {
@@ -66,19 +69,30 @@ final class TraceStepController: UIViewController {
         scrollView.frame = view.bounds
         let readable = view.readableContentGuide.layoutFrame
         guard readable.width > 0 else { return }
-        // measured once for each text and width (`TraceBody`)
-        let height = key.map { TraceBody.height(for: $0, width: readable.width) } ?? 0
-        body.frame = CGRect(x: readable.minX, y: Self.padding, width: readable.width, height: height)
-        scrollView.contentSize = CGSize(width: view.bounds.width, height: height + Self.padding * 2)
+        let height = measured.flatMap { $0.width == readable.width ? $0.height : nil }
+            ?? (key == nil ? 0 : ceil(body.sizeThatFits(CGSize(width: readable.width, height: 0)).height))
+        measured = (readable.width, height)
+        body.frame = CGRect(x: readable.minX, y: 16, width: readable.width, height: height)
+        scrollView.contentSize = CGSize(width: view.bounds.width, height: height + 32)
     }
-}
 
-extension TraceStepController: TextLabelViewDelegate {
-    @objc dynamic func textLabelView(
-        _ label: TextLabelView,
-        editMenuForSelection selection: NSRange,
-        suggestedActions: [UIMenuElement],
-    ) -> UIMenu? {
-        ChatSelectionMenu.menu(for: label, selection: selection, suggestedActions: suggestedActions)
+    private static func attributedText(for key: ContentKey) -> NSAttributedString {
+        let bodyAttrs: [NSAttributedString.Key: Any] = [.font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: UIColor.label]
+        guard let title = key.callTitle else { return NSAttributedString(string: key.source, attributes: bodyAttrs) }
+        let nameAttrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .semibold),
+            .foregroundColor: UIColor.secondaryLabel,
+        ]
+        let result = NSMutableAttributedString()
+        for (index, section) in ToolCallDetail(detail: key.source, title: title).sections.enumerated() {
+            if index > 0 {
+                result.append(NSAttributedString(string: "\n\n", attributes: bodyAttrs))
+            }
+            if let label = section.name {
+                result.append(NSAttributedString(string: label + "\n", attributes: nameAttrs))
+            }
+            result.append(NSAttributedString(string: section.value, attributes: bodyAttrs))
+        }
+        return result
     }
 }

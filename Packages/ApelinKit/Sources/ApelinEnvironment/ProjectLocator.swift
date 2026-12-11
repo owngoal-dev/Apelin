@@ -2,13 +2,8 @@ import ApelinCore
 import ApelinProtocol
 import Foundation
 
-/// Finds projects in `~/Documents/wiki.qaq.apelin/Projects/<name>/`, the only
-/// place one lives, and reads what they are bound to.
-///
-/// A project is named on the wire by the `projectID` in its
-/// `apelin-project.json`; a folder with no description yet (a fresh clone)
-/// is named by its folder name. Either way the answer is a folder whose
-/// realpath is exactly one component below the realpath of `Projects/`.
+/// Locates projects in `~/Documents/wiki.qaq.apelin/Projects/<name>/`, resolved
+/// exactly one canonical component below `Projects/`.
 public struct ProjectLocator: Sendable {
     public let layout: EnvironmentLayout
 
@@ -20,35 +15,23 @@ public struct ProjectLocator: Sendable {
         public var name: String
         public var root: URL
         public var projectID: String?
-        /// The description's `kind`: `workspace` for an empty workspace,
-        /// else the template's extension kind.
         public var kind: String?
         public var toolchainID: String?
         public var sdkID: String?
     }
 
-    /// The canonical `Projects/` folder, or nil when there is none yet.
     func canonicalProjects() -> String? {
         CanonicalPath.resolve(layout.data.projects.path)
     }
 
-    /// Every project folder, with what its description says.
     public func all() -> [Project] {
-        guard let projects = canonicalProjects(),
-              let names = try? FileManager.default.contentsOfDirectory(atPath: projects)
-        else { return [] }
-        return names.sorted().compactMap { name in
-            guard ProjectName.validate(name) == nil else { return nil }
-            return project(named: name, under: projects)
-        }
+        guard let projects = canonicalProjects(), let names = try? FileManager.default.contentsOfDirectory(atPath: projects) else { return [] }
+        return names.sorted().compactMap { ProjectName.validate($0) == nil ? project(named: $0, under: projects) : nil }
     }
 
-    /// The project named by `projectID` (a project ID or, failing that, a
-    /// folder name).
+    /// Finds a project by `projectID`, falling back to its folder name.
     public func locate(_ projectID: String) throws -> Project {
-        guard !CanonicalPath.containsNUL(projectID), !projectID.isEmpty else {
-            throw ApelinError(.badRequest, "no project ID")
-        }
+        guard !CanonicalPath.containsNUL(projectID), !projectID.isEmpty else { throw ApelinError(.badRequest, "no project ID") }
         let all = all()
         if let match = all.first(where: { $0.projectID == projectID }) {
             return match
@@ -59,8 +42,7 @@ public struct ProjectLocator: Sendable {
         throw ApelinError(.notFound, "no project \(projectID.debugDescription)")
     }
 
-    /// The folder a new project named `name` would have; refuses a bad name
-    /// and one that exists.
+    /// Returns the folder URL for a new project; refuses invalid or existing names.
     public func newProjectRoot(named name: String) throws -> URL {
         if let problem = ProjectName.validate(name) {
             throw ApelinError(.badRequest, problem.reason)
@@ -73,65 +55,56 @@ public struct ProjectLocator: Sendable {
         return root
     }
 
-    /// A path inside a project, relative to its root: plain (no `..`, not
-    /// absolute, no NUL), and — when it exists — resolving inside the root;
-    /// when it does not exist (a deleted file being staged), its nearest
-    /// existing parent must.
+    /// Returns `name` if unused, else `name 2`, `name 3`, … up to 50.
+    public func freeProjectName(_ name: String) throws -> String {
+        for attempt in 1 ... 50 {
+            let candidate = attempt == 1 ? name : "\(name) \(attempt)"
+            if (try? newProjectRoot(named: candidate)) != nil {
+                return candidate
+            }
+        }
+        throw ApelinError(.conflict, "There is no free project name for \(name).")
+    }
+
+    /// Validates a plain relative path inside `project`, verifying it (or its nearest
+    /// existing ancestor, for deleted files) resolves within the project root.
     public func checkRelative(_ path: String, in project: Project) throws -> String {
-        guard CanonicalPath.isPlainRelative(path) else {
-            throw ApelinError(.badRequest, "\(path.debugDescription) is not a path inside the project")
-        }
-        guard let root = CanonicalPath.resolve(project.root.path) else {
-            throw ApelinError(.notFound, "the project folder no longer exists")
-        }
+        guard CanonicalPath.isPlainRelative(path) else { throw ApelinError(.badRequest, "\(path.debugDescription) is not a path inside the project") }
+        guard let root = CanonicalPath.resolve(project.root.path) else { throw ApelinError(.notFound, "the project folder no longer exists") }
         var candidate = project.root.appendingPathComponent(path)
         while true {
             var metadata = stat()
             if lstat(candidate.path, &metadata) == 0 {
-                // A symlink is checked by where it points, but git records the
-                // link itself; a link leading out is refused all the same.
-                guard let resolved = CanonicalPath.resolve(candidate.path),
-                      CanonicalPath.isCanonical(resolved, inside: root)
-                else {
+                // Check symlink targets too: git records the link, but outward links are refused.
+                guard let resolved = CanonicalPath.resolve(candidate.path), CanonicalPath.isCanonical(resolved, inside: root) else {
                     throw ApelinError(.denied, "\(path) leads outside the project")
                 }
                 return path
             }
             let parent = candidate.deletingLastPathComponent()
-            guard parent.path != candidate.path,
-                  CanonicalPath.isCanonical(parent.standardizedFileURL.path, inside: project.root.path)
-            else {
-                return path
-            }
+            guard parent.path != candidate.path, CanonicalPath.isCanonical(parent.standardizedFileURL.path, inside: project.root.path) else { return path }
             candidate = parent
         }
     }
 
-    /// Projects whose description binds the SDK `id`.
     public func projects(usingSDK id: String) -> [String] {
         all().filter { $0.sdkID == id }.map(\.name)
     }
 
-    /// Projects whose description binds the toolchain `id`.
     public func projects(usingToolchain id: String) -> [String] {
         all().filter { $0.toolchainID == id }.map(\.name)
     }
 
     private func project(named name: String, under projects: String) -> Project? {
         let root = URL(fileURLWithPath: projects, isDirectory: true).appendingPathComponent(name, isDirectory: true)
-        guard let resolved = CanonicalPath.resolve(root.path),
-              CanonicalPath.isCanonical(resolved, inside: projects),
+        guard let resolved = CanonicalPath.resolve(root.path), CanonicalPath.isCanonical(resolved, inside: projects),
               CanonicalPath.components(resolved).count == CanonicalPath.components(projects).count + 1
         else { return nil }
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: resolved, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return nil
-        }
+        guard FileManager.default.fileExists(atPath: resolved, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
         var project = Project(name: name, root: URL(fileURLWithPath: resolved, isDirectory: true))
         let description = URL(fileURLWithPath: resolved).appendingPathComponent("apelin-project.json")
-        if let data = FileManager.default.contents(atPath: description.path),
-           let json = try? JSONCoding.decode(JSONValue.self, from: data)
-        {
+        if let data = FileManager.default.contents(atPath: description.path), let json = try? JSONCoding.decode(JSONValue.self, from: data) {
             project.projectID = json["projectID"]?.stringValue
             project.kind = json["kind"]?.stringValue
             project.toolchainID = json.value(at: "environment.toolchain.id")?.stringValue

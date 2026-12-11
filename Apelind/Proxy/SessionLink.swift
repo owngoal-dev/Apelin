@@ -2,13 +2,7 @@ import ApelinProtocol
 import Darwin
 import Foundation
 
-/// The proxy's end of the session host: `apelind-session`, the same
-/// executable started in session mode with a socketpair as descriptor 3.
-/// It is a child launchd never sized, so what must outlive the app with
-/// unbounded memory lives there, not in the launchd job. It is started on
-/// the proxy's launch and again on the next request after it exits — or at
-/// once when it exits while it still reported work, so the tasks it left
-/// resume without waiting for the app.
+/// Proxy's link to `apelind-session` (child outside launchd's memory limit); restarts immediately if it dies busy.
 final class SessionLink: @unchecked Sendable {
     static let sessionArgument = "--session"
 
@@ -17,7 +11,7 @@ final class SessionLink: @unchecked Sendable {
     private let ledger: WorkLedger
     private let lock = PthreadLock()
     private var channel: WorkerChannel?
-    @objc dynamic private var lastStart: Date?
+    @objc private dynamic var lastStart: Date?
 
     init(executable: String, queue: DispatchQueue, ledger: WorkLedger) {
         self.executable = executable
@@ -25,31 +19,21 @@ final class SessionLink: @unchecked Sendable {
         self.ledger = ledger
     }
 
-    /// Forwards one request; the session host answers it.
     func forward(_ request: WireRequest, descriptors: [OwnedDescriptor]) async -> (WireReply, [OwnedDescriptor]) {
         do {
-            let channel = try running()
-            return try await channel.call(request, descriptors: descriptors)
+            return try await running().call(request, descriptors: descriptors)
         } catch let error as ApelinError {
             return (.failure(request.requestID, error), [])
         } catch {
-            return (
-                .failure(request.requestID, ApelinError(
-                    .unavailable,
-                    "Apelin's background service is unavailable. \(error)",
-                )),
-                [],
-            )
+            return (.failure(request.requestID, ApelinError(.unavailable, "Apelin's background service is unavailable. \(error)")), [])
         }
     }
 
-    /// Starts the session host if it is not running.
     func running() throws -> WorkerChannel {
         try lock.withLock {
             if let channel, !channel.isClosed {
                 return channel
             }
-            // A host that keeps dying is not restarted in a tight loop.
             if let lastStart, Date().timeIntervalSince(lastStart) < 1 {
                 throw ApelinError(.unavailable, "Apelin's background service stopped. Try again in a moment.")
             }
@@ -64,9 +48,6 @@ final class SessionLink: @unchecked Sendable {
             }
             channel.onClose { [weak self] in
                 guard let self else { return }
-                // A host that went away with work (killed, crashed) left task
-                // records to resume: start the next one past the restart
-                // throttle. Its own report keeps apelind up from there.
                 queue.async {
                     let diedBusy = self.ledger.sessionBusy
                     self.ledger.sessionReported(busy: false)
@@ -83,18 +64,14 @@ final class SessionLink: @unchecked Sendable {
                 channel: remote,
                 identity: nil,
             )
-            reapWhenExited(pid, queue: queue) { status in
-                NSLog("apelind: the session host exited (status %d)", status)
-            }
+            reapWhenExited(pid, queue: queue) { NSLog("apelind: the session host exited (status %d)", $0) }
             self.channel = channel
             return channel
         }
     }
 
-    /// Asks the session host to persist and exit, and waits a moment for it.
     @objc dynamic func shutdown() {
-        let channel = lock.withLock { self.channel }
-        guard let channel, !channel.isClosed else { return }
+        guard let channel = lock.withLock({ self.channel }), !channel.isClosed else { return }
         try? channel.sendControl(WorkerControl.shutdown)
         let deadline = Date().addingTimeInterval(3)
         while !channel.isClosed, Date() < deadline {

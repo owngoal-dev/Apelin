@@ -1,36 +1,37 @@
-// Lakr233's Inhouse Code, from FlowDown.
-// I CAN DO WHAT THE FUCK I WANT.
-
-import Combine
 import UIKit
 
-/// FlowDown's four import buttons, expanded inside the editor.
 final class ComposerControlPanel: ComposerSectionView {
-    let isPanelOpen = CurrentValueSubject<Bool, Never>(false)
-    let cameraButton = ComposerGiantButton(title: String(localized: "Camera"), icon: "ComposerCamera")
-    let photoButton = ComposerGiantButton(title: String(localized: "Photo"), icon: "ComposerPhoto")
-    let fileButton = ComposerGiantButton(title: String(localized: "File"), icon: "ComposerFile")
-    let webButton = ComposerGiantButton(title: String(localized: "Web"), icon: "ComposerWeb")
-    @objc dynamic private lazy var buttons = [cameraButton, photoButton, fileButton, webButton]
+    var onImport: ((ComposerImportAction) -> Void)?
+    @objc dynamic var onOpenChanged: ((Bool) -> Void)?
+
+    @objc private(set) dynamic var isOpen = false {
+        didSet {
+            guard isOpen != oldValue else { return }
+            accessibilityElementsHidden = !isOpen
+            buttons.forEach { $0.handOver(visible: isOpen) }
+            preferredHeight = isOpen ? buttonHeight : 0
+            setNeedsLayout()
+            onOpenChanged?(isOpen)
+        }
+    }
+
+    @objc private dynamic lazy var buttons: [UIButton] = [
+        ComposerButton.tile(title: String(localized: "Camera"), icon: "ComposerCamera") { [weak self] in self?.onImport?(.camera) },
+        ComposerButton.tile(title: String(localized: "Photo"), icon: "ComposerPhoto") { [weak self] in self?.onImport?(.photos) },
+        ComposerButton.tile(title: String(localized: "File"), icon: "ComposerFile") { [weak self] in self?.onImport?(.files) },
+        ComposerButton.tile(title: String(localized: "Web"), icon: "ComposerWeb") { [weak self] in self?.onImport?(.web) },
+    ]
 
     @objc override dynamic func initializeViews() {
         super.initializeViews()
+        accessibilityElementsHidden = true
         for button in buttons {
+            button.alpha = 0
             addSubview(button)
         }
-        isPanelOpen.removeDuplicates().sink { [weak self] open in
-            guard let self else { return }
-            accessibilityElementsHidden = !open
-            // The buttons take the model row's place, so they hand over too.
-            for button in buttons {
-                button.handOver(visible: open)
-            }
-            heightPublisher.send(open ? buttonHeight : 0)
-            setNeedsLayout()
-        }.store(in: &cancellables)
     }
 
-    @objc dynamic private var buttonHeight: CGFloat {
+    @objc private dynamic var buttonHeight: CGFloat {
         max(100, UIFont.preferredFont(forTextStyle: .footnote).lineHeight + 76)
     }
 
@@ -39,18 +40,16 @@ final class ComposerControlPanel: ComposerSectionView {
         let spacing: CGFloat = 10
         let width = (bounds.width - spacing * CGFloat(buttons.count - 1)) / CGFloat(buttons.count)
         for (index, button) in buttons.enumerated() {
-            button.frame = directionalFrame(
-                CGRect(x: CGFloat(index) * (width + spacing), y: 0, width: width, height: buttonHeight),
-            )
+            button.frame = directionalFrame(CGRect(x: CGFloat(index) * (width + spacing), y: 0, width: width, height: buttonHeight))
         }
     }
 
     @objc dynamic func toggle() {
-        doWithAnimation { [self] in isPanelOpen.send(!isPanelOpen.value) }
+        doWithAnimation { [self] in isOpen.toggle() }
     }
 
     @objc dynamic func close() {
-        guard isPanelOpen.value else { return }
+        guard isOpen else { return }
         toggle()
     }
 }

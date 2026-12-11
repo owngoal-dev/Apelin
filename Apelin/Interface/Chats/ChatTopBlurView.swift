@@ -1,6 +1,6 @@
 import UIKit
 
-/// VariableBlur's alpha-mask CAFilter approach, on a backdrop UIKit does not reconfigure.
+/// VariableBlur's alpha-mask CAFilter on a CABackdropLayer UIKit does not reconfigure.
 /// Reference: https://github.com/nikstar/VariableBlur
 final class ChatTopBlurView: UIView {
     override class var layerClass: AnyClass {
@@ -18,20 +18,16 @@ final class ChatTopBlurView: UIView {
         layer.addSublayer(frost)
         updateFrost()
         guard let filterClass = NSClassFromString("CAFilter") as? NSObject.Type,
-              let filter = filterClass.perform(
-                  NSSelectorFromString("filterWithType:"),
-                  with: "variableBlur",
-              )?.takeUnretainedValue() as? NSObject
+              let filter = filterClass.perform(NSSelectorFromString("filterWithType:"), with: "variableBlur")?
+              .takeUnretainedValue() as? NSObject
         else { return }
-
         let gradient = CAGradientLayer()
         gradient.frame = CGRect(x: 0, y: 0, width: 2, height: 128)
         gradient.colors = [UIColor.black.cgColor, UIColor.clear.cgColor]
         gradient.locations = frost.locations
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        let mask = UIGraphicsImageRenderer(size: gradient.bounds.size, format: format)
-            .image { gradient.render(in: $0.cgContext) }
+        let mask = UIGraphicsImageRenderer(size: gradient.bounds.size, format: format).image { gradient.render(in: $0.cgContext) }
         filter.setValue(1.0, forKey: "inputRadius")
         filter.setValue(mask.cgImage, forKey: "inputMaskImage")
         filter.setValue(true, forKey: "inputNormalizeEdges")
@@ -56,7 +52,7 @@ final class ChatTopBlurView: UIView {
         updateFrost()
     }
 
-    @objc dynamic private func updateFrost() {
+    @objc private dynamic func updateFrost() {
         let color = UIColor.pageBackground.resolvedColor(with: traitCollection)
         frost.colors = [color.withAlphaComponent(1).cgColor, color.withAlphaComponent(0).cgColor]
     }

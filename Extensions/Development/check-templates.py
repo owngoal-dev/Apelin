@@ -1,341 +1,300 @@
 #!/usr/bin/env python3
-"""Check every development extension the way the IDE will, then build it.
-
-For each Extensions/Development/<id>/manifest.json:
-  1. validate the manifest (schema and the rules beyond it);
-  2. check each template: every file declared and nothing else, placeholder
-     types legal for each file format, defaults valid, digest current;
-  3. instantiate each template with its defaults into a scratch project and
-     validate the generated apelin-project.json;
-  4. build each generated project on the Mac with Xcode's iPhoneOS SDK,
-     following its typed steps for every bootstrap it names (compile, link,
-     bundle-resources, lipo, dsym, strip, sign), with the extension's support
-     headers, stubs and rpaths. This is a stand-in for apelin-build, to prove
-     the templates and stubs compile and link; it is not the device build.
-
---write-digests rewrites each template's digest in its manifest first.
---no-build skips step 4.
-"""
+"""Validate development extensions, optionally build templates on macOS, or package the template archive."""
 
 from __future__ import annotations
 
-import argparse
-import json
-import os
-import re
-import shutil
-import subprocess
-import sys
-import tempfile
-import uuid
+import argparse, io, json, os, re, shutil, subprocess, sys, tarfile, tempfile, uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parent.parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPOSITORY / "Documents" / "Schemas" / "Tools"))
-
 import apelin_schema as schema  # noqa: E402
 
 PREFIX = {"rootless": "/var/jb", "roothide": ""}
 PAGES = "https://owngoal-dev.github.io/Apelin/"
 SITE = REPOSITORY / "Documents" / "Site"
-
-
-def extension_directories() -> list[Path]:
-    return sorted(p for p in HERE.iterdir() if p.is_dir() and (p / "manifest.json").is_file())
+SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?")
 
 
 def write_digests(extension: Path) -> None:
     path = extension / "manifest.json"
-    manifest = schema.load_json(path)
-    text = path.read_text()
-    for template in manifest["templates"]:
-        digest = schema.template_digest(extension / template["directory"], template["files"])
-        pattern = re.compile(r'("id": "%s",.*?"digest": ")sha256:[0-9a-f]{64}(")' % re.escape(template["id"]), re.S)
-        text, count = pattern.subn(lambda m: m.group(1) + digest + m.group(2), text, count=1)
+    manifest, text = schema.load_json(path), path.read_text()
+    for tpl in manifest["templates"]:
+        digest = schema.template_digest(extension / tpl["directory"], tpl["files"])
+        pat = re.compile(r'("id": "%s",.*?"digest": ")sha256:[0-9a-f]{64}(")' % re.escape(tpl["id"]), re.S)
+        text, count = pat.subn(lambda m: m.group(1) + digest + m.group(2), text, count=1)
         if count != 1:
-            raise SystemExit(f"{path}: could not place the digest of {template['id']}")
+            raise SystemExit(f"{path}: could not place the digest of {tpl['id']}")
     path.write_text(text)
 
 
 def sample_values(manifest: dict, template: dict) -> dict:
     product = next((p["default"] for p in template["parameters"] if p["name"] == "productName"), "Sample")
+    ident = f"com.example.{product.lower()}"
     return {
         "projectName": f"{product} Project",
         "projectID": str(uuid.uuid5(uuid.NAMESPACE_URL, f"apelin:{manifest['id']}:{template['id']}")),
-        "bundleID": f"com.example.{product.lower()}",
-        "packageID": f"com.example.{product.lower()}",
-        "deploymentTarget": "16.0",
+        "bundleID": ident, "packageID": ident, "deploymentTarget": "16.0",
         "architectures": manifest["requirements"]["architectures"],
-        "templateExtensionID": manifest["id"],
-        "templateID": template["id"],
-        "templateVersion": manifest["version"],
-        "templateDigest": template["digest"],
-        "toolchainID": "clt-27.0-sample",
-        "toolchainDigest": "sha256:" + "1" * 64,
-        "sdkID": "iPhoneOS27.0-00000000",
-        "sdkDigest": "sha256:" + "2" * 64,
+        "templateExtensionID": manifest["id"], "templateID": template["id"],
+        "templateVersion": manifest["version"], "templateDigest": template["digest"],
+        "toolchainID": "clt-27.0-sample", "toolchainDigest": "sha256:" + "1" * 64,
+        "sdkID": "iPhoneOS27.0-00000000", "sdkDigest": "sha256:" + "2" * 64,
     }
 
 
-def run(argv: list[str], **kwargs) -> None:
-    result = subprocess.run(argv, capture_output=True, text=True, **kwargs)
-    if result.returncode != 0:
-        raise SystemExit(f"command failed: {' '.join(argv)}\n{result.stdout}{result.stderr}")
+def run(argv: list[str], *, check_stderr: bool = False) -> str:
+    res = subprocess.run(argv, capture_output=True, text=True)
+    if res.returncode != 0 or (check_stderr and res.stderr.strip()):
+        raise SystemExit(f"command failed: {' '.join(argv)}\n{res.stdout}{res.stderr}")
+    return res.stdout
 
 
 def expand(root: Path, globs: list[str]) -> list[Path]:
     found: list[Path] = []
-    for pattern in globs:
-        matches = sorted(root.glob(pattern))
+    for pat in globs:
+        matches = sorted(root.glob(pat))
         if not matches:
-            raise SystemExit(f"{root}: {pattern} matches nothing")
+            raise SystemExit(f"{root}: {pat} matches nothing")
         found += [m for m in matches if m.is_file()]
     return found
 
 
 def reference_build(project_root: Path, extensions: dict[str, tuple[Path, dict]], out: Path) -> list[str]:
     project = schema.load_json(project_root / "apelin-project.json")
-    sdk = subprocess.run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], capture_output=True, text=True, check=True).stdout.strip()
-    built = []
-    configuration_name = "Release"
-    configuration = project["configurations"][configuration_name]
-    products = {p["id"]: p for p in project["products"]}
-    swift = project["language"] == "swift"
+    xc = ["xcrun", "--sdk", "iphoneos"]
+    sdk = run([*xc, "--show-sdk-path"]).strip()
+    cfg, products = project["configurations"]["Release"], {p["id"]: p for p in project["products"]}
+    swift, dt, built = project["language"] == "swift", project["deploymentTarget"], []
+    pairs = lambda flag, vals: [x for v in vals for x in (flag, v)]
+    tool_base = lambda arch: ([*xc, "swiftc", "-sdk", sdk, "-target", f"{arch}-apple-ios{dt}"] if swift
+                              else [*xc, "clang", "-isysroot", sdk, "-arch", arch, f"-mios-version-min={dt}"])
+
     for bootstrap, archs in project["architectures"].items():
-        build_id = f"20261017.1-{bootstrap}"
-        work = out / bootstrap
+        build_id, work = f"20261017.1-{bootstrap}", out / bootstrap
         work.mkdir(parents=True)
-        outputs: dict[str, Path] = {}
-        bundles: dict[str, Path] = {}
-        slices: dict[str, list[Path]] = {}
-        objects: dict[tuple[str, str], list[Path]] = {}
+        outputs, bundles, slices, objects = {}, {}, {}, {}
+
         for step in project["build"]["steps"]:
-            if step["type"] == "script":
+            stype = step["type"]
+            if stype == "script":
                 raise SystemExit("templates must not carry script steps")
             product = products[step["product"]]
             pid = product["id"]
             includes, stub_dirs, rpaths = [], [], []
-            for support in product.get("extensionSupport", []):
-                ext_root, manifest = extensions[support["extension"]]
-                component = manifest["support"][support["component"]]
-                includes += [str(ext_root / d) for d in component.get("includeDirectories", [])]
-                stub = component.get("linkStubDirectories", {}).get(bootstrap)
-                if stub:
+            for sup in product.get("extensionSupport", []):
+                ext_root, ext_manifest = extensions[sup["extension"]]
+                comp = ext_manifest["support"][sup["component"]]
+                includes += [str(ext_root / d) for d in comp.get("includeDirectories", [])]
+                if stub := comp.get("linkStubDirectories", {}).get(bootstrap):
                     stub_dirs.append(str(ext_root / stub))
-                rpaths += [r.replace("@PREFIX@", PREFIX[bootstrap]) for r in component.get("rpaths", {}).get(bootstrap, [])]
+                rpaths += [r.replace("@PREFIX@", PREFIX[bootstrap]) for r in comp.get("rpaths", {}).get(bootstrap, [])]
             defines = {
-                "APELIN_BUILD_ID": f'"{build_id}"',
-                "APELIN_PACKAGE_ID": f'"{project["package"]["id"]}"',
-                "APELIN_VERSION": f'"{project["package"]["version"]}"',
-                "APELIN_PRODUCT_NAME": f'"{product["name"]}"',
-                f"APELIN_BOOTSTRAP_{bootstrap.upper()}": "1",
-                f"APELIN_CONFIGURATION_{configuration_name.upper()}": "1",
-                **configuration.get("defines", {}),
+                "APELIN_BUILD_ID": f'"{build_id}"', "APELIN_PACKAGE_ID": f'"{project["package"]["id"]}"',
+                "APELIN_VERSION": f'"{project["package"]["version"]}"', "APELIN_PRODUCT_NAME": f'"{product["name"]}"',
+                f"APELIN_BOOTSTRAP_{bootstrap.upper()}": "1", "APELIN_CONFIGURATION_RELEASE": "1", **cfg.get("defines", {}),
             }
-            if step["type"] == "compile":
+
+            if stype == "compile":
+                sources = expand(project_root, product["sources"])
                 for arch in archs:
-                    objs = []
                     if swift:
                         obj = work / f"{pid}-{arch}.o"
-                        argv = ["xcrun", "--sdk", "iphoneos", "swiftc", "-sdk", sdk, "-wmo", "-c",
-                                "-target", f"{arch}-apple-ios{project['deploymentTarget']}",
-                                "-module-name", product["name"],
-                                "-O" if configuration["optimization"] != "0" else "-Onone",
-                                "-debug-prefix-map", f"{project_root}=."]
-                        if configuration["debugInfo"]:
-                            argv.append("-g")
-                        argv += [f"-D{k}" for k in defines if k.startswith(("APELIN_BOOTSTRAP_", "APELIN_CONFIGURATION_"))]
-                        argv += configuration.get("swiftFlags", []) + step.get("flags", [])
-                        argv += [str(s) for s in expand(project_root, product["sources"])] + ["-o", str(obj)]
-                        run(argv)
-                        objs.append(obj)
+                        run([*tool_base(arch), "-wmo", "-c", "-module-name", product["name"],
+                             "-O" if cfg["optimization"] != "0" else "-Onone", "-debug-prefix-map", f"{project_root}=.",
+                             *(["-g"] if cfg["debugInfo"] else []),
+                             *[f"-D{k}" for k in defines if k.startswith(("APELIN_BOOTSTRAP_", "APELIN_CONFIGURATION_"))],
+                             *cfg.get("swiftFlags", []), *step.get("flags", []), *map(str, sources), "-o", str(obj)])
+                        objects[(pid, arch)] = [obj]
                     else:
-                        for source in expand(project_root, product["sources"]):
-                            obj = work / f"{pid}-{arch}-{source.stem}.o"
-                            argv = ["xcrun", "--sdk", "iphoneos", "clang", "-isysroot", sdk, "-arch", arch,
-                                    f"-mios-version-min={project['deploymentTarget']}", f"-O{configuration['optimization']}",
-                                    "-Wall", "-Wextra", "-Werror=unguarded-availability-new", "-fvisibility=hidden",
-                                    f"-ffile-prefix-map={project_root}=."]
-                            if configuration["debugInfo"]:
-                                argv.append("-g")
-                            if product.get("objcARC"):
-                                argv.append("-fobjc-arc")
-                            argv += [f"-D{k}={v}" for k, v in defines.items()]
-                            argv += [f"-I{project_root / h}" for h in product.get("headerSearchPaths", [])]
-                            argv += [f"-I{i}" for i in includes]
-                            argv += configuration.get("cFlags", []) + step.get("flags", [])
-                            argv += ["-c", str(source), "-o", str(obj)]
-                            run(argv)
-                            objs.append(obj)
-                    objects[(pid, arch)] = objs
-            elif step["type"] == "link":
+                        base = [*tool_base(arch), f"-O{cfg['optimization']}", "-Wall", "-Wextra",
+                                "-Werror=unguarded-availability-new", "-fvisibility=hidden", f"-ffile-prefix-map={project_root}=.",
+                                *(["-g"] if cfg["debugInfo"] else []), *(["-fobjc-arc"] if product.get("objcARC") else []),
+                                *[f"-D{k}={v}" for k, v in defines.items()],
+                                *[f"-I{project_root / h}" for h in product.get("headerSearchPaths", [])],
+                                *[f"-I{i}" for i in includes], *cfg.get("cFlags", []), *step.get("flags", [])]
+                        objects[(pid, arch)] = [work / f"{pid}-{arch}-{s.stem}.o" for s in sources]
+                        for src, obj in zip(sources, objects[(pid, arch)]):
+                            run([*base, "-c", str(src), "-o", str(obj)])
+            elif stype == "link":
                 slices[pid] = []
                 for arch in archs:
                     binary = work / f"{pid}-{arch}"
                     if swift:
-                        argv = ["xcrun", "--sdk", "iphoneos", "swiftc", "-sdk", sdk,
-                                "-target", f"{arch}-apple-ios{project['deploymentTarget']}"]
-                        for framework in product.get("frameworks", []):
-                            argv += ["-framework", framework]
-                        argv += configuration.get("linkFlags", []) + step.get("flags", [])
-                        argv += [str(o) for o in objects[(pid, arch)]] + ["-o", str(binary)]
-                        run(argv)
+                        flags = pairs("-framework", product.get("frameworks", []))
                     else:
-                        argv = ["xcrun", "--sdk", "iphoneos", "clang", "-isysroot", sdk, "-arch", arch,
-                                f"-mios-version-min={project['deploymentTarget']}"]
                         kind = product["type"]
-                        if kind == "dylib":
-                            argv += ["-dynamiclib", "-install_name", product.get("installName", f"@rpath/{product['name']}.dylib")]
-                        elif kind == "bundle":
-                            argv += ["-bundle"]
-                        argv += [f"-L{d}" for d in stub_dirs] + [f"-F{d}" for d in stub_dirs]
-                        argv += [f"-Wl,-rpath,{r}" for r in rpaths]
-                        for framework in product.get("frameworks", []):
-                            argv += ["-framework", framework]
-                        for framework in product.get("weakFrameworks", []):
-                            argv += ["-weak_framework", framework]
-                        argv += [f"-l{lib}" for lib in product.get("libraries", [])]
-                        argv += configuration.get("linkFlags", []) + step.get("flags", [])
-                        argv += [str(o) for o in objects[(pid, arch)]] + ["-o", str(binary)]
-                        run(argv)
+                        kflags = (["-dynamiclib", "-install_name", product.get("installName", f"@rpath/{product['name']}.dylib")]
+                                  if kind == "dylib" else (["-bundle"] if kind == "bundle" else []))
+                        flags = [*kflags, *[f"-L{d}" for d in stub_dirs], *[f"-F{d}" for d in stub_dirs],
+                                 *[f"-Wl,-rpath,{r}" for r in rpaths], *pairs("-framework", product.get("frameworks", [])),
+                                 *pairs("-weak_framework", product.get("weakFrameworks", [])),
+                                 *[f"-l{lib}" for lib in product.get("libraries", [])]]
+                    run([*tool_base(arch), *flags, *cfg.get("linkFlags", []), *step.get("flags", []),
+                         *map(str, objects[(pid, arch)]), "-o", str(binary)])
                     slices[pid].append(binary)
-            elif step["type"] == "bundle-resources":
-                suffix = ".app" if product["type"] == "app" else ".bundle"
-                bundle = work / (product["name"] + suffix)
+            elif stype == "bundle-resources":
+                bundle = work / (product["name"] + (".app" if product["type"] == "app" else ".bundle"))
                 bundle.mkdir()
                 info = bundle / "Info.plist"
                 shutil.copyfile(project_root / product["infoPlist"], info)
                 run(["plutil", "-lint", str(info)])
-                for key, value in (("CFBundleExecutable", product["name"]),
-                                   ("CFBundleShortVersionString", project["package"]["version"]),
-                                   ("CFBundleVersion", project["package"]["version"]),
-                                   ("MinimumOSVersion", project["deploymentTarget"])):
-                    run(["plutil", "-replace", key, "-string", value, str(info)])
-                for resource in expand(project_root, product.get("resources", [])):
-                    target = bundle / resource.name
-                    shutil.copyfile(resource, target)
-                    if resource.suffix == ".plist":
+                ver = project["package"]["version"]
+                for k, v in (("CFBundleExecutable", product["name"]), ("CFBundleShortVersionString", ver),
+                             ("CFBundleVersion", ver), ("MinimumOSVersion", dt)):
+                    run(["plutil", "-replace", k, "-string", v, str(info)])
+                for res in expand(project_root, product.get("resources", [])):
+                    target = bundle / res.name
+                    shutil.copyfile(res, target)
+                    if res.suffix == ".plist":
                         run(["plutil", "-convert", "xml1", str(target)])
                 bundles[pid] = bundle
-            elif step["type"] == "lipo":
-                merged = work / product["name"]
-                if pid in bundles:
-                    merged = bundles[pid] / product["name"]
+            elif stype == "lipo":
+                merged = (bundles[pid] if pid in bundles else work) / product["name"]
                 run(["lipo", "-create", *map(str, slices[pid]), "-output", str(merged)])
                 outputs[pid] = merged
-            elif step["type"] == "dsym":
+            elif stype == "dsym":
                 dsym = work / (product["name"] + ".dSYM")
-                result = subprocess.run(["dsymutil", str(outputs[pid]), "-o", str(dsym)], capture_output=True, text=True)
-                if result.returncode != 0 or result.stderr.strip():
-                    raise SystemExit(f"dsymutil: {result.stderr}")
+                run(["dsymutil", str(outputs[pid]), "-o", str(dsym)], check_stderr=True)
                 dwarf = next((dsym / "Contents" / "Resources" / "DWARF").iterdir())
-                uuid_product = subprocess.run(["dwarfdump", "--uuid", str(outputs[pid])], capture_output=True, text=True).stdout.split()[1::4]
-                uuid_dsym = subprocess.run(["dwarfdump", "--uuid", str(dwarf)], capture_output=True, text=True).stdout.split()[1::4]
-                if sorted(uuid_product) != sorted(uuid_dsym):
+                if sorted(run(["dwarfdump", "--uuid", str(outputs[pid])]).split()[1::4]) != sorted(run(["dwarfdump", "--uuid", str(dwarf)]).split()[1::4]):
                     raise SystemExit("dSYM UUIDs differ from the product's")
-            elif step["type"] == "strip":
+            elif stype == "strip":
                 run(["strip", "-S" if step.get("style") == "debug" else "-x", str(outputs[pid])])
-            elif step["type"] == "sign":
-                argv = ["ldid"]
+            elif stype == "sign":
+                flag = "-S"
                 if "entitlements" in product:
-                    entitlements = project_root / product["entitlements"]
-                    run(["plutil", "-lint", str(entitlements)])
-                    argv.append(f"-S{entitlements}")
-                else:
-                    argv.append("-S")
-                run(argv + ["-Cadhoc", str(outputs[pid])])
+                    ent = project_root / product["entitlements"]
+                    run(["plutil", "-lint", str(ent)])
+                    flag = f"-S{ent}"
+                run(["ldid", flag, "-Cadhoc", str(outputs[pid])])
+
         for entry in project["package"]["layout"]:
             if "product" in entry and entry["product"] not in outputs:
                 raise SystemExit(f"layout names {entry['product']}, which was not built")
-        for pid, path in outputs.items():
-            archs_built = subprocess.run(["lipo", "-archs", str(path)], capture_output=True, text=True).stdout.split()
+        for path in outputs.values():
+            archs_built = run(["lipo", "-archs", str(path)]).split()
             if sorted(archs_built) != sorted(archs):
                 raise SystemExit(f"{path}: built {archs_built}, expected {archs}")
-            linked = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True).stdout
-            built.append(f"{bootstrap}: {path.name} [{' '.join(archs_built)}]" +
-                         "".join(f"\n      links {line.split(' (')[0].strip()}" for line in linked.splitlines()[1:]
-                                 if "substrate" in line.lower() or "Preferences" in line))
+            links = "".join(f"\n      links {l.split(' (')[0].strip()}" for l in run(["otool", "-L", str(path)]).splitlines()[1:]
+                            if "substrate" in l.lower() or "Preferences" in l)
+            built.append(f"{bootstrap}: {path.name} [{' '.join(archs_built)}]{links}")
     return built
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--write-digests", action="store_true")
-    parser.add_argument("--no-build", action="store_true")
-    args = parser.parse_args()
-
+def validate_extensions(write_digests_flag: bool, no_build: bool) -> dict[str, tuple[Path, dict]] | None:
     extensions: dict[str, tuple[Path, dict]] = {}
     failures = 0
-    for extension in extension_directories():
-        if args.write_digests:
-            write_digests(extension)
-        manifest = schema.load_json(extension / "manifest.json")
+    for ext in sorted(p for p in HERE.iterdir() if p.is_dir() and (p / "manifest.json").is_file()):
+        if write_digests_flag:
+            write_digests(ext)
+        manifest = schema.load_json(ext / "manifest.json")
         errors = schema.validate_manifest(manifest)
-        if manifest.get("id") != extension.name:
+        if manifest.get("id") != ext.name:
             errors.append(f"id {manifest.get('id')} differs from the folder name")
-        for lic in manifest.get("licenses", []):
-            if not (extension / lic["path"]).is_file():
-                errors.append(f"license {lic['path']} is missing")
-        for name, component in manifest.get("support", {}).items():
-            for d in component.get("includeDirectories", []):
-                if not (extension / d).is_dir():
-                    errors.append(f"support {name}: {d} is missing")
-            for bootstrap, d in component.get("linkStubDirectories", {}).items():
-                stubs = list((extension / d).rglob("*.tbd"))
+        errors += [f"license {l['path']} is missing" for l in manifest.get("licenses", []) if not (ext / l["path"]).is_file()]
+        for name, comp in manifest.get("support", {}).items():
+            errors += [f"support {name}: {d} is missing" for d in comp.get("includeDirectories", []) if not (ext / d).is_dir()]
+            for bootstrap, d in comp.get("linkStubDirectories", {}).items():
+                stubs = list((ext / d).rglob("*.tbd"))
                 if not stubs:
                     errors.append(f"support {name}: no .tbd in {d}")
+                expected = comp.get("installNames", {}).get(bootstrap)
                 for stub in stubs:
                     text = stub.read_text()
-                    for symbol in component.get("symbols", []):
-                        bare = symbol[1:]
-                        if symbol.startswith("_OBJC_"):
-                            bare = re.sub(r"^_OBJC_(META)?CLASS_\$_|^_OBJC_IVAR_\$_", "", symbol)
+                    for sym in comp.get("symbols", []):
+                        bare = re.sub(r"^_OBJC_(META)?CLASS_\$_|^_OBJC_IVAR_\$_", "", sym) if sym.startswith("_OBJC_") else sym[1:]
                         if bare not in text:
-                            errors.append(f"support {name}: {stub.name} does not declare {symbol}")
-                    expected = component.get("installNames", {}).get(bootstrap)
+                            errors.append(f"support {name}: {stub.name} does not declare {sym}")
                     if expected and f"'{expected}'" not in text:
                         errors.append(f"support {name}: {stub.name} install name is not {expected}")
         if not errors:
-            for template in manifest["templates"]:
-                errors += schema.check_template(extension, template)
+            errors += [e for tpl in manifest["templates"] for e in schema.check_template(ext, tpl)]
         if errors:
             failures += 1
-            print(f"FAIL {extension.name}")
-            for error in errors:
-                print(f"  {error}")
+            print(f"FAIL {ext.name}\n" + "\n".join(f"  {e}" for e in errors))
             continue
-        extensions[manifest["id"]] = (extension, manifest)
-        print(f"ok   {extension.name} {manifest['version']}: {len(manifest['templates'])} template(s)")
-
+        extensions[manifest["id"]] = (ext, manifest)
+        print(f"ok   {ext.name} {manifest['version']}: {len(manifest['templates'])} template(s)")
     if failures:
-        return 1
+        return None
 
     with tempfile.TemporaryDirectory(prefix="apelin-w6a-templates.", dir="/private/tmp") as scratch:
-        for extension, manifest in extensions.values():
-            for template in manifest["templates"]:
-                destination = Path(scratch) / manifest["id"] / template["id"]
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                schema.instantiate(extension, manifest, template, sample_values(manifest, template), destination)
-                digests = schema.project_digests(destination)
-                project = schema.load_json(destination / "apelin-project.json")
-                # A package manager shows the extension's own icon, one Pages serves.
+        for ext, manifest in extensions.values():
+            for tpl in manifest["templates"]:
+                dest = Path(scratch) / manifest["id"] / tpl["id"]
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                schema.instantiate(ext, manifest, tpl, sample_values(manifest, tpl), dest)
+                digests, project = schema.project_digests(dest), schema.load_json(dest / "apelin-project.json")
                 icon = f"icons/{manifest['id']}.png"
                 if project["package"].get("icon") != PAGES + icon or not (SITE / icon).is_file():
                     failures += 1
-                    print(f"FAIL {manifest['id']}/{template['id']}: package.icon is not {PAGES}{icon}, a file in Documents/Site")
+                    print(f"FAIL {manifest['id']}/{tpl['id']}: package.icon is not {PAGES}{icon}, a file in Documents/Site")
                     continue
-                print(f"ok   {manifest['id']}/{template['id']}: generated project valid")
-                print(f"       build      {digests['build']['digest']}")
-                print(f"       packaging  {digests['packaging']['digest']}")
-                if args.no_build:
-                    continue
-                if project["language"] == "swift" and shutil.which("xcrun") is None:
-                    continue
-                for line in reference_build(destination, extensions, Path(scratch) / "build" / manifest["id"] / template["id"]):
-                    print(f"       built {line}")
-    return 1 if failures else 0
+                print(f"ok   {manifest['id']}/{tpl['id']}: generated project valid\n"
+                      f"       build      {digests['build']['digest']}\n"
+                      f"       packaging  {digests['packaging']['digest']}")
+                if not no_build and not (project["language"] == "swift" and shutil.which("xcrun") is None):
+                    for line in reference_build(dest, extensions, Path(scratch) / "build" / manifest["id"] / tpl["id"]):
+                        print(f"       built {line}")
+    return None if failures else extensions
+
+
+def build_archive(extensions: dict[str, tuple[Path, dict]], version: str, output_dir: Path) -> None:
+    files, catalog_exts = {}, []
+    for ext, manifest in sorted(extensions.values(), key=lambda pair: pair[0]):
+        catalog_exts.append({"id": manifest["id"], "version": manifest["version"], "templates": manifest["templates"]})
+        for file in sorted(ext.rglob("*")):
+            if file.is_symlink():
+                raise ValueError("template archives must not contain symbolic links")
+            if file.is_file():
+                files[file.relative_to(HERE).as_posix()] = file.read_bytes()
+    files["catalog.json"] = (json.dumps({
+        "formatVersion": 1, "appVersion": version,
+        "builtinTemplates": [{"id": "wiki.qaq.apelin.workspace/empty", "displayName": "Empty"}],
+        "extensions": catalog_exts,
+    }, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    destination = output_dir / f"Apelin_{version}_Templates.tar.zst"
+    with tempfile.TemporaryDirectory(prefix="apelin-templates-") as work:
+        archive = Path(work) / "templates.tar"
+        with tarfile.open(archive, "w", format=tarfile.PAX_FORMAT) as tar:
+            for name, data in sorted(files.items()):
+                info = tarfile.TarInfo(name)
+                info.size, info.mode, info.mtime = len(data), 0o644, 0
+                tar.addfile(info, io.BytesIO(data))
+        compressed = subprocess.check_output(["zstd", "-q", "-T1", "-19", "-c", str(archive)])
+        decoded = subprocess.check_output(["zstd", "-q", "-d", "-c"], input=compressed)
+        if decoded != archive.read_bytes():
+            raise ValueError("the compressed template archive did not round-trip")
+        with tarfile.open(fileobj=io.BytesIO(decoded)) as tar:
+            if {e.name: tar.extractfile(e).read() for e in tar.getmembers()} != files:
+                raise ValueError("the archive does not contain exactly the template sources and licenses")
+        staging = destination.with_name(destination.name + ".tmp")
+        staging.write_bytes(compressed)
+        os.replace(staging, destination)
+    print(f"Packaged and verified {destination}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--write-digests", action="store_true")
+    parser.add_argument("--no-build", action="store_true")
+    parser.add_argument("--archive", action="store_true")
+    parser.add_argument("--version")
+    parser.add_argument("--output", type=Path, default=REPOSITORY / "build" / "Packages")
+    args = parser.parse_args()
+    if args.archive and (not args.version or not SEMVER.fullmatch(args.version)):
+        parser.error("--archive requires a semantic --version")
+    extensions = validate_extensions(args.write_digests, args.no_build or args.archive)
+    if extensions is None:
+        return 1
+    if args.archive:
+        build_archive(extensions, args.version, args.output)
+    return 0
 
 
 if __name__ == "__main__":

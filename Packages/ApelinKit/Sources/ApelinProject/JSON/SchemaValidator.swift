@@ -1,15 +1,10 @@
 import Foundation
 
-/// JSON Schema draft 2020-12, the subset `apelin-project.schema.json` and
-/// `extension-manifest.schema.json` use, ported from the reference
-/// implementation's `Validator` with its error messages word for word (the
-/// fixtures' `expectations.json` match on them). An unknown keyword is an
-/// error, never silently passed.
+/// JSON Schema draft 2020-12 validator for Apelin project and extension manifests.
 public final class SchemaValidator: @unchecked Sendable {
     private let root: JSONDocument
     @objc private dynamic var patterns: [String: NSRegularExpression] = [:]
     private let lock = NSLock()
-
     private static let annotations: Set<String> = [
         "$schema", "$id", "title", "description", "default", "$comment", "examples", "then", "else", "$defs",
     ]
@@ -58,25 +53,16 @@ public final class SchemaValidator: @unchecked Sendable {
         }
     }
 
-    private func apply(
-        _ keyword: String,
-        _ argument: JSONDocument,
-        _ schema: JSONObject,
-        _ value: JSONDocument,
-        _ where: String,
-        _ out: inout [String],
-    ) {
+    private func apply(_ keyword: String, _ argument: JSONDocument, _ schema: JSONObject, _ value: JSONDocument, _ where: String, _ out: inout [String]) {
         switch keyword {
-        case "$ref":
-            check(value, resolve(argument.stringValue ?? ""), `where`, &out)
+        case "$ref": check(value, resolve(argument.stringValue ?? ""), `where`, &out)
         case "type":
             let names = argument.arrayValue?.compactMap(\.stringValue) ?? [argument.stringValue ?? ""]
             if !names.contains(where: { Self.typeMatches(value, $0) }) {
                 out.append("\(at(`where`)): expected \(names.joined(separator: "/"))")
             }
         case "enum":
-            let options = argument.arrayValue ?? []
-            if !options.contains(where: { $0 == value }) {
+            if !(argument.arrayValue ?? []).contains(where: { $0 == value }) {
                 out.append("\(at(`where`)): \(JSONWriter.python(value)) is not one of \(JSONWriter.python(argument))")
             }
         case "const":
@@ -102,9 +88,7 @@ public final class SchemaValidator: @unchecked Sendable {
             let known = schema["properties"]?.objectValue?.keys ?? []
             let patternKeys = schema["patternProperties"]?.objectValue?.keys ?? []
             for (key, member) in object.entries {
-                if known.contains(where: { JSONObject.same($0, key) })
-                    || patternKeys.contains(where: { search($0, key) })
-                {
+                if known.contains(where: { JSONObject.same($0, key) }) || patternKeys.contains(where: { search($0, key) }) {
                     continue
                 }
                 if argument == .bool(false) {
@@ -210,60 +194,43 @@ public final class SchemaValidator: @unchecked Sendable {
         }
     }
 
-    /// The first error of the shortest list, as `min(results, key=len)[0]`.
-    @objc private static dynamic func shortest(_ results: [[String]]) -> String {
-        var best: [String]?
-        for result in results where best == nil || result.count < best!.count {
-            best = result
-        }
-        return best?.first ?? ""
+    @objc private dynamic static func shortest(_ results: [[String]]) -> String {
+        results.min { $0.count < $1.count }?.first ?? ""
     }
 
     private static func typeMatches(_ value: JSONDocument, _ name: String) -> Bool {
         switch (name, value) {
-        case ("object", .object), ("array", .array), ("string", .string), ("boolean", .bool), ("null", .null):
-            true
-        case ("integer", .integer), ("number", .integer): true
+        case ("object", .object), ("array", .array), ("string", .string), ("boolean", .bool), ("null", .null), ("integer", .integer), ("number", .integer): true
         default: false
         }
     }
 
-    /// `re.search`: unanchored unless the pattern anchors itself.
     @objc private dynamic func search(_ pattern: String, _ text: String) -> Bool {
         lock.lock()
-        let expression: NSRegularExpression
-        if let cached = patterns[pattern] {
-            expression = cached
-        } else {
-            expression = try! NSRegularExpression(pattern: Self.endAnchored(pattern))
-            patterns[pattern] = expression
-        }
+        let expression = patterns[pattern] ?? {
+            let compiled = try! NSRegularExpression(pattern: Self.endAnchored(pattern))
+            patterns[pattern] = compiled
+            return compiled
+        }()
         lock.unlock()
         return expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
-    /// ECMA-262's `$`, which matches only at the end of input, as
-    /// `_pattern_matches` spells it: ICU's `$` also matches before a final
-    /// line terminator, so "x\n" would pass `^[a-z]+$`. An anchor `$` (not
-    /// escaped, not in a character class) becomes `\z`.
-    @objc private static dynamic func endAnchored(_ pattern: String) -> String {
-        var translated = ""
-        var escaped = false
-        var inClass = false
-        for character in pattern {
+    @objc private dynamic static func endAnchored(_ pattern: String) -> String {
+        var translated = "", escaped = false, inClass = false
+        for ch in pattern {
             if escaped {
                 escaped = false
-            } else if character == "\\" {
+            } else if ch == "\\" {
                 escaped = true
-            } else if character == "[" {
+            } else if ch == "[" {
                 inClass = true
-            } else if character == "]" {
+            } else if ch == "]" {
                 inClass = false
-            } else if character == "$", !inClass {
-                translated += "\\z"
-                continue
+            } else if ch == "$", !inClass {
+                translated += "\\z"; continue
             }
-            translated.append(character)
+            translated.append(ch)
         }
         return translated
     }

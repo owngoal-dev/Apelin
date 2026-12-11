@@ -2,119 +2,57 @@ import ApelinCore
 import ApelinProtocol
 import Foundation
 
-/// An environment task as the progress page shows it, folded from its
-/// events in order: the stage, how far it is and, while it downloads, how
-/// fast; then how it ended. Replaying a task from its first event lands on
-/// the same state as having watched it, so a page opened late, or again
-/// after the app came back, starts from the beginning of the log.
 struct EnvironmentTaskProgress {
-    /// Which task this is, for the stages it goes through and its words.
     enum Work: Equatable {
-        case toolchainSetup
-        case toolchainRemoval
-        /// Self-Tests ▸ Run Again.
-        case toolchainSelfTest
-        case sdkImport
-        /// Writing a transfer file (`.apetc`, `.apesdk`, `.apeproj`).
-        case transferExport
-        /// Reading one and bringing in what it holds.
-        case transferImport(TransferKind)
-        /// The package repository: made on GitHub, linked, published to.
-        case distributionCreate
-        case distributionLink
-        case distributionPublish
-        /// A project's release builds published as a GitHub Release.
-        case distributionRelease
-        /// Open in Apelin for a repository: `gitCloneInto` into the
-        /// workspace made for it.
+        case toolchainSetup, toolchainRemoval, toolchainSelfTest, sdkImport
+        case transferExport, transferImport(TransferKind)
+        case distributionCreate, distributionLink, distributionPublish, distributionRelease
         case repositoryImport
 
         var includesDownload: Bool {
             switch self {
-            case .toolchainSetup, .sdkImport, .transferImport(.toolchain), .distributionLink, .distributionPublish,
-                 .distributionRelease, .repositoryImport: true
+            case .toolchainSetup, .sdkImport, .transferImport(.toolchain), .distributionLink, .distributionPublish, .distributionRelease, .repositoryImport: true
             default: false
             }
         }
 
-        /// In the order the worker goes through them (`ToolchainStage`,
-        /// `SDKManager`). An SDK import skips what its source does not
-        /// need: a folder is not fetched, a repository not extracted.
         var stages: [String] {
             switch self {
-            case .toolchainSetup:
-                ["downloading", "extracting", "adapting", "packaging", "installing", "validating"]
-            case .toolchainRemoval:
-                ["removing"]
-            case .toolchainSelfTest:
-                ["validating"]
-            case .sdkImport:
-                ["fetching", "extracting", "inspecting", "registering"]
-            case .transferExport:
-                ["collecting", "hashing", "packing", "verifying"]
-            case .transferImport(.toolchain):
-                ["reading", "packaging", "installing", "validating"]
-            case .transferImport(.sdk):
-                ["reading", "inspecting", "registering"]
-            case .transferImport(.project):
-                ["reading", "placing"]
-            case .distributionCreate:
-                ["creating", "preparing", "pushing", "publishing"]
-            case .distributionLink:
-                ["fetching", "preparing", "pushing", "publishing"]
-            case .distributionPublish:
-                ["fetching", "preparing", "pushing"]
-            case .distributionRelease:
-                ["fetching", "checking", "uploading", "releasing"]
-            case .repositoryImport:
-                ["fetching"]
+            case .toolchainSetup: ["sdk", "downloading", "extracting", "adapting", "packaging", "installing", "validating"]
+            case .toolchainRemoval: ["removing"]
+            case .toolchainSelfTest: ["validating"]
+            case .sdkImport: ["fetching", "extracting", "inspecting", "registering"]
+            case .transferExport: ["collecting", "hashing", "packing", "verifying"]
+            case .transferImport(.toolchain): ["reading", "sdk", "packaging", "installing", "validating"]
+            case .transferImport(.sdk): ["reading", "inspecting", "registering"]
+            case .transferImport(.project): ["reading", "placing"]
+            case .distributionCreate: ["creating", "preparing", "pushing", "publishing"]
+            case .distributionLink: ["fetching", "preparing", "pushing", "publishing"]
+            case .distributionPublish: ["fetching", "preparing", "pushing"]
+            case .distributionRelease: ["fetching", "checking", "uploading", "releasing"]
+            case .repositoryImport: ["fetching"]
             }
         }
     }
 
-    /// How far a stage is, for its row in the list.
-    enum StageState: Equatable {
-        case pending
-        /// Its share done, or nil while that is not known.
-        case running(Double?)
-        case done
-        /// Gone past without running: what this source did not need.
-        case skipped
-        case failed
-    }
+    enum StageState: Equatable { case pending, running(Double?), done, skipped, failed }
 
-    /// A toolchain task listed as running says only that it is one: it is
-    /// taken for a setup until its first stage says it is a removal.
     private(set) var work: Work
-
-    private(set) var stage: String?
-    /// SDK import phases count bytes while fetching and files while checking.
-    private(set) var phase: String?
-    /// Bytes for a download or an extraction, files for an inspection.
+    private(set) var stage, phase, detail, message: String?
     private(set) var completed: Int64 = 0
-    private(set) var total: Int64?
-    private(set) var detail: String?
+    private(set) var total, downloadedBytes, downloadTotalBytes: Int64?
     private(set) var bytesPerSecond: Double?
-    private(set) var downloadedBytes: Int64?
-    private(set) var downloadTotalBytes: Int64?
     private(set) var state: TaskState = .running
-    /// Why it failed, as the worker put it.
-    private(set) var message: String?
     private(set) var warnings: [String] = []
     private var reached: Set<String> = []
-
-    /// A download's last few seconds, for its speed.
     private var samples: [(time: Date, bytes: Int64)] = []
-    private static let speedWindow: TimeInterval = 3
 
     init(work: Work) {
         self.work = work
     }
 
-    /// 0…1 while the stage knows how much there is, else nil.
     var fraction: Double? {
-        guard let total, total > 0 else { return nil }
-        return Double(completed) / Double(total)
+        total.flatMap { $0 > 0 ? Double(completed) / Double($0) : nil }
     }
 
     var isFinished: Bool {
@@ -122,44 +60,25 @@ struct EnvironmentTaskProgress {
     }
 
     var stages: [String] {
-        switch work {
-        case .toolchainSetup: ["sdk"] + work.stages
-        // a toolchain brought in a file fetches its self-test's SDK after reading it
-        case .transferImport(.toolchain): ["reading", "sdk"] + work.stages.dropFirst()
-        default: work.stages
-        }
-    }
-
-    /// Keep skipped steps in place so progress never rearranges the list.
-    var shownStages: [String] {
-        stages
+        work.stages
     }
 
     var isDownloading: Bool {
-        stage == "downloading" || stage == "fetching" || stage == "sdk" && phase == "fetching"
+        stage == "downloading" || stage == "fetching" || (stage == "sdk" && phase == "fetching")
     }
 
-    /// Whether `completed` and `total` are bytes.
     var countsBytes: Bool {
         guard let stage else { return false }
-        return ["downloading", "fetching", "extracting", "reading", "hashing", "packing", "verifying"]
-            .contains(stage == "sdk" ? phase ?? "" : stage)
+        return ["downloading", "fetching", "extracting", "reading", "hashing", "packing", "verifying"].contains(stage == "sdk" ? phase ?? "" : stage)
     }
 
     func state(of stage: String) -> StageState {
         if stage == self.stage {
-            if state == .succeeded {
-                return .done
-            }
-            return state.isTerminal ? .failed : .running(fraction)
+            return state == .succeeded ? .done : (state.isTerminal ? .failed : .running(fraction))
         }
-        let stages = stages
         guard let index = stages.firstIndex(of: stage) else { return .pending }
         let current = self.stage.flatMap(stages.firstIndex(of:)) ?? -1
-        if index < current || state == .succeeded {
-            return reached.contains(stage) ? .done : .skipped
-        }
-        return .pending
+        return (index < current || state == .succeeded) ? (reached.contains(stage) ? .done : .skipped) : .pending
     }
 
     mutating func apply(_ event: TaskEvent) {
@@ -180,7 +99,7 @@ struct EnvironmentTaskProgress {
                 bytesPerSecond = nil
             }
             completed = Int64(payload?["completed"]?.doubleValue ?? 0)
-            total = payload?["total"]?.doubleValue.map { Int64($0) }
+            total = payload?["total"]?.doubleValue.map(Int64.init)
             detail = payload?["detail"]?.stringValue
             sample(at: event.time)
             if isDownloading {
@@ -199,14 +118,10 @@ struct EnvironmentTaskProgress {
             if state.isTerminal {
                 bytesPerSecond = nil
             }
-        default:
-            // `resumed`, `artifact`, `result` and the install task's
-            // `install.*` say nothing the stage does not
-            break
+        default: break
         }
     }
 
-    /// The task could not be read at all: gone from the host, or refused.
     mutating func lost(_ reason: String) {
         state = .failed
         message = reason
@@ -214,7 +129,6 @@ struct EnvironmentTaskProgress {
     }
 
     private mutating func enter(_ name: String) {
-        // `ready` is the toolchain's last word, not a stage of its own
         guard name != "ready" else { return }
         if work == .toolchainSetup, name == "removing" {
             work = .toolchainRemoval
@@ -229,27 +143,20 @@ struct EnvironmentTaskProgress {
         samples.removeAll()
     }
 
-    /// Bytes over the last few seconds, by the times the worker stamped on
-    /// its events, so a replayed download shows the speed it had then.
     private mutating func sample(at time: Date) {
-        guard stage == "downloading" || stage == "fetching" || stage == "sdk" && phase == "fetching" else { return }
+        guard isDownloading else { return }
         if let last = samples.last, completed < last.bytes {
-            // a download that started over
             samples.removeAll()
         }
         samples.append((time, completed))
-        samples.removeAll { time.timeIntervalSince($0.time) > Self.speedWindow }
+        samples.removeAll { time.timeIntervalSince($0.time) > 3 }
         guard let first = samples.first else { return }
         let elapsed = time.timeIntervalSince(first.time)
-        guard elapsed >= 0.5 else { return }
-        bytesPerSecond = Double(completed - first.bytes) / elapsed
+        if elapsed >= 0.5 {
+            bytesPerSecond = Double(completed - first.bytes) / elapsed
+        }
     }
-}
 
-extension EnvironmentTaskProgress {
-    /// A stage's name in the reader's language, as a step in the list.
-    /// Each stage has words of its own: building the toolchain's package is
-    /// not writing a transfer file, and checking an SDK is not reading one.
     static func title(of stage: String) -> String {
         switch stage {
         case "sdk": String(localized: "Getting SDK")
@@ -279,18 +186,14 @@ extension EnvironmentTaskProgress {
         }
     }
 
-    /// The same words while the stage is under way: "Downloading…".
     static func activeTitle(of stage: String) -> String {
         String(localized: "\(title(of: stage))…")
     }
 
-    /// Keep transport wrappers in the full log, not in the user's explanation.
     static func readableDetail(_ message: String) -> String {
         var text = message.trimmingCharacters(in: .whitespacesAndNewlines)
         while !text.isEmpty {
-            if let colon = text.firstIndex(of: ":"),
-               ApelinError.Code(rawValue: String(text[..<colon])) != nil
-            {
+            if let colon = text.firstIndex(of: ":"), ApelinError.Code(rawValue: String(text[..<colon])) != nil {
                 text = String(text[text.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
             } else if let prefix = ["install bridge:", "[!!]"].first(where: { text.hasPrefix($0) }) {
                 text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -302,23 +205,21 @@ extension EnvironmentTaskProgress {
             return String(localized: "Installation stopped because a package permission record refers to an unknown user or group.")
         }
         guard let first = text.first else { return String(localized: "Something went wrong. Try again.") }
-        let productNames = ["iOS", "iPadOS", "macOS", "tvOS", "watchOS", "visionOS", "iPhone", "iPad"]
-        if productNames.contains(where: { text == $0 || text.hasPrefix($0 + " ") }) {
+        let products = ["iOS", "iPadOS", "macOS", "tvOS", "watchOS", "visionOS", "iPhone", "iPad"]
+        if products.contains(where: { text == $0 || text.hasPrefix($0 + " ") }) {
             return text
         }
         return first.isLowercase ? first.uppercased() + text.dropFirst() : text
     }
 
-    /// Why the task did not succeed, in the worker's words when it gave
-    /// some, else what its state means; never the state's raw name.
     var outcomeMessage: String {
         if let message, !message.isEmpty {
             return message
         }
-        switch state {
-        case .cancelled: return String(localized: "The task was cancelled.")
-        case .interrupted: return String(localized: "The task was interrupted. Try again.")
-        default: return String(localized: "Something went wrong. Try again.")
+        return switch state {
+        case .cancelled: String(localized: "The task was cancelled.")
+        case .interrupted: String(localized: "The task was interrupted. Try again.")
+        default: String(localized: "Something went wrong. Try again.")
         }
     }
 }

@@ -3,33 +3,8 @@
 import ApelinProtocol
 import UIKit
 
-/// The GitHub account, signed in with a code (`GitHubLoginController`), and
-/// under it the package repository it publishes to, made or linked here as
-/// Settings ▸ Git does (`DistributionRepositoryFlow`). Either can wait: Next
-/// goes on without them.
 final class WelcomeGitHubPage: WelcomeListPage {
-    private enum Section: Hashable {
-        case introduction
-        case account
-        case publishing
-    }
-
-    private enum Row: Hashable {
-        case introduction
-        case signIn(login: String?)
-        case repository(String)
-        case create(enabled: Bool)
-        case link(enabled: Bool)
-    }
-
-    private lazy var dataSource = TableDataSource<Section, Row, Row>(
-        tableView: tableView,
-        identifier: { $0 },
-    ) { [weak self] _, _, row in
-        self?.cell(for: row)
-    }
-
-    private lazy var repositories = DistributionRepositoryFlow(presenter: self) { [weak self] in self?.load() }
+    private lazy var repositories = DistributionRepositoryFlow(presenter: self) { [weak self] in self?.reloadAccount() }
     @objc private dynamic var login: String?
     private var linkedRepository: DistributionRepository?
     @objc private dynamic var isPreparingCreation = false
@@ -45,12 +20,12 @@ final class WelcomeGitHubPage: WelcomeListPage {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        load()
+        reloadAccount()
     }
 
-    @objc(apelin_load) private dynamic func load() {
+    @objc private dynamic func reloadAccount() {
         loader?.cancel()
-        dataSource.beginLoad()
+        formList.dataSource.beginLoad()
         loader = Task { [weak self] in
             let settings = try? await ApelinService.app.gitSettings()
             let linked = try? await ApelinService.app.distributionRepositoryList(repositories: false).linked
@@ -60,95 +35,64 @@ final class WelcomeGitHubPage: WelcomeListPage {
         }
     }
 
-    private func updateRows(linked: DistributionRepository?, changedItems: Set<Row> = []) {
+    private func updateRows(linked: DistributionRepository?) {
         linkedRepository = linked
-        let publishing: [Row] = linked.map { [.repository($0.fullName)] }
-            ?? [.create(enabled: login != nil), .link(enabled: login != nil)]
-        dataSource.update([(.introduction, [.introduction]), (.account, [.signIn(login: login)]), (.publishing, publishing)], changedItems: changedItems)
-    }
-
-    private func cell(for row: Row) -> UITableViewCell {
-        let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
-        var content = UIListContentConfiguration.valueCell()
-        cell.isAccessibilityElement = true
-        switch row {
-        case .introduction:
-            content = .cell()
-            content.text = String(localized: "Sign in so agents can clone, pull and push your repositories on GitHub.")
-            content.textProperties.font = .preferredFont(forTextStyle: .body)
-            content.textProperties.numberOfLines = 0
-            cell.selectionStyle = .none
-        case let .signIn(login):
-            content = login == nil ? .cell() : .stackedValueCell()
-            content.text = String(localized: "Sign In with GitHub")
-            content.image = UIImage(named: "ProviderGitHubCopilot")
-            content.imageProperties.maximumSize = CGSize(width: 40, height: 40)
-            content.secondaryText = login
-            cell.accessoryType = login == nil ? .disclosureIndicator : .checkmark
-            cell.accessibilityTraits = .button
-            cell.accessibilityValue = login.map { String(localized: "Signed in as \($0)") }
-        case let .repository(fullName):
-            content.text = fullName
-            cell.accessoryType = .checkmark
-            cell.accessibilityValue = String(localized: "Linked")
-        case let .create(enabled):
-            content.text = String(localized: "Create Distribution Repository…")
-            content.textProperties.color = enabled ? .tintColor : .tertiaryLabel
-            cell.accessibilityTraits = enabled && !isPreparingCreation ? .button : [.button, .notEnabled]
-            if isPreparingCreation {
-                let spinner = UIActivityIndicatorView(style: .medium)
-                spinner.startAnimating()
-                cell.accessoryView = spinner
-                cell.accessibilityValue = String(localized: "Loading…")
-            }
-        case let .link(enabled):
-            content.text = String(localized: "Link Distribution Repository…")
-            content.textProperties.color = enabled ? .label : .tertiaryLabel
-            cell.accessoryType = .disclosureIndicator
-            cell.accessibilityTraits = enabled ? .button : [.button, .notEnabled]
-        }
-        cell.contentConfiguration = content
-        cell.accessibilityLabel = content.text
-        return cell
-    }
-
-    @objc dynamic func tableView(_: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        switch dataSource.sectionIdentifier(for: section) {
-        case .introduction?, .account?:
-            nil
-        case .publishing?:
-            text(.groupedHeader(), String(localized: "Publishing"))
-        case nil:
-            nil
-        }
-    }
-
-    @objc dynamic func tableView(_: UITableView, viewForFooterInSection section: Int) -> UIView? {
-        guard dataSource.sectionIdentifier(for: section) == .publishing else { return nil }
-        return text(
-            .groupedFooter(),
-            String(localized: "A package repository is an APT source on GitHub Pages that your release builds are published to. You can set it up later in Settings ▸ Git."),
+        let signInTitle = String(localized: "Sign In with GitHub")
+        let signInRow = FormRow.value(
+            "signIn", title: signInTitle, detail: login, style: login == nil ? .plain : .stacked,
+            image: .named("ProviderGitHubCopilot"), imageMaxSize: 40,
+            accessory: login == nil ? .disclosureIndicator : .checkmark,
+            a11y: FormAccessibility(label: signInTitle, value: login.map { String(localized: "Signed in as \($0)") }, traits: .button, isElement: true),
+            onSelect: { [weak self] in
+                guard let self, presentedViewController == nil else { return }
+                let page = GitHubLoginController()
+                page.onSignedIn = { [weak self] _ in self?.reloadAccount() }
+                presentPageAsFormSheet(page)
+            },
         )
-    }
-
-    @objc dynamic func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        switch dataSource.value(at: indexPath) {
-        case .signIn?:
-            guard presentedViewController == nil else { return }
-            let page = GitHubLoginController()
-            page.onSignedIn = { [weak self] _ in self?.load() }
-            presentPageAsFormSheet(page)
-        case .create(enabled: true)?:
-            repositories.create { [weak self] loading in
-                guard let self else { return }
-                isPreparingCreation = loading
-                updateRows(linked: linkedRepository, changedItems: [.create(enabled: login != nil)])
-            }
-        case .link(enabled: true)?:
-            repositories.pick()
-        default:
-            break
+        let enabled = login != nil
+        let publishing: [FormRow] = if let linked {
+            [.value(
+                "repo", title: linked.fullName, style: .value1, accessory: .checkmark,
+                a11y: FormAccessibility(label: linked.fullName, value: String(localized: "Linked"), isElement: true),
+            )]
+        } else {
+            [
+                .value(
+                    "create", title: String(localized: "Create Distribution Repository…"), style: .value1,
+                    textColor: enabled ? .tintColor : .tertiaryLabel, spinner: isPreparingCreation, enabled: enabled,
+                    a11y: FormAccessibility(
+                        label: String(localized: "Create Distribution Repository…"),
+                        value: isPreparingCreation ? String(localized: "Loading…") : nil,
+                        traits: enabled && !isPreparingCreation ? .button : [.button, .notEnabled], isElement: true,
+                    ),
+                    onSelect: { [weak self] in
+                        self?.repositories.create { [weak self] loading in
+                            guard let self else { return }
+                            isPreparingCreation = loading
+                            updateRows(linked: linkedRepository)
+                        }
+                    },
+                ),
+                .value(
+                    "link", title: String(localized: "Link Distribution Repository…"), style: .value1,
+                    textColor: enabled ? .label : .tertiaryLabel, accessory: .disclosureIndicator, enabled: enabled,
+                    a11y: FormAccessibility(
+                        label: String(localized: "Link Distribution Repository…"),
+                        traits: enabled ? .button : [.button, .notEnabled], isElement: true,
+                    ),
+                    onSelect: { [weak self] in self?.repositories.pick() },
+                ),
+            ]
         }
+        apply([
+            Self.introSection(String(localized: "Sign in so agents can clone, pull and push your repositories on GitHub.")),
+            FormSection("account", rows: [signInRow]),
+            FormSection(
+                "publishing", header: String(localized: "Publishing"),
+                footer: String(localized: "A package repository is an APT source on GitHub Pages that your release builds are published to. You can set it up later in Settings ▸ Git."),
+                rows: publishing,
+            ),
+        ])
     }
 }

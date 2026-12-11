@@ -1,8 +1,6 @@
 import UIKit
 
-/// The summary a compaction left, which the conversation goes on from, as
-/// plain selectable text in a sheet; with `title`, another text shown the
-/// same way (a project's AGENTS.md, `ConversationInstructionsController`).
+/// Plain selectable text sheet for a compaction summary or conversation instructions.
 final class ChatCompactionController: UIViewController {
     private let summary: String
     private let pageTitle: String?

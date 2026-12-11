@@ -2,8 +2,6 @@ import ApelinCore
 import Darwin
 import Foundation
 
-/// Watches both in-place writes and atomic manifest replacements, including
-/// edits made by the agent or another app. Nothing is written by the observer.
 @MainActor
 final class ProjectCatalogMonitor {
     private var sources: [DispatchSourceFileSystemObject] = []
@@ -26,9 +24,7 @@ final class ProjectCatalogMonitor {
                       let folder = CanonicalPath.resolve(projects + "/" + name), folder == projects + "/" + name
                 else { continue }
                 paths.append(folder)
-                if let manifest = CanonicalPath.resolve(folder + "/apelin-project.json"),
-                   manifest == folder + "/apelin-project.json"
-                {
+                if let manifest = CanonicalPath.resolve(folder + "/apelin-project.json"), manifest == folder + "/apelin-project.json" {
                     paths.append(manifest)
                 }
             }
@@ -36,11 +32,7 @@ final class ProjectCatalogMonitor {
         for path in paths {
             let descriptor = open(path, O_EVTONLY | O_NOFOLLOW | O_CLOEXEC)
             guard descriptor >= 0 else { continue }
-            let source = DispatchSource.makeFileSystemObjectSource(
-                fileDescriptor: descriptor,
-                eventMask: [.write, .rename, .delete],
-                queue: .main,
-            )
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .rename, .delete], queue: .main)
             source.setEventHandler { [weak self] in self?.changed() }
             source.setCancelHandler { close(descriptor) }
             sources.append(source)
@@ -51,8 +43,7 @@ final class ProjectCatalogMonitor {
     @objc private dynamic func changed() {
         pending?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            updateWatches()
+            self?.updateWatches()
             NotificationCenter.default.post(name: .apelinProjectsChanged, object: nil)
         }
         pending = work

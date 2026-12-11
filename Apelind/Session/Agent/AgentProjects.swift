@@ -3,11 +3,7 @@ import ApelinProtocol
 import Darwin
 import Foundation
 
-/// A project as the session host resolved it for an agent session: its id
-/// from `apelin-project.json`, its folder name, and the canonical path of
-/// `Projects/<name>` — checked by component, never by string prefix.
 struct ResolvedProject: Sendable, Equatable {
-    /// A temporary chat's workspace is this prefix and its UUID.
     static let temporaryIDPrefix = "temporary:"
 
     var id: String
@@ -19,34 +15,23 @@ struct ResolvedProject: Sendable, Equatable {
     }
 }
 
-/// Finds a project under mobile's `Projects/` by id or by name. The host
-/// reads what mobile wrote, so every step is canonicalised first and a
-/// project folder that is a link out of `Projects/` is refused.
+/// Resolves projects under mobile's `Projects/` with canonical direct-child checks and `O_NOFOLLOW` manifest reads.
 enum AgentProjects {
     private static let maximumManifestBytes = 1 << 20
 
-    static func resolve(
-        home: String,
-        projectID: String?,
-        projectName: String?,
-        temporaryID: String? = nil,
-    ) throws -> ResolvedProject {
+    static func resolve(home: String, projectID: String?, projectName: String?, temporaryID: String? = nil) throws -> ResolvedProject {
         if let temporaryID {
             guard UUID(uuidString: temporaryID) != nil, projectID == nil, projectName == nil else {
                 throw ApelinError(.badRequest, "a temporary chat names only its workspace UUID")
             }
             let folder = DataFolder(home: home).root.appendingPathComponent("Temporary").path
-            guard let root = CanonicalPath.resolve(folder),
-                  let path = CanonicalPath.resolve(folder + "/" + temporaryID),
-                  CanonicalPath.isCanonical(path, inside: root),
-                  CanonicalPath.components(path).count == CanonicalPath.components(root).count + 1
-            else {
+            guard let root = CanonicalPath.resolve(folder), let path = directChild(root: root, name: temporaryID) else {
                 throw ApelinError(.notFound, "This chat is no longer available. Start a new chat.")
             }
             return ResolvedProject(id: ResolvedProject.temporaryIDPrefix + temporaryID, name: temporaryID, path: path)
         }
-        let projects = DataFolder(home: home).projects.path
-        guard let root = CanonicalPath.resolve(projects) else {
+        let projectsPath = DataFolder(home: home).projects.path
+        guard let root = CanonicalPath.resolve(projectsPath) else {
             throw ApelinError(.notFound, "There is no Projects folder yet. Create a project first.")
         }
         if let projectName {
@@ -62,19 +47,18 @@ enum AgentProjects {
         guard let projectID, !projectID.isEmpty else {
             throw ApelinError(.badRequest, "name the project with projectID or projectName")
         }
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []
-        for name in names.sorted() where ProjectName.validate(name) == nil {
-            if let project = try? candidate(root: root, name: name), project.id == projectID {
-                return project
-            }
+        guard let found = all(projectsPath: root)[projectID] else {
+            throw ApelinError(.notFound, "no project has the id \(projectID)")
         }
-        throw ApelinError(.notFound, "no project has the id \(projectID)")
+        return found
     }
 
-    /// Every project under `Projects/`, by id, as `resolve` finds each by
-    /// its id: the first folder by name when two share one.
     static func all(home: String) -> [String: ResolvedProject] {
-        guard let root = CanonicalPath.resolve(DataFolder(home: home).projects.path) else { return [:] }
+        all(projectsPath: DataFolder(home: home).projects.path)
+    }
+
+    static func all(projectsPath: String) -> [String: ResolvedProject] {
+        guard let root = CanonicalPath.resolve(projectsPath) else { return [:] }
         var projects: [String: ResolvedProject] = [:]
         let names = (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []
         for name in names.sorted() where ProjectName.validate(name) == nil {
@@ -85,40 +69,42 @@ enum AgentProjects {
         return projects
     }
 
-    /// `Projects/<name>` whose canonical path is a direct child of the
-    /// canonical `Projects`, with a readable `apelin-project.json`.
-    private static func candidate(root: String, name: String) throws -> ResolvedProject {
+    private static func directChild(root: String, name: String) -> String? {
         guard let path = CanonicalPath.resolve(root + "/" + name),
               CanonicalPath.isCanonical(path, inside: root),
               CanonicalPath.components(path).count == CanonicalPath.components(root).count + 1
-        else {
+        else { return nil }
+        return path
+    }
+
+    private static func candidate(root: String, name: String) throws -> ResolvedProject {
+        guard let path = directChild(root: root, name: name) else {
             throw ApelinError(.notFound, "The project “\(name)” is no longer available.")
         }
         let manifest = try readManifest(path + "/apelin-project.json")
         guard let id = manifest["projectID"]?.stringValue, !id.isEmpty else {
-            throw ApelinError(
-                .badRequest,
-                "The project “\(name)” cannot be opened. Its project details are incomplete.",
-            )
+            throw ApelinError(.badRequest, "The project “\(name)” cannot be opened. Its project details are incomplete.")
         }
         return ResolvedProject(id: id, name: name, path: path)
     }
 
-    /// Opens without following a link and reads a bounded regular file.
     static func readManifest(_ path: String) throws -> JSONValue {
-        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard descriptor >= 0 else {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
             throw ApelinError(.notFound, "This project cannot be opened. Its project details are missing.")
         }
-        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { close(fd) }
         var metadata = stat()
-        guard fstat(descriptor, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG,
-              metadata.st_size <= maximumManifestBytes
-        else {
+        guard fstat(fd, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG, metadata.st_size <= maximumManifestBytes else {
             throw ApelinError(.badRequest, "This project cannot be opened. Its project details could not be read.")
         }
-        let data = handle.readDataToEndOfFile()
         do {
+            let data = try readBounded(
+                descriptor: fd,
+                maxBytes: maximumManifestBytes,
+                error: "This project cannot be opened",
+                limitError: "This project cannot be opened. Its project details could not be read.",
+            )
             return try JSONCoding.decode(JSONValue.self, from: data)
         } catch {
             throw ApelinError(.badRequest, "This project cannot be opened. Its project details could not be read.")

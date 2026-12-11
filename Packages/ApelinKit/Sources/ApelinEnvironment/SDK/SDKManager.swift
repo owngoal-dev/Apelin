@@ -4,9 +4,7 @@ import ApelinProtocol
 import Darwin
 import Foundation
 
-/// sdkList, sdkImport and sdkRemove. An import is checked before the task is
-/// accepted (`prepare`), then runs in its own staging folder (`run`): fetch
-/// or copy, unpack, find the root, inspect, register.
+/// Handles `sdkList`, `sdkImport`, and `sdkRemove`.
 public struct SDKManager: Sendable {
     public let layout: EnvironmentLayout
     public let store: SDKStore
@@ -15,12 +13,9 @@ public struct SDKManager: Sendable {
     var extractor = ArchiveExtractor()
 
     public init(layout: EnvironmentLayout) {
-        self.layout = layout
-        store = SDKStore(layout: layout)
-        projects = ProjectLocator(layout: layout)
+        self.layout = layout; store = SDKStore(layout: layout); projects = ProjectLocator(layout: layout)
     }
 
-    /// What an accepted import will read.
     public enum Prepared: Sendable {
         case repository(url: String, branch: String)
         case download(URL)
@@ -42,8 +37,6 @@ public struct SDKManager: Sendable {
         return Acknowledged()
     }
 
-    /// Checks the request before the task is accepted, so a bad one is the
-    /// reply rather than a failed task.
     public func prepare(_ request: SDKImportRequest, descriptors: [OwnedDescriptor]) throws -> Prepared {
         switch request.source {
         case let .repository(url, branch):
@@ -55,35 +48,19 @@ public struct SDKManager: Sendable {
             }
             return .download(url)
         case let .file(slot):
-            guard descriptors.indices.contains(slot.index) else {
-                throw ApelinError(.badRequest, "no descriptor at slot \(slot.index)")
-            }
+            guard descriptors.indices.contains(slot.index) else { throw ApelinError(.badRequest, "no descriptor at slot \(slot.index)") }
             return .descriptor(descriptors[slot.index])
         case let .inbox(path):
             return try inboxItem(path)
         }
     }
 
-    /// Resolves a path in `inbox/` (relative to it, or absolute inside it)
-    /// with realpath and a component compare.
     func inboxItem(_ path: String) throws -> Prepared {
-        guard !CanonicalPath.containsNUL(path), !path.isEmpty else { throw ApelinError(.badRequest, "no inbox path") }
-        guard let inbox = CanonicalPath.resolve(layout.inbox.path) else {
-            throw ApelinError(.notFound, "there is no inbox folder in the data folder")
-        }
-        let candidate = path.hasPrefix("/") ? path : layout.inbox.appendingPathComponent(path).path
-        guard let resolved = CanonicalPath.resolve(candidate) else {
-            throw ApelinError(.notFound, "\(path) is not in the inbox")
-        }
-        guard CanonicalPath.isCanonical(resolved, inside: inbox), resolved != inbox else {
-            throw ApelinError(.denied, "\(path) is not inside the inbox")
-        }
-        let relative = CanonicalPath.components(resolved)
-            .dropFirst(CanonicalPath.components(inbox).count)
-            .joined(separator: "/")
+        let url = try layout.childFile(path, inside: layout.inbox, label: "inbox")
+        let base = CanonicalPath.resolve(layout.inbox.path) ?? layout.inbox.path
+        let relative = CanonicalPath.components(url.path).dropFirst(CanonicalPath.components(base).count).joined(separator: "/")
         var metadata = stat()
-        guard stat(resolved, &metadata) == 0 else { throw ApelinError(.notFound, "\(path) is not in the inbox") }
-        let url = URL(fileURLWithPath: resolved)
+        guard stat(url.path, &metadata) == 0 else { throw ApelinError(.notFound, "\(path) is not in the inbox") }
         switch metadata.st_mode & S_IFMT {
         case S_IFDIR: return .inboxFolder(url, relative: relative)
         case S_IFREG: return .inboxArchive(url, relative: relative)
@@ -91,13 +68,7 @@ public struct SDKManager: Sendable {
         }
     }
 
-    /// Runs an accepted import in `staging` (this task's own, empty).
-    public func run(
-        _ prepared: Prepared,
-        staging: URL,
-        hasSwiftToolchain: Bool,
-        reporter: TaskReporter,
-    ) async throws -> SDKRecord {
+    public func run(_ prepared: Prepared, staging: URL, hasSwiftToolchain: Bool, reporter: TaskReporter) async throws -> SDKRecord {
         let unpacked = staging.appendingPathComponent("tree", isDirectory: true)
         guard mkdir(unpacked.path, 0o755) == 0 else { throw ArchiveExtractor.posix("make the staging tree") }
         let origin: String
@@ -108,20 +79,13 @@ public struct SDKManager: Sendable {
             let throttle = ProgressThrottle()
             let result: GitCloneResult
             do {
-                result = try GitClone.shallow(url: url, branch: branch, into: unpacked) { progress in
+                result = try GitClone.shallow(url: url, branch: branch, into: unpacked, progress: { progress in
                     if throttle.shouldEmit() {
-                        reporter.progress(
-                            "fetching",
-                            completed: Int64(progress.receivedBytes),
-                            detail: "\(progress.indexedObjects)/\(progress.totalObjects) objects",
-                        )
+                        reporter.progress("fetching", completed: Int64(progress.receivedBytes), detail: "\(progress.indexedObjects)/\(progress.totalObjects) objects")
                     }
                     return !reporter.isCancelled
-                }
-            } catch {
-                throw GitService.apelinError(error)
-            }
-            // Pinned by commit, not by the movable branch name.
+                })
+            } catch { throw GitService.apelinError(error) }
             try FileManager.default.removeItem(at: unpacked.appendingPathComponent(".git"))
             origin = "repository \(url)#\(branch)@\(result.commit)"
         case let .download(url):
@@ -130,14 +94,8 @@ public struct SDKManager: Sendable {
             reporter.stage("extracting")
             try extractor.extract(.path(archive.path), into: unpacked, reporter: reporter)
             try? FileManager.default.removeItem(at: archive)
-            // No user, password, query or fragment, where a token rides: the
-            // origin is in every sdkList reply and every .apesdk.
-            var shown = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            shown?.user = nil
-            shown?.password = nil
-            shown?.query = nil
-            shown?.fragment = nil
-            origin = "url \(shown?.string ?? url.host ?? "")"
+            // Strip credentials/query/fragment before persisting origin in sdkList and .apesdk.
+            origin = "url \(GitRemoteURL.shown(url.absoluteString).url ?? url.host ?? "")"
         case let .descriptor(descriptor):
             reporter.stage("extracting")
             try extractor.extract(.descriptor(descriptor.rawValue), into: unpacked, reporter: reporter)
@@ -148,14 +106,9 @@ public struct SDKManager: Sendable {
             origin = "inbox \(relative)"
         case let .inboxFolder(url, relative):
             reporter.stage("extracting")
-            // A copy, links kept as links: what is inspected is what is
-            // registered, whatever happens to the inbox meanwhile.
-            let copy = unpacked.appendingPathComponent(url.lastPathComponent, isDirectory: true)
-            do {
-                try FileManager.default.copyItem(at: url, to: copy)
-            } catch {
-                throw ApelinError(.internal, "cannot copy \(relative) out of the inbox: \(error)")
-            }
+            // Copy with links intact so what is inspected is what gets registered.
+            do { try FileManager.default.copyItem(at: url, to: unpacked.appendingPathComponent(url.lastPathComponent, isDirectory: true)) }
+            catch { throw ApelinError(.internal, "cannot copy \(relative) out of the inbox: \(error)") }
             origin = "inbox \(relative)"
         }
         try reporter.checkCancelled()
@@ -164,9 +117,7 @@ public struct SDKManager: Sendable {
         let root = try inspector.locateRoot(in: unpacked)
         var inspection = try inspector.inspect(root, reporter: reporter)
         if inspection.identity.swiftCompilerVersion != nil, !hasSwiftToolchain {
-            inspection.warnings.append(
-                "no registered toolchain has Swift; Swift projects cannot build against this SDK yet",
-            )
+            inspection.warnings.append("no registered toolchain has Swift; Swift projects cannot build against this SDK yet")
         }
         inspection.warnings.forEach(reporter.warning)
         try reporter.checkCancelled()
@@ -179,10 +130,7 @@ public struct SDKManager: Sendable {
         let (temporary, response) = try await URLSession.shared.download(from: url)
         if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
             try? FileManager.default.removeItem(at: temporary)
-            throw ApelinError(
-                .unavailable,
-                "Unable to download the SDK from \(url.host ?? "the server"). Check the link and try again.",
-            )
+            throw ApelinError(.unavailable, "Unable to download the SDK from \(url.host ?? "the server"). Check the link and try again.")
         }
         try reporter.checkCancelled()
         let destination = staging.appendingPathComponent("download")

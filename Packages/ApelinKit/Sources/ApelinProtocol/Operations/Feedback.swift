@@ -1,58 +1,101 @@
 import ApelinCore
 import Foundation
 
-/// What feedback filed on Apelin's own repository may say (`feedbackSend`,
-/// the agent's `apelin_feedback_send`; owner, 2026-10-29). It is a public
-/// issue under the user's GitHub account, so the repository is fixed here,
-/// never a request's, and the title and body are checked — by the agent
-/// before it asks, by apelin-environment again before it posts, with this
-/// device's own paths and name — for what would say which device sent it
-/// or let someone in: a home or install path, a local network address or
-/// name, a device identifier, a token or key. The check reads shapes; it
-/// cannot prove a text holds nothing private, which is why Strict shows the
-/// user the whole text first. apelin-environment's refusal names the kind
-/// and never quotes it; the agent's, before it asks, also says what matched
-/// and where (`Refusal`), since its model wrote the text and has to find
-/// the words to change, but shows a token or key only by its first
-/// characters and its length. Below the body apelin-environment writes
-/// `footer`: Apelin's version, the iOS version and the bootstrap, naming
-/// no device. An edit of an issue the account opened (`feedbackEdit`;
-/// owner, 2026-10-30) checks the title or body it puts in the same way,
-/// and keeps below the body the footer the issue had (`split`).
 public enum FeedbackRules {
     public static let repository = "owngoal-dev/Apelin"
     public static let maximumTitleLength = 120
     public static let maximumBodyBytes = 16 * 1024
+    static let longestShown = 100
 
-    /// Nil when the title and body may be posted, else why not, naming the
-    /// kind of data and never quoting it: what apelin-environment answers.
-    /// `paths` are this device's own (mobile's home, the install root) and
-    /// `names` what it calls itself (its host name), beside the shapes
-    /// every device's have.
+    public enum PrivateKind: Sendable, Equatable, CaseIterable {
+        case tokenOrKey, homeOrInstallPath, deviceName, localNetwork, deviceIdentifier
+
+        public var reason: String {
+            switch self {
+            case .tokenOrKey: "a token or key"
+            case .homeOrInstallPath: "a home or install path (write ~ for mobile's home)"
+            case .deviceName: "this device's name"
+            case .localNetwork: "a local network address or name"
+            case .deviceIdentifier: "what looks like a device identifier (a UDID, serial number or MAC address; a commit hash reads the same, so shorten it)"
+            }
+        }
+
+        public var label: String {
+            switch self {
+            case .tokenOrKey: "a token or key"
+            case .homeOrInstallPath: "a home or install path"
+            case .deviceName: "this device's name"
+            case .localNetwork: "a local network address or name"
+            case .deviceIdentifier: "reads as a device identifier"
+            }
+        }
+    }
+
+    public struct Match: Sendable, Equatable {
+        public enum Place: Sendable, Equatable { case title, body(line: Int) }
+
+        public var kind: PrivateKind
+        public var place: Place
+        public var shown: String
+        public var note: String?
+
+        public init(kind: PrivateKind, place: Place, shown: String, note: String? = nil) {
+            self.kind = kind; self.place = place; self.shown = shown; self.note = note
+        }
+
+        public var description: String {
+            let details = [kind.label, note].compactMap(\.self).joined(separator: "; ")
+            let location = switch place {
+            case .title: "in the title"
+            case let .body(line): "on line \(line) of the body"
+            }
+            return "`\(shown)` (\(details)) \(location)"
+        }
+    }
+
+    public struct Refusal: Sendable, Equatable {
+        public static let maximumNamed = 8
+        public var reason: String
+        public var matches: [Match]
+
+        public init(_ reason: String, matches: [Match] = []) {
+            self.reason = reason; self.matches = matches
+        }
+
+        public var explanation: String {
+            guard !matches.isEmpty else { return reason }
+            var named = matches.prefix(Self.maximumNamed).map(\.description)
+            if matches.count > Self.maximumNamed {
+                named.append("and \(matches.count - Self.maximumNamed) more")
+            }
+            return reason + ". What matched: " + named.joined(separator: "; ")
+        }
+    }
+
+    public struct IssueBody: Sendable, Equatable {
+        public var text: String
+        public var footer: String?
+        public var tail: String
+
+        public func replacingText(_ text: String) -> String {
+            tail.isEmpty ? text : FeedbackRules.trimmingTrailingWhitespace(text) + tail
+        }
+    }
+
     public static func problem(title: String, body: String, paths: [String] = [], names: [String] = []) -> String? {
         refusal(title: title, body: body, paths: paths, names: names)?.reason
     }
 
-    /// `problem`, with what matched and where, for the one who wrote the
-    /// text: the agent's tools tell their model, which wrote it.
     public static func refusal(title: String, body: String, paths: [String] = [], names: [String] = []) -> Refusal? {
         textRefusal(title: title, body: body, paths: paths, names: names)
     }
 
-    /// For an edit: nil when the new title, the new body or both may be put
-    /// in, else why not, as `problem` says it; nil stands for a field that
-    /// stays. Only what changes is read, so words the user wrote on GitHub
-    /// themselves never hold an edit up. A body that ends with Apelin's
-    /// footer is refused: the footer the issue has stays below it.
     public static func editProblem(title: String?, body: String?, paths: [String] = [], names: [String] = []) -> String? {
         editRefusal(title: title, body: body, paths: paths, names: names)?.reason
     }
 
-    /// `editProblem`, with what matched and where, as `refusal` has it.
     public static func editRefusal(title: String?, body: String?, paths: [String] = [], names: [String] = []) -> Refusal? {
-        guard title != nil || body != nil else {
-            return Refusal("it changes neither the title nor the body")
-        }
+        guard title != nil || body != nil else { return Refusal("it changes neither the title nor the body") }
         if let body, split(issueBody: body).footer != nil {
             return Refusal("the body ends with the line Apelin adds below it, which stays as it is: leave it out")
         }
@@ -86,8 +129,6 @@ public enum FeedbackRules {
         )
     }
 
-    /// The line apelin-environment writes below the body: only what a report
-    /// needs to be reproduced, never the device's name, model or identifier.
     public static func footer(appVersion: String?, appBuild: String?, osVersion: String, bootstrap: BuildBootstrap) -> String {
         var apelin = "Apelin " + (appVersion ?? "(version unknown)")
         if appVersion != nil, let appBuild {
@@ -96,32 +137,10 @@ public enum FeedbackRules {
         return "Sent with \(apelin) · iOS \(osVersion) · \(bootstrap.rawValue)"
     }
 
-    /// The issue's body: the text as given, then a rule and the footer.
     public static func issueBody(_ body: String, footer: String) -> String {
         trimmingTrailingWhitespace(body) + "\n\n---\n" + footer
     }
 
-    /// An issue's body as feedback reads it: what was written, and the
-    /// footer `issueBody` put below it while the body still ends with it.
-    public struct IssueBody: Sendable, Equatable {
-        /// The body without the footer.
-        public var text: String
-        /// The footer's line, nil when the body does not end with one.
-        public var footer: String?
-        /// The rule and the footer exactly as the body ends with them,
-        /// GitHub's line ends included; empty without a footer.
-        public var tail: String
-
-        /// The body with `text` in place of what was written, and the
-        /// footer as it was, never written again with this device's version.
-        public func replacingText(_ text: String) -> String {
-            tail.isEmpty ? text : FeedbackRules.trimmingTrailingWhitespace(text) + tail
-        }
-    }
-
-    /// `body` split at the footer it ends with: a rule on a line of its own
-    /// after a blank line, then `Sent with Apelin … · iOS … · <bootstrap>`,
-    /// with `\n` or GitHub's `\r\n` line ends.
     public static func split(issueBody body: String) -> IssueBody {
         guard let match = footerPattern.firstMatch(in: body, range: NSRange(body.startIndex..., in: body)),
               let whole = Range(match.range, in: body), let line = Range(match.range(at: 1), in: body)
@@ -129,8 +148,8 @@ public enum FeedbackRules {
         return IssueBody(text: String(body[..<whole.lowerBound]), footer: String(body[line]), tail: String(body[whole]))
     }
 
-    private static let footerPattern = pattern(
-        #"(?:\r?\n){2}---[ \t]*\r?\n(Sent with Apelin [^\r\n]* · iOS [^\r\n]* · (?:"#
+    private static let footerPattern = try! NSRegularExpression(
+        pattern: #"(?:\r?\n){2}---[ \t]*\r?\n(Sent with Apelin [^\r\n]* · iOS [^\r\n]* · (?:"#
             + BuildBootstrap.allCases.map(\.rawValue).joined(separator: "|")
             + #"))[ \t\r\n]*\z"#,
     )
@@ -143,28 +162,93 @@ public enum FeedbackRules {
         return text
     }
 
-    // MARK: Private data
-
-    /// Nil when `text` holds none of the private data a public issue must
-    /// not carry, else its kind, never quoting it: for other public text,
-    /// such as a release's notes, which says it in its own words. The kind
-    /// is the first `PrivateKind` the text holds, as `problem` names it.
     public static func privateData(in text: String, paths: [String] = [], names: [String] = []) -> String? {
         privateMatches(in: text, titleLength: nil, paths: paths, names: names).first?.kind.reason
     }
 
-    /// What `privateData` found, in the order the text has it, for the one
-    /// who wrote the text (`Match.description`; a token or key shown only by
-    /// its first characters): the agent's tools tell their model.
     public static func privateDataMatches(in text: String, paths: [String] = [], names: [String] = []) -> [Match] {
-        privateMatches(in: text, titleLength: nil, paths: paths, names: names)
-            .sorted { $0.offset < $1.offset }
-            .map(\.match)
+        privateMatches(in: text, titleLength: nil, paths: paths, names: names).sorted { $0.offset < $1.offset }.map(\.match)
     }
 
-    private static func pattern(_ text: String) -> NSRegularExpression {
-        // The patterns are constants; one that does not compile is a bug
-        // the tests catch.
-        try! NSRegularExpression(pattern: text)
+    struct Found {
+        var match: Match
+        var offset: Int
+        var kind: PrivateKind {
+            match.kind
+        }
+    }
+
+    static func privateMatches(in text: String, titleLength: Int?, paths: [String], names: [String]) -> [Found] {
+        let nsText = text as NSString
+        var found: [Found] = []
+        var taken: [NSRange] = []
+        func add(_ kind: PrivateKind, _ ranges: [NSRange], shown: (String) -> (String, String?)) {
+            for range in ranges.sorted(by: { $0.location < $1.location }) {
+                guard !taken.contains(where: { NSIntersectionRange($0, range).length > 0 }) else { continue }
+                taken.append(range)
+                let (quote, note) = shown(nsText.substring(with: range))
+                found.append(Found(match: Match(kind: kind, place: place(of: range.location, in: nsText, titleLength: titleLength), shown: quote, note: note), offset: range.location))
+            }
+        }
+        func ranges(_ expression: NSRegularExpression) -> [NSRange] {
+            PrivateShapes.ranges(expression, in: text)
+        }
+        add(.tokenOrKey, ranges(PrivateShapes.credential), shown: tokenShown)
+        add(.tokenOrKey, ranges(PrivateShapes.bearer), shown: bearerShown)
+        add(.tokenOrKey, ranges(PrivateShapes.privateKey), shown: privateKeyShown)
+        let ownPaths = paths.filter { $0.count > 1 && $0 != "/var/jb" }
+        add(.homeOrInstallPath, ranges(PrivateShapes.homePath) + ownPaths.flatMap { occurrences(of: $0, in: text) }, shown: wholeShown)
+        let ownNames = names.filter(PrivateShapes.isOwnName)
+        add(.deviceName, ownNames.flatMap { PrivateShapes.ranges(ofWord: $0, in: text) }, shown: wholeShown)
+        add(.localNetwork, ranges(PrivateShapes.localName) + ranges(PrivateShapes.localIPv6) + PrivateShapes.localIPv4(in: text), shown: wholeShown)
+        add(.deviceIdentifier, ranges(PrivateShapes.deviceIdentifier), shown: identifierShown)
+        return found
+    }
+
+    private static func place(of offset: Int, in text: NSString, titleLength: Int?) -> Match.Place {
+        if let titleLength, offset < titleLength {
+            return .title
+        }
+        let start = titleLength.map { $0 + 1 } ?? 0
+        let before = text.substring(with: NSRange(location: start, length: max(0, offset - start)))
+        return .body(line: before.utf16.filter { $0 == 0x0A }.count + 1)
+    }
+
+    private static func occurrences(of path: String, in text: String) -> [NSRange] {
+        var ranges: [NSRange] = [], searched = text.startIndex ..< text.endIndex
+        while let found = text.range(of: path, options: .caseInsensitive, range: searched) {
+            ranges.append(NSRange(found, in: text))
+            searched = found.upperBound ..< text.endIndex
+        }
+        return ranges
+    }
+
+    private static func wholeShown(_ matched: String) -> (String, String?) {
+        (matched.count > longestShown ? String(matched.prefix(longestShown - 1)) + "…" : matched, nil)
+    }
+
+    private static func tokenShown(_ matched: String) -> (String, String?) {
+        (String(matched.prefix(4)) + "…", "\(matched.count) characters; only its start is shown")
+    }
+
+    private static func bearerShown(_ matched: String) -> (String, String?) {
+        let word = matched.prefix { !$0.isWhitespace }
+        let credential = matched.dropFirst(word.count).drop(while: \.isWhitespace)
+        return ("\(word) …", "a credential of \(credential.count) characters after it, not shown")
+    }
+
+    private static func privateKeyShown(_ matched: String) -> (String, String?) {
+        (matched.range(of: "PRIVATE KEY-----").map { String(matched[..<$0.upperBound]) } ?? "-----BEGIN", "the key after it is not shown")
+    }
+
+    private static func identifierShown(_ matched: String) -> (String, String?) {
+        let note: String? = if matched.count == 40, matched.allSatisfy(\.isHexDigit) {
+            "40 hex digits, as a commit hash is written: give a commit by its first 7 to 12"
+        } else if matched.count <= 12, !matched.contains(where: { $0 == ":" || $0 == "-" }) {
+            "10 to 12 capital letters and digits, as an Apple serial number is written"
+        } else {
+            nil
+        }
+        return (matched, note)
     }
 }

@@ -4,51 +4,32 @@ import ApelinProtocol
 import UIKit
 
 extension ConsoleRunner {
-    /// The app's console: apelind through `DaemonClient`, mobile's data
-    /// folder, the unified log. The runner itself is ApelinConsole's, tested
-    /// on the Mac by `make harness`.
     static let shared = ConsoleRunner(service: .app, folder: .app, log: UnifiedLogSink())
 }
 
-/// Starts the console from `didFinishLaunching`: the launch argument's
-/// script, what an earlier launch left running, and the inbox now; the inbox
-/// again on every return to the foreground. The console never touches the
-/// UI and never quits the app.
-///
-/// While a script runs the screen does not lock by itself: a locked device
-/// suspends the app, and a `wait` or a followed task stalls with it (seen on
-/// the iOS 26.4 vphone, 2026-10-17).
+/// Runs launch and inbox console scripts on background tasks while keeping the screen awake.
 enum ConsoleLaunch {
-    /// Scripts being run now; the idle timer is off while there are any.
     @MainActor private static var running = 0
 
     static func start() {
         let arguments = CommandLine.arguments
-        Task.detached(priority: .utility) {
-            await keepingAwake { await ConsoleRunner.shared.runLaunchScript(arguments: arguments) }
-        }
-        _ = NotificationCenter.default.addObserver(
-            forName: UIApplication.willEnterForegroundNotification,
-            object: nil,
-            queue: .main,
-        ) { _ in
-            Task.detached(priority: .utility) {
-                await keepingAwake { await ConsoleRunner.shared.drainInbox() }
-            }
+        run { await ConsoleRunner.shared.runLaunchScript(arguments: arguments) }
+        _ = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            run { await ConsoleRunner.shared.drainInbox() }
         }
     }
 
-    private static func keepingAwake(_ body: () async -> Void) async {
-        await MainActor.run {
-            running += 1
-            UIApplication.shared.isIdleTimerDisabled = true
+    private static func run(_ body: @escaping @Sendable () async -> Void) {
+        Task.detached(priority: .utility) {
+            await adjustRunning(1)
+            await body()
+            await adjustRunning(-1)
         }
-        await body()
-        await MainActor.run {
-            running -= 1
-            if running == 0 {
-                UIApplication.shared.isIdleTimerDisabled = false
-            }
-        }
+    }
+
+    @MainActor
+    private static func adjustRunning(_ delta: Int) {
+        running += delta
+        UIApplication.shared.isIdleTimerDisabled = running > 0
     }
 }
