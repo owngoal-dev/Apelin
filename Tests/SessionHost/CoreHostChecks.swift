@@ -11,8 +11,16 @@ private final class FakeTaskWorker: @unchecked Sendable {
     let host: WorkerChannel; let worker: WorkerChannel; let lock = NSLock()
     var seen: [(taskID: TaskID?, resumed: Bool, operation: AppOperation)] = []
     var hang = false; var holdEnds: Gate?; var registry: TaskRegistry?
+    private let eventContinuation: AsyncStream<(TaskRegistry, TaskID, String, JSONValue?)>.Continuation
 
     init() throws {
+        let (eventStream, eventContinuation) = AsyncStream<(TaskRegistry, TaskID, String, JSONValue?)>.makeStream()
+        self.eventContinuation = eventContinuation
+        Task {
+            for await (reg, taskID, kind, payload) in eventStream {
+                await reg.append(taskID, kind: kind, payload: payload)
+            }
+        }
         let (local, remote) = try WorkerChannel.makePair()
         host = WorkerChannel(adopting: local); worker = WorkerChannel(adopting: remote)
         worker.onRequest { [self] req in
@@ -35,10 +43,12 @@ private final class FakeTaskWorker: @unchecked Sendable {
         host.onEvent { [self] frame in
             guard let taskID = frame.header.taskID, let kind = frame.header.name, let reg = lock.withLock({ self.registry }) else { return }
             let payload = frame.body.isEmpty ? nil : try? JSONCoding.decode(JSONValue.self, from: frame.body)
-            Task { await reg.append(taskID, kind: kind, payload: payload) }
+            eventContinuation.yield((reg, taskID, kind, payload))
         }
         worker.start(); host.start()
     }
+
+    deinit { eventContinuation.finish() }
 
     func resumer(_ registry: TaskRegistry, refuse: Bool = false) -> TaskResume {
         lock.withLock { self.registry = registry }
