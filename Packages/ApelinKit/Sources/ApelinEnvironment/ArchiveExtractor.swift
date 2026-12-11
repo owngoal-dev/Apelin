@@ -4,20 +4,10 @@ import ArchiveKit
 import Darwin
 import Foundation
 
-/// Unpacks a zip, tar.xz, tar.zst (or any tar libarchive reads through any
-/// filter) into a staging folder, entry by entry and never through
-/// `archive_read_extract`, so every rule is Apelin's:
-///
-/// - a name with NUL, an absolute name, `..`, or a name that appears twice is
-///   refused;
-/// - every directory on the way is made here and checked with `lstat`, so
-///   an earlier symlink entry cannot redirect a later file (`a -> /etc`,
-///   then `a/passwd`);
-/// - files are created `O_EXCL | O_NOFOLLOW`, with no set-id or sticky bit;
-/// - a symlink is written as it is — the SDK inspection resolves it later and
-///   refuses one that leads out; a hard link must name an earlier file;
-/// - devices, FIFOs and sockets are refused;
-/// - total size and entry count are bounded.
+/// Unpacks archives entry by entry without `archive_read_extract`, enforcing
+/// path containment, `lstat`-verified directories (preventing symlink redirects),
+/// `O_EXCL | O_NOFOLLOW` regular files without set-id/sticky bits, safe hard links,
+/// and byte/entry/depth bounds.
 public struct ArchiveExtractor: Sendable {
     public struct Limits: Sendable {
         public var maximumBytes: Int64
@@ -31,10 +21,7 @@ public struct ArchiveExtractor: Sendable {
         }
     }
 
-    public enum Input: Sendable {
-        case path(String)
-        case descriptor(Int32)
-    }
+    public enum Input: Sendable { case path(String), descriptor(Int32) }
 
     public var limits: Limits
 
@@ -42,129 +29,68 @@ public struct ArchiveExtractor: Sendable {
         self.limits = limits
     }
 
-    /// Unpacks `input` into `destination`, which must exist and be empty.
-    /// Returns the number of entries written.
     @discardableResult
     public func extract(_ input: Input, into destination: URL, reporter: TaskReporter = .silent) throws -> Int {
-        guard let archive = archive_read_new() else { throw ApelinError(.internal, "archive_read_new failed") }
-        defer { archive_read_free(archive) }
-        archive_read_support_filter_all(archive)
-        archive_read_support_format_tar(archive)
-        archive_read_support_format_zip(archive)
-        archive_read_support_format_cpio(archive)
-
-        let status: Int32 = switch input {
-        case let .path(path): archive_read_open_filename(archive, path, 1 << 20)
-        case let .descriptor(descriptor): archive_read_open_fd(archive, descriptor, 1 << 20)
-        }
-        guard status == ARCHIVE_OK else { throw failure(archive, "open the archive") }
-
-        return try Self.withUTF8Names {
-            try walk(archive, into: destination.standardizedFileURL, reporter: reporter)
-        }
+        try Self.openRead(input, configure: { archive in
+            archive_read_support_filter_all(archive)
+            archive_read_support_format_tar(archive)
+            archive_read_support_format_zip(archive)
+            archive_read_support_format_cpio(archive)
+        }) { try walk($0, into: destination.standardizedFileURL, reporter: reporter) }
     }
 
     private func walk(_ archive: OpaquePointer, into root: URL, reporter: TaskReporter) throws -> Int {
-        var seen = Set<String>()
-        var written: Int64 = 0
-        var count = 0
+        var seen = Set<String>(), written: Int64 = 0, count = 0
         let throttle = ProgressThrottle()
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: 1 << 20, alignment: 16)
         defer { buffer.deallocate() }
 
-        var entry: OpaquePointer?
-        while true {
-            let status = archive_read_next_header(archive, &entry)
-            if status == ARCHIVE_EOF {
-                break
-            }
-            guard status == ARCHIVE_OK || status == ARCHIVE_WARN, let entry else {
-                throw failure(archive, "read the archive")
-            }
-            try reporter.checkCancelled()
-
-            let rawName = archive_entry_pathname_utf8(entry).map { String(cString: $0) }
-                ?? archive_entry_pathname(entry).map { String(cString: $0) }
-            guard let rawName else { throw ApelinError(.badRequest, "an archive entry has no name") }
+        try Self.forEachEntry(in: archive, what: "read the archive", reporter: reporter) { entry in
+            guard let rawName = Self.entryName(entry) else { throw ApelinError(.badRequest, "an archive entry has no name") }
             let components = try Self.components(of: rawName, maximumDepth: limits.maximumDepth)
             if components.isEmpty {
-                continue
+                return
             }
             let relative = components.joined(separator: "/")
-            guard seen.insert(relative).inserted else {
-                throw ApelinError(.badRequest, "\(relative) appears twice in the archive")
-            }
+            guard seen.insert(relative).inserted else { throw ApelinError(.badRequest, "\(relative) appears twice in the archive") }
             count += 1
-            guard count <= limits.maximumEntries else {
-                throw ApelinError(.badRequest, "the archive has more than \(limits.maximumEntries) entries")
-            }
+            guard count <= limits.maximumEntries else { throw ApelinError(.badRequest, "the archive has more than \(limits.maximumEntries) entries") }
 
             let parent = try makeDirectories(Array(components.dropLast()), under: root)
             let target = parent.appendingPathComponent(components.last!)
 
-            if let hardlink = archive_entry_hardlink_utf8(entry) ?? archive_entry_hardlink(entry) {
-                let linkComponents = try Self.components(
-                    of: String(cString: hardlink),
-                    maximumDepth: limits.maximumDepth,
-                )
-                let linked = linkComponents.joined(separator: "/")
-                guard seen.contains(linked) else {
-                    throw ApelinError(.badRequest, "\(relative) links to \(linked), which comes later or not at all")
-                }
+            if let hardlink = Self.entryHardlink(entry) {
+                let linked = try Self.components(of: hardlink, maximumDepth: limits.maximumDepth).joined(separator: "/")
+                guard seen.contains(linked) else { throw ApelinError(.badRequest, "\(relative) links to \(linked), which comes later or not at all") }
                 var metadata = stat()
                 let source = root.appendingPathComponent(linked).path
                 guard lstat(source, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG else {
                     throw ApelinError(.badRequest, "\(relative) links to \(linked), which is not a file")
                 }
                 guard link(source, target.path) == 0 else { throw Self.posix("link \(relative)") }
-                continue
+                return
             }
 
             switch archive_entry_filetype(entry) {
             case S_IFDIR:
                 _ = try makeDirectories(components, under: root)
             case S_IFLNK:
-                guard let pointer = archive_entry_symlink_utf8(entry) ?? archive_entry_symlink(entry) else {
-                    throw ApelinError(.badRequest, "\(relative) is a link with no target")
-                }
-                let destination = String(cString: pointer)
-                guard !destination.isEmpty, !CanonicalPath.containsNUL(destination) else {
-                    throw ApelinError(.badRequest, "\(relative) is a link with a bad target")
-                }
+                guard let destination = Self.entrySymlink(entry) else { throw ApelinError(.badRequest, "\(relative) is a link with no target") }
+                guard !destination.isEmpty, !CanonicalPath.containsNUL(destination) else { throw ApelinError(.badRequest, "\(relative) is a link with a bad target") }
                 guard symlink(destination, target.path) == 0 else { throw Self.posix("link \(relative)") }
             case S_IFREG:
                 let size = archive_entry_size(entry)
                 guard size >= 0, written + size <= limits.maximumBytes else {
                     throw ApelinError(.badRequest, "the archive unpacks to more than \(limits.maximumBytes) bytes")
                 }
-                let executable = archive_entry_perm(entry) & 0o111 != 0
-                let descriptor = open(
-                    target.path,
-                    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                    executable ? 0o755 : 0o644,
-                )
-                guard descriptor >= 0 else { throw Self.posix("create \(relative)") }
-                defer { close(descriptor) }
-                var fileBytes: Int64 = 0
-                while true {
-                    let read = archive_read_data(archive, buffer, 1 << 20)
-                    if read == 0 {
-                        break
-                    }
-                    guard read > 0 else { throw failure(archive, "read \(relative)") }
-                    fileBytes += Int64(read)
+                written += try Self.extractRegularFile(
+                    from: archive, to: target, executable: archive_entry_perm(entry) & 0o111 != 0,
+                    relative: relative, buffer: buffer, reporter: reporter,
+                ) { _, fileBytes in
                     guard written + fileBytes <= limits.maximumBytes else {
                         throw ApelinError(.badRequest, "the archive unpacks to more than \(limits.maximumBytes) bytes")
                     }
-                    var offset = 0
-                    while offset < read {
-                        let wrote = Darwin.write(descriptor, buffer + offset, read - offset)
-                        guard wrote > 0 else { throw Self.posix("write \(relative)") }
-                        offset += wrote
-                    }
-                    try reporter.checkCancelled()
                 }
-                written += fileBytes
                 if throttle.shouldEmit() {
                     reporter.progress("extracting", completed: written, detail: relative)
                 }
@@ -176,8 +102,94 @@ public struct ArchiveExtractor: Sendable {
         return count
     }
 
-    /// Makes each directory below `root`, checking every level with `lstat`:
-    /// a level that exists must be a real directory, never a symlink.
+    // MARK: Shared libarchive & POSIX helpers
+
+    static func openRead<T>(_ input: Input, rewind: Bool = false, what: String = "open the archive", configure: (OpaquePointer) -> Void, _ body: (OpaquePointer) throws -> T) throws -> T {
+        guard let archive = archive_read_new() else { throw ApelinError(.internal, "archive_read_new failed") }
+        defer { archive_read_free(archive) }
+        configure(archive)
+        let status: Int32
+        switch input {
+        case let .path(path):
+            status = archive_read_open_filename(archive, path, 1 << 20)
+        case let .descriptor(descriptor):
+            if rewind {
+                // Rewind shared descriptors an earlier read may have advanced.
+                guard lseek(descriptor, 0, SEEK_SET) == 0 else { throw posix("rewind the file") }
+            }
+            status = archive_read_open_fd(archive, descriptor, 1 << 20)
+        }
+        guard status == ARCHIVE_OK else { throw archiveError(archive, what) }
+        return try withUTF8Names { try body(archive) }
+    }
+
+    static func forEachEntry(in archive: OpaquePointer, what: String, reporter: TaskReporter, _ body: (OpaquePointer) throws -> Void) throws {
+        var entry: OpaquePointer?
+        while true {
+            let status = archive_read_next_header(archive, &entry)
+            if status == ARCHIVE_EOF {
+                break
+            }
+            guard status == ARCHIVE_OK || status == ARCHIVE_WARN, let entry else { throw archiveError(archive, what) }
+            try reporter.checkCancelled()
+            try body(entry)
+        }
+    }
+
+    /// Creates `target` with `O_EXCL | O_NOFOLLOW` and streams the current entry's bytes into it.
+    @discardableResult
+    static func extractRegularFile(
+        from archive: OpaquePointer, to target: URL, executable: Bool, relative: String,
+        buffer: UnsafeMutableRawPointer, bufferSize: Int = 1 << 20, reporter: TaskReporter,
+        onChunk: (UnsafeRawBufferPointer, Int64) throws -> Void = { _, _ in },
+    ) throws -> Int64 {
+        let fd = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, executable ? 0o755 : 0o644)
+        guard fd >= 0 else { throw posix("create \(relative)") }
+        defer { close(fd) }
+        var fileBytes: Int64 = 0
+        while true {
+            let read = archive_read_data(archive, buffer, bufferSize)
+            if read == 0 {
+                break
+            }
+            guard read > 0 else { throw archiveError(archive, "read \(relative)") }
+            fileBytes += Int64(read)
+            try onChunk(UnsafeRawBufferPointer(start: buffer, count: read), fileBytes)
+            try writeAll(buffer, count: read, to: fd, label: relative)
+            try reporter.checkCancelled()
+        }
+        return fileBytes
+    }
+
+    static func writeAll(_ buffer: UnsafeRawPointer, count: Int, to descriptor: Int32, label: String) throws {
+        var offset = 0
+        while offset < count {
+            let wrote = Darwin.write(descriptor, buffer + offset, count - offset)
+            if wrote < 0, errno == EINTR {
+                continue
+            }
+            guard wrote > 0 else { throw posix("write \(label)") }
+            offset += wrote
+        }
+    }
+
+    static func entryName(_ entry: OpaquePointer) -> String? {
+        (archive_entry_pathname_utf8(entry) ?? archive_entry_pathname(entry)).map { String(cString: $0) }
+    }
+
+    static func entrySymlink(_ entry: OpaquePointer) -> String? {
+        (archive_entry_symlink_utf8(entry) ?? archive_entry_symlink(entry)).map { String(cString: $0) }
+    }
+
+    static func entryHardlink(_ entry: OpaquePointer) -> String? {
+        (archive_entry_hardlink_utf8(entry) ?? archive_entry_hardlink(entry)).map { String(cString: $0) }
+    }
+
+    static func archiveError(_ archive: OpaquePointer, _ what: String, code: ApelinError.Code = .badRequest) -> ApelinError {
+        ApelinError(code, "\(what): \(archive_error_string(archive).map { String(cString: $0) } ?? "libarchive error")")
+    }
+
+    /// Creates each directory below `root`, verifying existing levels with `lstat` to refuse symlinks.
     func makeDirectories(_ components: [String], under root: URL) throws -> URL {
         var current = root
         for component in components {
@@ -185,10 +197,7 @@ public struct ArchiveExtractor: Sendable {
             var metadata = stat()
             if lstat(current.path, &metadata) == 0 {
                 guard metadata.st_mode & S_IFMT == S_IFDIR else {
-                    throw ApelinError(
-                        .badRequest,
-                        "\(component) in the archive is a link or file where a folder is needed",
-                    )
+                    throw ApelinError(.badRequest, "\(component) in the archive is a link or file where a folder is needed")
                 }
                 continue
             }
@@ -197,12 +206,8 @@ public struct ArchiveExtractor: Sendable {
         return current
     }
 
-    /// An entry name as components: no NUL, no `..`, no absolute path
-    /// (a leading `./` is fine), at most `maximumDepth` deep.
     static func components(of name: String, maximumDepth: Int) throws -> [String] {
-        guard !CanonicalPath.containsNUL(name) else {
-            throw ApelinError(.badRequest, "an archive entry name has a NUL")
-        }
+        guard !CanonicalPath.containsNUL(name) else { throw ApelinError(.badRequest, "an archive entry name has a NUL") }
         guard !name.hasPrefix("/") else { throw ApelinError(.badRequest, "\(name) is an absolute path") }
         let components = CanonicalPath.components(name).map(String.init)
         guard !components.contains("..") else { throw ApelinError(.badRequest, "\(name) leads outside the archive") }
@@ -210,29 +215,17 @@ public struct ArchiveExtractor: Sendable {
         return components
     }
 
-    private func failure(_ archive: OpaquePointer, _ what: String) -> ApelinError {
-        let message = archive_error_string(archive).map { String(cString: $0) } ?? "libarchive error"
-        return ApelinError(.badRequest, "\(what): \(message)")
-    }
-
     static func posix(_ what: String) -> ApelinError {
         ApelinError(.internal, "\(what): \(String(cString: strerror(errno)))")
     }
 
-    /// libarchive converts names into the thread's codeset; a UTF-8 LC_CTYPE
-    /// on this thread only, as ApelinDebArchive does.
+    /// Sets UTF-8 `LC_CTYPE` on this thread only so libarchive preserves Unicode names.
     static func withUTF8Names<T>(_ body: () throws -> T) rethrows -> T {
         let previous = uselocale(nil)
         guard let base = duplocale(previous) else { return try body() }
-        guard let utf8 = newlocale(LC_CTYPE_MASK, "UTF-8", base) else {
-            freelocale(base)
-            return try body()
-        }
+        guard let utf8 = newlocale(LC_CTYPE_MASK, "UTF-8", base) else { freelocale(base); return try body() }
         uselocale(utf8)
-        defer {
-            uselocale(previous)
-            freelocale(utf8)
-        }
+        defer { uselocale(previous); freelocale(utf8) }
         return try body()
     }
 }

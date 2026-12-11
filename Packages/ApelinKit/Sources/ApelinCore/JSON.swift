@@ -1,13 +1,9 @@
 import Foundation
 
-/// One JSON configuration for everything Apelin writes: sorted keys so the
-/// same value is the same bytes, ISO 8601 dates, base64 data.
 public enum JSONCoding {
     public static func encoder(pretty: Bool = false) -> JSONEncoder {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = pretty
-            ? [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
-            : [.sortedKeys, .withoutEscapingSlashes]
+        encoder.outputFormatting = pretty ? [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes] : [.sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
         encoder.dataEncodingStrategy = .base64
         return encoder
@@ -29,16 +25,8 @@ public enum JSONCoding {
     }
 }
 
-/// Any JSON value, for payloads whose shape is not fixed (event payloads,
-/// template values, UI trees) and for the console, which passes requests and
-/// responses through without knowing their types.
 public enum JSONValue: Codable, Sendable, Equatable, Hashable {
-    case null
-    case bool(Bool)
-    case number(Double)
-    case string(String)
-    case array([JSONValue])
-    case object([String: JSONValue])
+    case null, bool(Bool), number(Double), string(String), array([JSONValue]), object([String: JSONValue])
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
@@ -63,8 +51,6 @@ public enum JSONValue: Codable, Sendable, Equatable, Hashable {
         case .null: try container.encodeNil()
         case let .bool(value): try container.encode(value)
         case let .number(value):
-            // Whole numbers stay integers on the wire: IDs, sequence numbers
-            // and counts read back as what they were.
             if value.rounded() == value, abs(value) < 9_007_199_254_740_992 {
                 try container.encode(Int64(value))
             } else {
@@ -76,18 +62,14 @@ public enum JSONValue: Codable, Sendable, Equatable, Hashable {
         }
     }
 
-    /// Re-encodes any Encodable as a JSONValue.
     public init(encoding value: some Encodable) throws {
         self = try JSONCoding.decode(JSONValue.self, from: JSONCoding.encode(value))
     }
 
-    /// Decodes this value as `T`.
     public func decode<T: Decodable>(_ type: T.Type) throws -> T {
         try JSONCoding.decode(type, from: JSONCoding.encode(self))
     }
 
-    /// The value at a dotted path: `response.taskID`, `events.0.kind`.
-    /// Array elements are addressed by index.
     public func value(at path: String) -> JSONValue? {
         var current: JSONValue = self
         for key in path.split(separator: ".", omittingEmptySubsequences: true) {

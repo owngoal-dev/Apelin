@@ -1,18 +1,8 @@
 import Foundation
 
-/// A JSON value exactly as an Apelin document may hold it
-/// (Documents/Schemas/README.md ▸ Common rules): integers only, within
-/// ±(2^53−1), and object members kept in the order they were written with
-/// their names compared as Unicode scalars — `JSONValue` keeps numbers as
-/// doubles and Swift's `String ==` folds canonically equivalent spellings,
-/// and either would make two different documents the same one.
+/// Strict integer-only JSON value preserving member order and Unicode-scalar key equality.
 public indirect enum JSONDocument: Sendable, Hashable, CustomStringConvertible {
-    case null
-    case bool(Bool)
-    case integer(Int64)
-    case string(String)
-    case array([JSONDocument])
-    case object(JSONObject)
+    case null, bool(Bool), integer(Int64), string(String), array([JSONDocument]), object(JSONObject)
 
     public static let maximumInteger: Int64 = 9_007_199_254_740_991
 
@@ -24,55 +14,46 @@ public indirect enum JSONDocument: Sendable, Hashable, CustomStringConvertible {
     }
 
     public var stringValue: String? {
-        if case let .string(value) = self {
-            return value
-        }
-        return nil
+        if case let .string(v) = self {
+            return v
+        }; return nil
     }
 
     public var boolValue: Bool? {
-        if case let .bool(value) = self {
-            return value
-        }
-        return nil
+        if case let .bool(v) = self {
+            return v
+        }; return nil
     }
 
     public var integerValue: Int64? {
-        if case let .integer(value) = self {
-            return value
-        }
-        return nil
+        if case let .integer(v) = self {
+            return v
+        }; return nil
     }
 
     public var arrayValue: [JSONDocument]? {
-        if case let .array(value) = self {
-            return value
-        }
-        return nil
+        if case let .array(v) = self {
+            return v
+        }; return nil
     }
 
     public var objectValue: JSONObject? {
-        if case let .object(value) = self {
-            return value
-        }
-        return nil
+        if case let .object(v) = self {
+            return v
+        }; return nil
     }
 
-    /// Compact JSON, member order as stored. Not the canonical form:
-    /// `CanonicalJSON` is what digests are taken over.
     public var description: String {
         String(decoding: JSONWriter.compact(self), as: UTF8.self)
     }
 
-    /// Equality as the reference implementation's `_json_equal`: a boolean
-    /// never equals a number, objects compare by members regardless of order.
     public static func == (lhs: JSONDocument, rhs: JSONDocument) -> Bool {
         switch (lhs, rhs) {
         case (.null, .null): true
         case let (.bool(a), .bool(b)): a == b
         case let (.integer(a), .integer(b)): a == b
         case let (.string(a), .string(b)): a.unicodeScalars.elementsEqual(b.unicodeScalars)
-        case let (.array(a), .array(b)): a.count == b.count && zip(a, b).allSatisfy { $0 == $1 }
+        case let (.array(a), .array(b)): a.count == b.count && zip(a, b).allSatisfy(==)
         case let (.object(a), .object(b)): a == b
         default: false
         }
@@ -81,17 +62,15 @@ public indirect enum JSONDocument: Sendable, Hashable, CustomStringConvertible {
     public func hash(into hasher: inout Hasher) {
         switch self {
         case .null: hasher.combine(0)
-        case let .bool(value): hasher.combine(value)
-        case let .integer(value): hasher.combine(value)
-        case let .string(value): hasher.combine(Array(value.unicodeScalars.map(\.value)))
-        case let .array(value): hasher.combine(value)
-        case let .object(value): hasher.combine(value.count)
+        case let .bool(v): hasher.combine(v)
+        case let .integer(v): hasher.combine(v)
+        case let .string(v): hasher.combine(Array(v.unicodeScalars.map(\.value)))
+        case let .array(v): hasher.combine(v)
+        case let .object(v): hasher.combine(v.count)
         }
     }
 }
 
-/// An object's members in written order. Names are compared scalar by
-/// scalar; the parser refuses a duplicate.
 public struct JSONObject: Sendable, Hashable {
     public private(set) var entries: [(key: String, value: JSONDocument)]
 
@@ -135,8 +114,7 @@ public struct JSONObject: Sendable, Hashable {
     }
 
     public static func == (lhs: JSONObject, rhs: JSONObject) -> Bool {
-        guard lhs.count == rhs.count else { return false }
-        return lhs.entries.allSatisfy { entry in rhs[entry.key].map { $0 == entry.value } ?? false }
+        lhs.count == rhs.count && lhs.entries.allSatisfy { entry in rhs[entry.key].map { $0 == entry.value } ?? false }
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -144,7 +122,6 @@ public struct JSONObject: Sendable, Hashable {
     }
 }
 
-/// Why a document did not parse. The message names the rule broken.
 public struct JSONDocumentError: Error, Equatable, CustomStringConvertible, Sendable {
     public var message: String
     public init(_ message: String) {
@@ -156,26 +133,19 @@ public struct JSONDocumentError: Error, Equatable, CustomStringConvertible, Send
     }
 }
 
-/// The strict reader every Apelin document goes through before any schema:
-/// UTF-8 without a byte order mark, no duplicate member names, no
-/// non-integer number (`1.0`, `1e3`, `NaN` all refused), integers within
-/// ±(2^53−1), no raw control character in a string, no lone surrogate.
+/// Strict UTF-8 JSON parser: no BOM, no duplicate keys, integers in ±(2^53−1) only, no raw controls or lone surrogates.
 public enum StrictJSON {
     public static func parse(_ data: Data) throws -> JSONDocument {
         let bytes = [UInt8](data)
         if bytes.starts(with: [0xEF, 0xBB, 0xBF]) {
             throw JSONDocumentError("a byte order mark is not allowed")
         }
-        guard String(bytes: bytes, encoding: .utf8) != nil else {
-            throw JSONDocumentError("not UTF-8")
-        }
+        guard String(bytes: bytes, encoding: .utf8) != nil else { throw JSONDocumentError("not UTF-8") }
         var parser = Parser(bytes: bytes)
         parser.skipSpace()
         let value = try parser.value(depth: 0)
         parser.skipSpace()
-        guard parser.at == bytes.count else {
-            throw JSONDocumentError("extra data after the document at byte \(parser.at)")
-        }
+        guard parser.at == bytes.count else { throw JSONDocumentError("extra data after the document at byte \(parser.at)") }
         return value
     }
 
@@ -222,9 +192,7 @@ public enum StrictJSON {
             if bytes[at] == UInt8(ascii: "-") {
                 at += 1
             }
-            guard at < bytes.count, (UInt8(ascii: "0") ... UInt8(ascii: "9")).contains(bytes[at]) else {
-                throw fail("bad number")
-            }
+            guard at < bytes.count, (UInt8(ascii: "0") ... UInt8(ascii: "9")).contains(bytes[at]) else { throw fail("bad number") }
             if bytes[at] == UInt8(ascii: "0") {
                 at += 1
             } else {
@@ -244,8 +212,7 @@ public enum StrictJSON {
 
         mutating func string() throws -> String {
             at += 1
-            var scalars = String.UnicodeScalarView()
-            var raw: [UInt8] = []
+            var scalars = String.UnicodeScalarView(), raw: [UInt8] = []
             func flush() throws {
                 guard !raw.isEmpty else { return }
                 guard let text = String(bytes: raw, encoding: .utf8) else { throw fail("not UTF-8") }
@@ -256,17 +223,13 @@ public enum StrictJSON {
                 guard at < bytes.count else { throw fail("unterminated string") }
                 let byte = bytes[at]
                 if byte == UInt8(ascii: "\"") {
-                    at += 1
-                    try flush()
-                    return String(scalars)
+                    at += 1; try flush(); return String(scalars)
                 }
                 if byte < 0x20 {
                     throw fail("control character in a string")
                 }
                 if byte != UInt8(ascii: "\\") {
-                    raw.append(byte)
-                    at += 1
-                    continue
+                    raw.append(byte); at += 1; continue
                 }
                 try flush()
                 at += 1
@@ -285,39 +248,28 @@ public enum StrictJSON {
                 case UInt8(ascii: "u"):
                     let first = try hex4()
                     if (0xD800 ... 0xDBFF).contains(first) {
-                        guard bytes[at...].starts(with: [UInt8(ascii: "\\"), UInt8(ascii: "u")]) else {
-                            throw fail("lone surrogate")
-                        }
+                        guard bytes[at...].starts(with: [UInt8(ascii: "\\"), UInt8(ascii: "u")]) else { throw fail("lone surrogate") }
                         at += 2
                         let second = try hex4()
                         guard (0xDC00 ... 0xDFFF).contains(second) else { throw fail("lone surrogate") }
-                        let combined = 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
-                        scalars.append(Unicode.Scalar(combined)!)
+                        scalars.append(Unicode.Scalar(0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00))!)
                     } else if (0xDC00 ... 0xDFFF).contains(first) {
                         throw fail("lone surrogate")
                     } else {
                         scalars.append(Unicode.Scalar(first)!)
                     }
-                default:
-                    throw fail("bad escape")
+                default: throw fail("bad escape")
                 }
             }
         }
 
         mutating func hex4() throws -> UInt32 {
-            // exactly four hex digits: `UInt32(_:radix:)` alone takes a sign
             guard at + 4 <= bytes.count,
-                  bytes[at ..< at + 4].allSatisfy({ isHexDigit($0) }),
+                  bytes[at ..< at + 4].allSatisfy({ (0x30 ... 0x39).contains($0) || (0x41 ... 0x46).contains($0) || (0x61 ... 0x66).contains($0) }),
                   let value = UInt32(String(decoding: bytes[at ..< at + 4], as: UTF8.self), radix: 16)
-            else {
-                throw fail("bad \\u escape")
-            }
+            else { throw fail("bad \\u escape") }
             at += 4
             return value
-        }
-
-        private func isHexDigit(_ byte: UInt8) -> Bool {
-            (0x30 ... 0x39).contains(byte) || (0x41 ... 0x46).contains(byte) || (0x61 ... 0x66).contains(byte)
         }
 
         mutating func array(depth: Int) throws -> JSONDocument {
@@ -325,8 +277,7 @@ public enum StrictJSON {
             var items: [JSONDocument] = []
             skipSpace()
             if at < bytes.count, bytes[at] == UInt8(ascii: "]") {
-                at += 1
-                return .array(items)
+                at += 1; return .array(items)
             }
             while true {
                 skipSpace()
@@ -348,8 +299,7 @@ public enum StrictJSON {
             var object = JSONObject()
             skipSpace()
             if at < bytes.count, bytes[at] == UInt8(ascii: "}") {
-                at += 1
-                return .object(object)
+                at += 1; return .object(object)
             }
             while true {
                 skipSpace()
@@ -377,7 +327,6 @@ public enum StrictJSON {
     }
 }
 
-/// Writes documents back as JSON text.
 enum JSONWriter {
     static func compact(_ value: JSONDocument) -> Data {
         var out = ""
@@ -385,18 +334,18 @@ enum JSONWriter {
         return Data(out.utf8)
     }
 
-    /// As Python's `json.dumps(value, ensure_ascii=False, separators=(", ", ": "))`,
-    /// which the template substitution writes structured values with.
+    static func canonical(_ value: JSONDocument) -> String {
+        var out = ""
+        write(value, into: &out, separators: (",", ":"), sortedKeys: true)
+        return out
+    }
+
     static func python(_ value: JSONDocument) -> String {
         var out = ""
         write(value, into: &out, separators: (", ", ": "))
         return out
     }
 
-    /// Two spaces a level, one member or element a line, `": "` after a
-    /// name, an empty object or array as `{}` or `[]`, members in stored
-    /// order: Python's `json.dumps(value, ensure_ascii=False, indent=2)`,
-    /// the manifest's written form (`ProjectManifestFormat`).
     static func indented(_ value: JSONDocument) -> String {
         var out = ""
         writeIndented(value, level: 0, into: &out)
@@ -409,17 +358,14 @@ enum JSONWriter {
         case let .array(items) where !items.isEmpty:
             out += "["
             for (index, item) in items.enumerated() {
-                out += index > 0 ? ",\n" : "\n"
-                out += inner
+                out += (index > 0 ? ",\n" : "\n") + inner
                 writeIndented(item, level: level + 1, into: &out)
             }
             out += "\n" + String(repeating: "  ", count: level) + "]"
         case let .object(object) where !object.isEmpty:
             out += "{"
             for (index, entry) in object.entries.enumerated() {
-                out += index > 0 ? ",\n" : "\n"
-                out += inner
-                out += CanonicalJSON.quote(entry.key) + ": "
+                out += (index > 0 ? ",\n" : "\n") + inner + CanonicalJSON.quote(entry.key) + ": "
                 writeIndented(entry.value, level: level + 1, into: &out)
             }
             out += "\n" + String(repeating: "  ", count: level) + "}"
@@ -428,7 +374,7 @@ enum JSONWriter {
         }
     }
 
-    private static func write(_ value: JSONDocument, into out: inout String, separators: (item: String, key: String)) {
+    static func write(_ value: JSONDocument, into out: inout String, separators: (item: String, key: String), sortedKeys: Bool = false) {
         switch value {
         case .null: out += "null"
         case let .bool(flag): out += flag ? "true" : "false"
@@ -440,17 +386,18 @@ enum JSONWriter {
                 if index > 0 {
                     out += separators.item
                 }
-                write(item, into: &out, separators: separators)
+                write(item, into: &out, separators: separators, sortedKeys: sortedKeys)
             }
             out += "]"
         case let .object(object):
             out += "{"
-            for (index, entry) in object.entries.enumerated() {
+            let entries = sortedKeys ? object.entries.sorted { $0.key.utf16.lexicographicallyPrecedes($1.key.utf16) } : object.entries
+            for (index, entry) in entries.enumerated() {
                 if index > 0 {
                     out += separators.item
                 }
                 out += CanonicalJSON.quote(entry.key) + separators.key
-                write(entry.value, into: &out, separators: separators)
+                write(entry.value, into: &out, separators: separators, sortedKeys: sortedKeys)
             }
             out += "}"
         }

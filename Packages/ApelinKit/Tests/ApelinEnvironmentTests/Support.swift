@@ -1,37 +1,119 @@
 import ApelinCore
 @testable import ApelinEnvironment
+import ApelinProtocol
 import ArchiveKit
 import Foundation
 import XCTest
 
-/// A home folder of its own per test, with the data folder made the way the
-/// package's postinst makes it.
+/// Per-test home folder with the data folder created as postinst creates it.
 struct TemporaryHome {
     let home: URL
     let layout: EnvironmentLayout
 
-    init(_ test: XCTestCase) throws {
-        // realpath: on macOS the temporary folder is behind /var → /private/var.
+    init(_ test: XCTestCase, roothide: Bool = false) throws {
+        // realpath: on macOS temp lives behind /var -> /private/var.
         let base = URL(fileURLWithPath: CanonicalPath.resolve(NSTemporaryDirectory())!, isDirectory: true)
-        home = base.appendingPathComponent("apelin-env-\(UUID().uuidString)", isDirectory: true)
+        let root = base.appendingPathComponent("apelin-env-\(UUID().uuidString)", isDirectory: true)
+        let installRoot: URL
+        if roothide {
+            installRoot = root.appendingPathComponent(".jbroot-1111222233334444", isDirectory: true)
+            home = installRoot.appendingPathComponent("var/mobile", isDirectory: true)
+        } else {
+            home = root
+            installRoot = root.appendingPathComponent("jbroot", isDirectory: true)
+        }
         let data = DataFolder(home: home.path)
         try FileManager.default.createDirectory(at: data.root, withIntermediateDirectories: true)
-        layout = EnvironmentLayout(data: data, installRoot: home.appendingPathComponent("jbroot").path, home: home.path)
-        let home = home
-        test.addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(at: installRoot, withIntermediateDirectories: true)
+        layout = EnvironmentLayout(data: data, installRoot: installRoot.path, home: home.path)
+        test.addTeardownBlock { try? FileManager.default.removeItem(at: root) }
     }
 
     var inbox: URL {
         try? layout.make(layout.inbox)
         return layout.inbox
     }
+
+    @discardableResult
+    func registerSDK(canonicalName: String = "iphoneos99.0", version: String = "99.0", name: String = "iPhoneOS.sdk") async throws -> SDKRecord {
+        let folder = inbox.appendingPathComponent(name, isDirectory: true)
+        try SDKFixture.make(at: folder, canonicalName: canonicalName, version: version)
+        let manager = SDKManager(layout: layout)
+        let staging = try layout.makeStaging("sdk-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: staging) }
+        return try await manager.run(manager.prepare(SDKImportRequest(source: .inbox(path: name)), descriptors: []), staging: staging, hasSwiftToolchain: false, reporter: EventLog().reporter)
+    }
 }
 
-/// Mach-O headers with no load commands: enough for the type check, and no
-/// binary checked into the repository.
+func writeFile(_ text: String, to url: URL) throws {
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(text.utf8).write(to: url)
+}
+
+@discardableResult
+func assertApelinError(
+    _ code: ApelinError.Code,
+    reason: ApelinError.Reason? = nil,
+    containing needle: String? = nil,
+    file: StaticString = #filePath,
+    line: UInt = #line,
+    _ body: () throws -> Any,
+) -> ApelinError? {
+    do {
+        _ = try body()
+        XCTFail("expected ApelinError(\(code))", file: file, line: line)
+        return nil
+    } catch let error as ApelinError {
+        XCTAssertEqual(error.code, code, "unexpected code: \(error)", file: file, line: line)
+        if let reason {
+            XCTAssertEqual(error.reason, reason, file: file, line: line)
+        }
+        if let needle {
+            XCTAssertTrue(error.message.localizedCaseInsensitiveContains(needle), "expected \(needle) in \(error.message)", file: file, line: line)
+        }
+        return error
+    } catch {
+        XCTFail("unexpected error: \(error)", file: file, line: line)
+        return nil
+    }
+}
+
+@discardableResult
+func assertApelinErrorAsync(
+    _ code: ApelinError.Code,
+    reason: ApelinError.Reason? = nil,
+    containing needle: String? = nil,
+    file: StaticString = #filePath,
+    line: UInt = #line,
+    _ body: () async throws -> Any,
+) async -> ApelinError? {
+    do {
+        _ = try await body()
+        XCTFail("expected ApelinError(\(code))", file: file, line: line)
+        return nil
+    } catch let error as ApelinError {
+        XCTAssertEqual(error.code, code, "unexpected code: \(error)", file: file, line: line)
+        if let reason {
+            XCTAssertEqual(error.reason, reason, file: file, line: line)
+        }
+        if let needle {
+            XCTAssertTrue(error.message.localizedCaseInsensitiveContains(needle), "expected \(needle) in \(error.message)", file: file, line: line)
+        }
+        return error
+    } catch {
+        XCTFail("unexpected error: \(error)", file: file, line: line)
+        return nil
+    }
+}
+
+/// Minimal Mach-O headers (no load commands) for type checks without checked-in binaries.
 enum MachOFixture {
     static let arm64: UInt32 = 0x0100_000C
     static let x86_64: UInt32 = 0x0100_0007
+    static let dylib = thin(fileType: 6)
+    static let object = thin(fileType: 1)
+    static let executable = thin(fileType: 2)
+    static let bundle = thin(fileType: 8)
 
     static func thin(fileType: UInt32, cpu: UInt32 = arm64) -> Data {
         var data = Data()
@@ -41,14 +123,12 @@ enum MachOFixture {
         return data
     }
 
-    /// A fat file over `slices`, each at a 64-byte boundary.
     static func fat(_ slices: [(cpu: UInt32, data: Data)]) -> Data {
         var data = Data()
         func big(_ word: UInt32) {
             withUnsafeBytes(of: word.bigEndian) { data.append(contentsOf: $0) }
         }
-        big(0xCAFE_BABE)
-        big(UInt32(slices.count))
+        big(0xCAFE_BABE); big(UInt32(slices.count))
         var offset = 64 * ((8 + 20 * slices.count) / 64 + 1)
         var layout: [(Int, Data)] = []
         for slice in slices {
@@ -57,13 +137,11 @@ enum MachOFixture {
             offset += 64 * (slice.data.count / 64 + 1)
         }
         for (start, bytes) in layout {
-            data.append(Data(count: start - data.count))
-            data.append(bytes)
+            data.append(Data(count: start - data.count)); data.append(bytes)
         }
         return data
     }
 
-    /// A BSD `ar` archive with each member under its name.
     static func archive(_ members: [(name: String, data: Data)]) -> Data {
         var data = Data("!<arch>\n".utf8)
         for member in members {
@@ -71,57 +149,34 @@ enum MachOFixture {
                 Data(text.utf8) + Data(repeating: 0x20, count: width - text.utf8.count)
             }
             data += field(member.name, 16) + field("0", 12) + field("0", 6) + field("0", 6) + field("644", 8)
-            data += field(String(member.data.count), 10) + Data([0x60, 0x0A])
-            data += member.data
+            data += field(String(member.data.count), 10) + Data([0x60, 0x0A]) + member.data
             if member.data.count % 2 == 1 {
                 data.append(0x0A)
             }
         }
         return data
     }
-
-    static let dylib = thin(fileType: 6)
-    static let object = thin(fileType: 1)
-    static let executable = thin(fileType: 2)
-    static let bundle = thin(fileType: 8)
 }
 
-/// A tiny SDK: SDKSettings.json, Foundation.tbd, a dylib, a static archive
-/// of an object, a Swift interface, a header.
 enum SDKFixture {
     @discardableResult
     static func make(at url: URL, canonicalName: String = "iphoneos99.0", version: String = "99.0") throws -> URL {
-        let manager = FileManager.default
-        try manager.createDirectory(at: url, withIntermediateDirectories: true)
-        let settings = #"{"CanonicalName": "\#(canonicalName)", "Version": "\#(version)", "DisplayName": "iOS \#(version)"}"#
-        try Data(settings.utf8).write(to: url.appendingPathComponent("SDKSettings.json"))
+        let fm = FileManager.default
+        try fm.createDirectory(at: url, withIntermediateDirectories: true)
+        try writeFile(#"{"CanonicalName": "\#(canonicalName)", "Version": "\#(version)", "DisplayName": "iOS \#(version)"}"#, to: url.appendingPathComponent("SDKSettings.json"))
         let foundation = url.appendingPathComponent("System/Library/Frameworks/Foundation.framework")
-        try manager.createDirectory(at: foundation.appendingPathComponent("Headers"), withIntermediateDirectories: true)
-        let tbd = """
-        --- !tapi-tbd
-        tbd-version:     4
-        targets:         [ arm64e-ios,
-                           arm64e.x1-ios ]
-        install-name:    '/System/Library/Frameworks/Foundation.framework/Foundation'
-        ...
-        """
-        try Data(tbd.utf8).write(to: foundation.appendingPathComponent("Foundation.tbd"))
-        try Data("// Foundation\n".utf8).write(to: foundation.appendingPathComponent("Headers/Foundation.h"))
+        try writeFile("--- !tapi-tbd\ntbd-version:     4\ntargets:         [ arm64e-ios,\n                   arm64e.x1-ios ]\ninstall-name:    '/System/Library/Frameworks/Foundation.framework/Foundation'\n...\n", to: foundation.appendingPathComponent("Foundation.tbd"))
+        try writeFile("// Foundation\n", to: foundation.appendingPathComponent("Headers/Foundation.h"))
         let lib = url.appendingPathComponent("usr/lib")
-        try manager.createDirectory(at: lib, withIntermediateDirectories: true)
+        try fm.createDirectory(at: lib, withIntermediateDirectories: true)
         try MachOFixture.dylib.write(to: lib.appendingPathComponent("libfixture.dylib"))
         try MachOFixture.archive([("fixture.o", MachOFixture.object)]).write(to: lib.appendingPathComponent("libfixture.a"))
-        let swift = lib.appendingPathComponent("swift/Swift.swiftmodule")
-        try manager.createDirectory(at: swift, withIntermediateDirectories: true)
-        let interface = "// swift-interface-format-version: 1.0\n// swift-compiler-version: Apple Swift version 9.9 (fixture)\n"
-        try Data(interface.utf8).write(to: swift.appendingPathComponent("arm64e-apple-ios.swiftinterface"))
-        // A link that stays inside.
-        try manager.createSymbolicLink(atPath: lib.appendingPathComponent("libfixture.1.dylib").path, withDestinationPath: "libfixture.dylib")
+        try writeFile("// swift-interface-format-version: 1.0\n// swift-compiler-version: Apple Swift version 9.9 (fixture)\n", to: lib.appendingPathComponent("swift/Swift.swiftmodule/arm64e-apple-ios.swiftinterface"))
+        try fm.createSymbolicLink(atPath: lib.appendingPathComponent("libfixture.1.dylib").path, withDestinationPath: "libfixture.dylib")
         return url
     }
 }
 
-/// Writes archives with libarchive, so the import tests need no tool.
 enum ArchiveFixture {
     enum Kind { case tarXZ, tarZstd, zip }
 
@@ -133,15 +188,13 @@ enum ArchiveFixture {
         var mode: Int32 = 0o644
     }
 
-    /// Every file and folder under `folder`, named from `prefix`.
     static func entries(of folder: URL, prefix: String) throws -> [Entry] {
         var entries: [Entry] = [Entry(name: prefix, directory: true)]
         let enumerator = FileManager.default.enumerator(atPath: folder.path)!
         while let relative = enumerator.nextObject() as? String {
             let path = folder.appendingPathComponent(relative).path
             let name = prefix + "/" + relative
-            let attributes = try FileManager.default.attributesOfItem(atPath: path)
-            switch attributes[.type] as? FileAttributeType {
+            switch try FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType {
             case .typeDirectory?: entries.append(Entry(name: name, directory: true))
             case .typeSymbolicLink?: try entries.append(Entry(name: name, symlink: FileManager.default.destinationOfSymbolicLink(atPath: path)))
             default: entries.append(Entry(name: name, data: FileManager.default.contents(atPath: path)))
@@ -154,14 +207,9 @@ enum ArchiveFixture {
         let archive = archive_write_new()!
         defer { archive_write_free(archive) }
         switch kind {
-        case .tarXZ:
-            archive_write_set_format_pax_restricted(archive)
-            archive_write_add_filter_xz(archive)
-        case .tarZstd:
-            archive_write_set_format_pax_restricted(archive)
-            archive_write_add_filter_zstd(archive)
-        case .zip:
-            archive_write_set_format_zip(archive)
+        case .tarXZ: archive_write_set_format_pax_restricted(archive); archive_write_add_filter_xz(archive)
+        case .tarZstd: archive_write_set_format_pax_restricted(archive); archive_write_add_filter_zstd(archive)
+        case .zip: archive_write_set_format_zip(archive)
         }
         guard archive_write_open_filename(archive, url.path) == ARCHIVE_OK else {
             throw NSError(domain: "ArchiveFixture", code: 1, userInfo: [NSLocalizedDescriptionKey: String(cString: archive_error_string(archive))])
@@ -171,16 +219,11 @@ enum ArchiveFixture {
             defer { archive_entry_free(entry) }
             archive_entry_set_pathname(entry, item.name)
             if item.directory {
-                archive_entry_set_filetype(entry, UInt32(S_IFDIR))
-                archive_entry_set_perm(entry, 0o755)
+                archive_entry_set_filetype(entry, UInt32(S_IFDIR)); archive_entry_set_perm(entry, 0o755)
             } else if let target = item.symlink {
-                archive_entry_set_filetype(entry, UInt32(S_IFLNK))
-                archive_entry_set_symlink(entry, target)
-                archive_entry_set_perm(entry, 0o755)
+                archive_entry_set_filetype(entry, UInt32(S_IFLNK)); archive_entry_set_symlink(entry, target); archive_entry_set_perm(entry, 0o755)
             } else {
-                archive_entry_set_filetype(entry, UInt32(S_IFREG))
-                archive_entry_set_perm(entry, mode_t(item.mode))
-                archive_entry_set_size(entry, Int64(item.data?.count ?? 0))
+                archive_entry_set_filetype(entry, UInt32(S_IFREG)); archive_entry_set_perm(entry, mode_t(item.mode)); archive_entry_set_size(entry, Int64(item.data?.count ?? 0))
             }
             archive_write_header(archive, entry)
             if let data = item.data, !data.isEmpty {
@@ -191,14 +234,11 @@ enum ArchiveFixture {
     }
 }
 
-/// Collects a task's events.
 final class EventLog: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [(String, JSONValue?)] = []
+    private let stored = Locked<[(String, JSONValue?)]>([])
 
     var events: [(String, JSONValue?)] {
-        lock.lock(); defer { lock.unlock() }
-        return stored
+        stored.value
     }
 
     var kinds: [String] {
@@ -206,8 +246,7 @@ final class EventLog: @unchecked Sendable {
     }
 
     func append(_ kind: String, _ payload: JSONValue?) {
-        lock.lock(); defer { lock.unlock() }
-        stored.append((kind, payload))
+        stored.withLock { $0.append((kind, payload)) }
     }
 
     func last(_ kind: String) -> JSONValue? {
@@ -216,5 +255,16 @@ final class EventLog: @unchecked Sendable {
 
     var reporter: TaskReporter {
         TaskReporter { [self] kind, payload in append(kind, payload) }
+    }
+
+    func waitForTerminalState(timeout: TimeInterval = 5) async -> JSONValue? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let state = last(TaskEvent.stateKind), state["state"]?.stringValue != TaskState.running.rawValue {
+                return state
+            }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return last(TaskEvent.stateKind)
     }
 }

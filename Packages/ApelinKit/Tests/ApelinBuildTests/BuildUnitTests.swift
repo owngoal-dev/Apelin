@@ -1,50 +1,41 @@
-import ApelinBuild
+@testable import ApelinBuild
 import ApelinProject
 import ApelinProtocol
 import Foundation
 import XCTest
 
 final class ToolRunnerTests: XCTestCase {
-    private let environment = ["PATH": "/usr/bin:/bin"]
+    private func run(_ executable: String, _ arguments: [String] = [], in dir: String = "/", cancellation: BuildCancellation = BuildCancellation()) throws -> ToolResult {
+        try ToolRunner.run(ToolInvocation(executable: executable, arguments: arguments, workingDirectory: dir, environment: ["PATH": "/usr/bin:/bin"]), cancellation: cancellation)
+    }
 
-    /// argv is argv: nothing in it is read by a shell.
     func testArgumentsAreNotInterpreted() throws {
-        let result = try ToolRunner.run(ToolInvocation(executable: "/bin/echo", arguments: ["$HOME;", "`id`", "a b"], workingDirectory: "/", environment: environment), cancellation: BuildCancellation())
-        XCTAssertEqual(result.status, 0)
-        XCTAssertEqual(result.output, "$HOME; `id` a b\n")
+        XCTAssertEqual(try run("/bin/echo", ["$HOME;", "`id`", "a b"]), ToolResult(status: 0, output: "$HOME; `id` a b\n"))
     }
 
     func testWorkingDirectoryStatusAndStderr() throws {
         let scratch = try scratchDirectory()
         defer { try? FileManager.default.removeItem(at: scratch) }
-        let pwd = try ToolRunner.run(ToolInvocation(executable: "/bin/pwd", arguments: [], workingDirectory: scratch.path, environment: environment), cancellation: BuildCancellation())
-        XCTAssertEqual(pwd.output.trimmingCharacters(in: .newlines), scratch.path)
-        let failing = try ToolRunner.run(ToolInvocation(executable: "/bin/ls", arguments: ["/nonexistent-apelin"], workingDirectory: "/", environment: environment), cancellation: BuildCancellation())
-        XCTAssertNotEqual(failing.status, 0)
-        XCTAssertTrue(failing.output.contains("nonexistent-apelin"), "stderr is collected")
+        XCTAssertEqual(try run("/bin/pwd", in: scratch.path).output.trimmingCharacters(in: .newlines), scratch.path)
+        let failing = try run("/bin/ls", ["/nonexistent-apelin"])
+        XCTAssertTrue(failing.status != 0 && failing.output.contains("nonexistent-apelin"))
     }
 
-    /// No descriptor of the caller's leaks into a tool.
     func testDescriptorsAreNotInherited() throws {
-        let opened = open("/dev/null", O_RDONLY)
-        let leaked = dup2(opened, 47)
+        let opened = open("/dev/null", O_RDONLY), leaked = dup2(opened, 47)
         close(opened)
         defer { close(leaked) }
-        let result = try ToolRunner.run(ToolInvocation(executable: "/bin/sh", arguments: ["-c", "ls /dev/fd"], workingDirectory: "/", environment: environment), cancellation: BuildCancellation())
-        let descriptors = result.output.split(whereSeparator: \.isNewline).compactMap { Int($0) }
+        let descriptors = try run("/bin/sh", ["-c", "ls /dev/fd"]).output.split(whereSeparator: \.isNewline).compactMap { Int($0) }
         XCTAssertFalse(descriptors.contains(Int(leaked)), "\(descriptors)")
     }
 
-    /// Cancelling kills the tool and its children, and nothing starts after.
     func testCancellationKillsTheProcessGroup() throws {
         let cancellation = BuildCancellation()
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { cancellation.cancel() }
         let started = Date()
-        XCTAssertThrowsError(try ToolRunner.run(ToolInvocation(executable: "/bin/sh", arguments: ["-c", "sleep 30 & sleep 30; wait"], workingDirectory: "/", environment: environment), cancellation: cancellation)) {
-            XCTAssertTrue($0 is BuildCancelled)
-        }
+        XCTAssertThrowsError(try run("/bin/sh", ["-c", "sleep 30 & sleep 30; wait"], cancellation: cancellation)) { XCTAssertTrue($0 is BuildCancelled) }
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
-        XCTAssertThrowsError(try ToolRunner.run(ToolInvocation(executable: "/bin/echo", arguments: [], workingDirectory: "/", environment: environment), cancellation: cancellation))
+        XCTAssertThrowsError(try run("/bin/echo", cancellation: cancellation))
     }
 }
 
@@ -64,106 +55,82 @@ final class ToolDiagnosticsTests: XCTestCase {
         let diagnostics = ToolDiagnostics.parse(output, tool: "clang", projectRoot: "/p/Hello")
         XCTAssertEqual(diagnostics.count, 7, "\(diagnostics)")
         XCTAssertEqual(diagnostics[0], ProjectDiagnostic(code: "clang.error", severity: .error, message: "use of undeclared identifier 'x'", file: "Sources/Tweak.m", line: 12, column: 5))
-        XCTAssertEqual(diagnostics[1].severity, .warning)
+        XCTAssertEqual(diagnostics.map(\.severity), [.error, .warning, .error, .warning, .error, .error, .error])
         XCTAssertEqual(diagnostics[2].file, "Sources/a.h")
-        XCTAssertEqual(diagnostics[2].severity, .error)
-        XCTAssertEqual(diagnostics[3].severity, .warning)
         XCTAssertNil(diagnostics[3].file)
         XCTAssertEqual(diagnostics[4].message, "library 'nope' not found")
-        XCTAssertEqual(diagnostics[5].severity, .error)
-        XCTAssertEqual(diagnostics[6].severity, .error)
     }
 }
 
 final class PackagerControlTests: XCTestCase {
-    /// `package.icon` is the control's `Icon`, after `Name` as the
-    /// toolchain's deb has it; a package without one has no `Icon`. The
-    /// depictions follow it the same way.
+    /// `Icon`, `Depiction` and `SileoDepiction` appear in order after `Name` only when set (issue #44).
     func testTheIconAndTheDepictionsAreWrittenOnlyWhenTheProjectHasThem() throws {
         let scratch = try scratchDirectory()
         defer { try? FileManager.default.removeItem(at: scratch) }
         let (home, store) = try makeHome(in: scratch)
-        let toolchain = RegisteredToolchain(
-            id: "clt-27.0-sample",
-            digest: "sha256:" + String(repeating: "1", count: 64),
-            version: "27.0",
-            path: "/nonexistent",
-            components: ["c-family"],
-        )
-        let sdk = RegisteredSDK(
-            id: "iPhoneOS27.0-00000000",
-            digest: "sha256:" + String(repeating: "2", count: 64),
-            version: "27.0",
-            path: "/nonexistent",
-        )
-        let catalog = ExtensionCatalog(directory: Repository.extensions)
-        let created = try store.create(
-            templateID: "wiki.qaq.apelin.dev.tweak/objc-hook",
-            name: "Icon Tweak",
-            values: [:],
-            catalog: catalog,
-            registry: StaticEnvironmentRegistry(toolchains: [toolchain], sdks: [sdk]),
-        )
-        var inputs = try BuildInputs(
-            buildID: "control",
-            projectRoot: created.root,
-            project: store.locate(created.projectID).project,
-            configuration: .release,
-            bootstrap: .rootless,
-            toolchain: toolchain,
-            sdk: sdk,
-            catalog: catalog,
-            workDirectory: scratch,
-            installRoot: "/var/jb",
-            home: home.path,
-        )
-        let products = try JSONDecoder().decode(BuildProducts.self, from: Data(#"{"products": [], "dsyms": [], "log": ""}"#.utf8))
+        let toolchain = RegisteredToolchain(id: "clt-27.0-sample", digest: "sha256:" + String(repeating: "1", count: 64), version: "27.0", path: "/nonexistent", components: ["c-family"])
+        let sdk = RegisteredSDK(id: "iPhoneOS27.0-00000000", digest: "sha256:" + String(repeating: "2", count: 64), version: "27.0", path: "/nonexistent")
+        let created = try store.create(templateID: "wiki.qaq.apelin.dev.tweak/objc-hook", name: "Icon Tweak", values: [:], catalog: Repository.catalog, registry: StaticEnvironmentRegistry(toolchains: [toolchain], sdks: [sdk]))
+        var inputs = try BuildInputs(buildID: "control", projectRoot: created.root, project: store.locate(created.projectID).project, configuration: .release, bootstrap: .rootless, toolchain: toolchain, sdk: sdk, catalog: Repository.catalog, workDirectory: scratch, installRoot: "/var/jb", home: home.path)
         let icon = "https://owngoal-dev.github.io/Apelin/icons/wiki.qaq.apelin.dev.tweak.png"
-
-        let control = try Packager(inputs: inputs, products: products, shell: "/bin/sh").control()
-        XCTAssertEqual(control["Icon"], icon, "the template's icon")
-        XCTAssertEqual(control.fields.map(\.name), [
-            "Package", "Version", "Architecture", "Description", "Name", "Icon", "Author", "Maintainer", "Section", "Depends",
-        ])
-        XCTAssertTrue(try control.rendered().contains("\nIcon: \(icon)\n"))
-
-        inputs.project.package.icon = nil
-        let without = try Packager(inputs: inputs, products: products, shell: "/bin/sh").control()
-        XCTAssertNil(without["Icon"])
-        XCTAssertFalse(try without.rendered().contains("Icon:"))
-
-        // `package.depiction` and `package.sileoDepiction` are the control's
-        // `Depiction` and `SileoDepiction`, after `Icon`, each only when the
-        // project has it (issue #44); no template writes either
-        XCTAssertNil(control["Depiction"])
-        XCTAssertNil(control["SileoDepiction"])
-        XCTAssertFalse(try control.rendered().contains("Depiction"))
         let page = "https://example.github.io/repo/depictions/local.apelin.icon-tweak/"
         let native = page + "depiction.json"
-        inputs.project.package.icon = icon
-        inputs.project.package.depiction = page
-        inputs.project.package.sileoDepiction = native
-        let depicted = try Packager(inputs: inputs, products: products, shell: "/bin/sh").control()
-        XCTAssertEqual(depicted.fields.map(\.name), [
-            "Package", "Version", "Architecture", "Description", "Name", "Icon", "Depiction", "SileoDepiction",
-            "Author", "Maintainer", "Section", "Depends",
-        ])
-        XCTAssertTrue(try depicted.rendered().contains("\nIcon: \(icon)\nDepiction: \(page)\nSileoDepiction: \(native)\n"))
+        let baseHead = ["Package", "Version", "Architecture", "Description", "Name"]
+        let baseTail = ["Author", "Maintainer", "Section", "Depends"]
 
-        inputs.project.package.depiction = nil
-        let nativeOnly = try Packager(inputs: inputs, products: products, shell: "/bin/sh").control()
-        XCTAssertNil(nativeOnly["Depiction"])
-        XCTAssertEqual(nativeOnly["SileoDepiction"], native)
-        XCTAssertFalse(try nativeOnly.rendered().contains("\nDepiction:"))
+        let cases: [(icon: String?, depiction: String?, sileo: String?, extra: [String], contains: String?, absent: [String])] = [
+            (icon, nil, nil, ["Icon"], "\nIcon: \(icon)\n", ["Depiction"]),
+            (nil, nil, nil, [], nil, ["Icon:"]),
+            (icon, page, native, ["Icon", "Depiction", "SileoDepiction"], "\nIcon: \(icon)\nDepiction: \(page)\nSileoDepiction: \(native)\n", []),
+            (icon, nil, native, ["Icon", "SileoDepiction"], nil, ["\nDepiction:"]),
+        ]
+        for item in cases {
+            inputs.project.package.icon = item.icon
+            inputs.project.package.depiction = item.depiction
+            inputs.project.package.sileoDepiction = item.sileo
+            let control = try Packager(inputs: inputs, products: BuildProducts(products: [], dsyms: [], log: ""), shell: "/bin/sh").control()
+            XCTAssertEqual(control["Icon"], item.icon)
+            XCTAssertEqual(control["Depiction"], item.depiction)
+            XCTAssertEqual(control["SileoDepiction"], item.sileo)
+            XCTAssertEqual(control.fields.map(\.name), baseHead + item.extra + baseTail)
+            let rendered = try control.rendered()
+            if let snippet = item.contains {
+                XCTAssertTrue(rendered.contains(snippet))
+            }
+            for forbidden in item.absent {
+                XCTAssertFalse(rendered.contains(forbidden), forbidden)
+            }
+        }
     }
 }
 
-final class BootstrapResolutionTests: XCTestCase {
-    func testFromTheAssignment() {
-        XCTAssertEqual(BootstrapResolution.bootstrap(installRoot: "/var/jb", home: "/var/mobile"), .rootless)
-        XCTAssertEqual(BootstrapResolution.bootstrap(installRoot: "/private/preboot/ABC/jb-X/procursus", home: "/var/mobile"), .rootless)
+final class ManifestAndBootstrapTests: XCTestCase {
+    func testBootstrapResolutionFromAssignment() {
         let jbroot = "/var/containers/Bundle/Application/.jbroot-0123456789ABCDEF"
-        XCTAssertEqual(BootstrapResolution.bootstrap(installRoot: jbroot, home: jbroot + "/var/mobile"), .roothide)
-        XCTAssertEqual(BootstrapResolution.bootstrap(installRoot: jbroot + "x", home: jbroot + "/var/mobile"), .rootless)
+        for (installRoot, home, expected) in [
+            ("/var/jb", "/var/mobile", Bootstrap.rootless),
+            ("/private/preboot/ABC/jb-X/procursus", "/var/mobile", .rootless),
+            (jbroot, jbroot + "/var/mobile", .roothide),
+            (jbroot + "x", jbroot + "/var/mobile", .rootless),
+        ] {
+            XCTAssertEqual(Bootstrap.resolve(installRoot: installRoot, home: home), expected, installRoot)
+        }
+    }
+
+    /// A manifest digested as a build/package file (directly or via symlink) is left untouched.
+    func testAManifestThePackageCarriesIsLeftAsItIs() throws {
+        let root = try scratchDirectory("apelin-manifest")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manifest = root.appendingPathComponent(ProjectStore.projectFileName)
+        let oneLine = Data(#"{"schemaVersion":1,"projectID":"p","kind":"workspace","buildSystem":"external"}"#.utf8)
+        try oneLine.write(to: manifest)
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("self.json").path, withDestinationPath: ProjectStore.projectFileName)
+
+        for checked in [[ProjectStore.projectFileName: "sha256:x"], ["self.json": "sha256:x"]] {
+            XCTAssertEqual(ManifestFormatting.run(projectRoot: root, checkedFiles: checked), "apelin-project.json was left as it is: the build or the package takes it as a file")
+            XCTAssertEqual(try Data(contentsOf: manifest), oneLine)
+        }
+        XCTAssertEqual(ManifestFormatting.run(projectRoot: root, checkedFiles: ["Sources/Tweak.m": "sha256:x"])?.hasPrefix("formatted apelin-project.json"), true)
+        XCTAssertEqual(try Data(contentsOf: manifest), ProjectManifestFormat.formatted(oneLine))
     }
 }

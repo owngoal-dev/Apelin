@@ -1,8 +1,5 @@
 import Foundation
 
-/// A development extension's `manifest.json`, version 1
-/// (Documents/Schemas/README.md ▸ Extension manifest), typed. Read only
-/// after `ManifestValidation` passed.
 public struct ExtensionManifest: Codable, Sendable, Equatable {
     public var schemaVersion: Int
     public var id: String
@@ -32,6 +29,10 @@ public struct ExtensionManifest: Codable, Sendable, Equatable {
             case .rootless: rootless
             case .roothide: roothide
             }
+        }
+
+        public var bootstraps: [Bootstrap] {
+            Bootstrap.allCases.filter { self[$0] != nil }
         }
     }
 
@@ -113,69 +114,51 @@ public struct ExtensionManifest: Codable, Sendable, Equatable {
     }
 }
 
-/// A JSON value inside a Codable model, kept exactly (a parameter's
-/// `default` may be a string, a boolean, a list or an object).
 public struct JSONDocumentBox: Codable, Sendable, Equatable {
     public var value: JSONDocument
-
     public init(_ value: JSONDocument) {
         self.value = value
     }
 
     public init(from decoder: Decoder) throws {
-        value = try JSONDocumentBox.decode(decoder.singleValueContainer())
-    }
-
-    private static func decode(_ container: SingleValueDecodingContainer) throws -> JSONDocument {
-        if container.decodeNil() {
-            return .null
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() {
+            value = .null
+        } else if let flag = try? c.decode(Bool.self) {
+            value = .bool(flag)
+        } else if let number = try? c.decode(Int64.self) {
+            value = .integer(number)
+        } else if let text = try? c.decode(String.self) {
+            value = .string(text)
+        } else if let items = try? c.decode([JSONDocumentBox].self) {
+            value = .array(items.map(\.value))
+        } else {
+            let members = try c.decode([String: JSONDocumentBox].self)
+            value = .object(JSONObject(members.sorted { $0.key < $1.key }.map { ($0.key, $0.value.value) }))
         }
-        if let flag = try? container.decode(Bool.self) {
-            return .bool(flag)
-        }
-        if let number = try? container.decode(Int64.self) {
-            return .integer(number)
-        }
-        if let text = try? container.decode(String.self) {
-            return .string(text)
-        }
-        if let items = try? container.decode([JSONDocumentBox].self) {
-            return .array(items.map(\.value))
-        }
-        let members = try container.decode([String: JSONDocumentBox].self)
-        return .object(JSONObject(members.sorted { $0.key < $1.key }.map { ($0.key, $0.value.value) }))
     }
 
     public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
+        var c = encoder.singleValueContainer()
         switch value {
-        case .null: try container.encodeNil()
-        case let .bool(flag): try container.encode(flag)
-        case let .integer(number): try container.encode(number)
-        case let .string(text): try container.encode(text)
-        case let .array(items): try container.encode(items.map(JSONDocumentBox.init))
-        case let .object(object):
-            try container.encode(Dictionary(
-                object.entries.map { ($0.key, JSONDocumentBox($0.value)) },
-                uniquingKeysWith: { a, _ in a },
-            ))
+        case .null: try c.encodeNil()
+        case let .bool(flag): try c.encode(flag)
+        case let .integer(number): try c.encode(number)
+        case let .string(text): try c.encode(text)
+        case let .array(items): try c.encode(items.map(JSONDocumentBox.init))
+        case let .object(object): try c.encode(Dictionary(object.entries.map { ($0.key, JSONDocumentBox($0.value)) }, uniquingKeysWith: { a, _ in a }))
         }
     }
 }
 
-/// The manifest against its schema, then the rules beyond it: ported from
-/// `validate_manifest` and `manifest_semantic_errors`, messages included.
 public enum ManifestValidation {
     public static let schema = SchemaValidator(schema: try! StrictJSON.parse(Data(EmbeddedSchemas.manifest.utf8)))
 
     public static func errors(_ document: JSONDocument) -> [String] {
         let errors = schema.errors(document)
         guard errors.isEmpty else { return errors }
-        do {
-            return try semanticErrors(ExtensionManifest(document: document))
-        } catch {
-            return ["/: \(error)"]
-        }
+        do { return try semanticErrors(ExtensionManifest(document: document)) }
+        catch { return ["/: \(error)"] }
     }
 
     public static func semanticErrors(_ manifest: ExtensionManifest) -> [String] {
@@ -219,9 +202,7 @@ public enum ManifestValidation {
         for scope in covered.sorted() where !scopes.contains(scope) {
             errors.append("/licenses: \(scope) names nothing in this manifest")
         }
-        let bootstraps = Set(manifest.requirements.bootstraps)
-        let mapped = Set(Bootstrap.allCases.filter { manifest.requirements.architectures[$0] != nil })
-        if mapped != bootstraps {
+        if Set(manifest.requirements.architectures.bootstraps) != Set(manifest.requirements.bootstraps) {
             errors.append("/requirements/architectures: must have exactly the bootstraps listed")
         }
         return errors

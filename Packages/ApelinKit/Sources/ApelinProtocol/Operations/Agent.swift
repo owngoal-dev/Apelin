@@ -1,207 +1,69 @@
 import Foundation
 
-// Agent: one apelin-agent process per session (KWWKAgent), spawned by the
-// session host as mobile; the session is a task of kind `agent` whose events
-// are the agent's structured output (`message`, `toolCall`, `toolResult`,
-// `approvalRequested` {approvalID, tool, arguments}, `state`). The full list
-// is in AGENTS.md ▸ Decisions ▸ Agent sessions.
-// Served by apelin-agent (Workers/Agent; Packages/ApelinAgent) through the host.
-
 public enum ApprovalMode: String, Codable, Sendable {
-    /// Everything runs, except a shell_run as root, which asks every time.
-    case relaxed
-    /// Project edits and the preset list run; anything else is confirmed.
-    case confirm
-    /// Everything Relaxed runs, and shell_run as root too, without asking.
-    case full
-
-    /// Whether the session asks before the risky steps Relaxed and Full
-    /// let through: only Strict (`confirm`) does.
+    case relaxed, confirm, full
     public var asks: Bool {
         self == .confirm
     }
 }
 
-public enum ApprovalDecision: String, Codable, Sendable {
-    case approve
-    case deny
-}
-
-/// How far an approval reaches.
-public enum ApprovalScope: String, Codable, Sendable {
-    /// The call that asked, once.
-    case once
-    /// Identical calls for the rest of the session, where the request
-    /// offered it (`allowsSessionScope`); for shell_run the host records a
-    /// grant for that command in that working directory.
-    case session
-}
+public enum ApprovalDecision: String, Codable, Sendable { case approve, deny }
+public enum ApprovalScope: String, Codable, Sendable { case once, session }
 
 public struct AgentSessionSummary: Codable, Sendable, Equatable {
     public var sessionID: String
     public var task: TaskHandle
     public var projectID: String?
-    /// The project's folder under `Projects/`; nil for a temporary chat.
     public var projectName: String?
     public var title: String?
     public var state: TaskState
     public var updatedAt: Date
-    /// The session whose agent opened this one (`agentOpen` from an agent);
-    /// nil for one the app opened.
     public var parentSessionID: String?
 
     public init(
-        sessionID: String,
-        task: TaskHandle,
-        projectID: String? = nil,
-        projectName: String? = nil,
-        title: String? = nil,
-        state: TaskState,
-        updatedAt: Date,
-        parentSessionID: String? = nil,
+        sessionID: String, task: TaskHandle, projectID: String? = nil, projectName: String? = nil,
+        title: String? = nil, state: TaskState, updatedAt: Date, parentSessionID: String? = nil,
     ) {
-        self.sessionID = sessionID
-        self.task = task
-        self.projectID = projectID
-        self.projectName = projectName
-        self.title = title
-        self.state = state
-        self.updatedAt = updatedAt
-        self.parentSessionID = parentSessionID
+        self.sessionID = sessionID; self.task = task; self.projectID = projectID; self.projectName = projectName
+        self.title = title; self.state = state; self.updatedAt = updatedAt; self.parentSessionID = parentSessionID
     }
 }
 
-/// Conversations an agent opens and talks to (2026-10-22).
-///
-/// An agent may call `agentOpen`, `agentPrompt`, `agentList` and
-/// `agentAttach`, and `agentAbort` and `agentClose` for the sessions it
-/// opened. The host decides what it may not: a new session is in the
-/// caller's own project, or in another one the request names (never a
-/// temporary one), under the caller's current approval mode, with a first
-/// prompt; a prompt goes to another session as the user's message marked
-/// `fromSessionID`, with no approval mode, provider, model or attachment of
-/// the caller's; a list names one project's sessions and an attach reads
-/// only a session's of a project the caller may reach. Under Confirm,
-/// reaching another project takes the user's approval: an open or a prompt
-/// one the app gave for exactly it, a list or an attach one the app gave
-/// this session for that project. `agentApprove`, `agentSteer` and
-/// `agentCompact` stay the app's. At most `maximumOpenChildren` sessions an
-/// agent opened run in a project at once, and a chain of openings is at
-/// most `maximumDepth` deep.
 public enum AgentConversations {
     public static let maximumOpenChildren = 6
-    /// A conversation the app opened is depth 0; one it opens is 1.
     public static let maximumDepth = 2
-    /// The event the host appends to the opener's task when an agent opens
-    /// a session: {sessionID, task: {taskID, kind}, title?, prompt,
-    /// projectID, projectName}. The app adopts it as a conversation of that
-    /// project, which may be another than the opener's.
     public static let openedEventKind = "conversationOpened"
 }
 
-/// Links the app opens (`apelin://`), which an agent hands the user beside
-/// a conversation or project it opened or points to.
 public enum ApelinLink {
     public static let scheme = "apelin"
-
-    /// `apelin://conversation/<session ID>`: that conversation, its project selected.
     public static func conversation(_ sessionID: String) -> String {
         "\(scheme)://conversation/\(sessionID)"
     }
 
-    /// `apelin://project/<projectID>`: that project.
     public static func project(_ projectID: String) -> String {
         "\(scheme)://project/\(projectID)"
     }
 }
 
-/// Which provider a session talks to, and what Settings ▸ Model Providers
-/// signs in to: every login kwwk offers, each kept under one kwwk store id
-/// (in brackets). Credentials are never part of a request: the agent reads
-/// them from the keychain by that id. The first four are the original
-/// names; a case is never renamed on the wire.
-///
-/// On the wire a provider is one string, its case's name. A further
-/// OpenAI-compatible endpoint is `openAICompatible.<number>`, so whatever
-/// is kept by provider (a sign-in, its enabled models, the composer's
-/// model) is kept for each endpoint by itself.
 public enum AgentProvider: Hashable, Sendable {
-    /// GitHub Copilot (kwwk's `github-copilot` credential).
-    case githubCopilot
-    /// Anthropic's Messages API with an API key (`anthropic-api-key`).
-    case anthropic
-    /// Anthropic with an OAuth sign-in (`anthropic`).
-    case anthropicOAuth
-    /// An OpenAI-compatible endpoint (`openai-compatible`; the base URL is
-    /// stored with the key).
-    case openAICompatible
-
-    // Subscriptions kwwk signs in to (`OAuthSubscriptions.providers`).
-
-    /// ChatGPT Plus or Pro through Codex (`openai-codex`).
-    case openAICodex
-    /// Cursor (`cursor`).
-    case cursor
-    /// Devin, Windsurf's and Cognition's (`devin`).
-    case devin
-    /// Kiro, through AWS Builder ID, Google or GitHub (`kiro`).
-    case kiro
-    /// Qoder, qoder.com (`qoder`).
-    case qoder
-    /// Qoder CN, qoder.cn (`qoder-cn`).
-    case qoderCN
-    /// WorkBuddy, Tencent's CodeBuddy plan, China build (`workbuddy`).
-    case workBuddy
-    /// WorkBuddy AI, the international build (`workbuddy-ai`).
-    case workBuddyAI
-    /// Trae CN, ByteDance's IDE, China build (`trae`).
-    case trae
-    /// Trae, the international build (`trae-intl`).
-    case traeIntl
-    /// Raccoon, SenseTime's office assistant, signed in to through its
-    /// portal (`raccoon`).
-    case raccoon
-    /// Kimi For Coding, Moonshot's coding plan (`kimi-coding`).
-    case kimiCoding
-    /// Kimi For Coding Global, the kimi.ai coding plan (`kimi-coding-ai`).
-    case kimiCodingGlobal
-    /// xAI Grok, SuperGrok or X Premium (`xai`).
-    case xai
-    /// Z.ai's GLM Coding Plan (`zai`).
-    case zai
-    /// BigModel's GLM Coding Plan, bigmodel.cn (`zai-coding-cn`).
-    case zaiCodingCN
-    /// OpenRouter, by a browser sign-in that mints a key or by a typed key
-    /// (`openrouter`).
-    case openRouter
-
-    // Keys kwwk keeps in its API-key shape.
-
-    /// OpenAI's API with an API key (`openai-api-key`).
-    case openAI
-    /// Google AI Studio's Gemini API with an API key (`google-api-key`).
-    case google
-    /// DeepSeek's API with its own API key (`deepseek-api-key`).
-    case deepSeek
-    /// OpenCode Go, opencode.ai's coding subscription, with an OpenCode
-    /// Console key (`opencode-go`).
-    case openCodeGo
-    /// OpenCode Zen, opencode.ai's pay-as-you-go gateway, with an OpenCode
-    /// Console key (`opencode`).
-    case openCodeZen
-
-    /// One more OpenAI-compatible endpoint beside the first, with a key,
-    /// base URL and models of its own (`openai-compatible.<number>`). They
-    /// are numbered from 2 as the user adds them (#60: there was one
-    /// endpoint, and adding another replaced it).
+    case githubCopilot, anthropic, anthropicOAuth, openAICompatible
+    case openAICodex, cursor, devin, kiro, qoder, qoderCN, workBuddy, workBuddyAI
+    case trae, traeIntl, raccoon, kimiCoding, kimiCodingGlobal, xai, zai, zaiCodingCN, openRouter
+    case openAI, google, deepSeek, openCodeGo, openCodeZen
     case openAICompatibleEndpoint(Int)
 }
 
-extension AgentProvider: RawRepresentable, Codable {
-    /// The numbers a further endpoint takes: the first is `openAICompatible`.
+extension AgentProvider: RawRepresentable, Codable, CaseIterable {
     public static let endpointNumbers = 2 ... 99
-
     private static let endpointPrefix = "openAICompatible."
+
+    public static let allCases: [AgentProvider] = [
+        .githubCopilot, .anthropic, .anthropicOAuth, .openAICompatible, .openAICodex, .cursor, .devin, .kiro,
+        .qoder, .qoderCN, .workBuddy, .workBuddyAI, .trae, .traeIntl, .raccoon, .kimiCoding, .kimiCodingGlobal,
+        .xai, .zai, .zaiCodingCN, .openRouter, .openAI, .google, .deepSeek, .openCodeGo, .openCodeZen,
+    ]
+    private static let byName = Dictionary(uniqueKeysWithValues: allCases.map { ($0.rawValue, $0) })
 
     public var rawValue: String {
         switch self {
@@ -237,10 +99,8 @@ extension AgentProvider: RawRepresentable, Codable {
 
     public init?(rawValue: String) {
         if let fixed = Self.byName[rawValue] {
-            self = fixed
-            return
+            self = fixed; return
         }
-        // Digits alone, with no sign, space or leading zero: one spelling a number.
         guard rawValue.hasPrefix(Self.endpointPrefix),
               let number = Int(rawValue.dropFirst(Self.endpointPrefix.count)),
               Self.endpointNumbers.contains(number),
@@ -248,8 +108,6 @@ extension AgentProvider: RawRepresentable, Codable {
         else { return nil }
         self = .openAICompatibleEndpoint(number)
     }
-
-    private static let byName = Dictionary(uniqueKeysWithValues: allCases.map { ($0.rawValue, $0) })
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer()
@@ -266,67 +124,20 @@ extension AgentProvider: RawRepresentable, Codable {
     }
 }
 
-extension AgentProvider: CaseIterable {
-    /// Every provider there is to sign in to. A further OpenAI-compatible
-    /// endpoint is not one of them: it exists once the user adds it.
-    public static let allCases: [AgentProvider] = [
-        .githubCopilot,
-        .anthropic,
-        .anthropicOAuth,
-        .openAICompatible,
-        .openAICodex,
-        .cursor,
-        .devin,
-        .kiro,
-        .qoder,
-        .qoderCN,
-        .workBuddy,
-        .workBuddyAI,
-        .trae,
-        .traeIntl,
-        .raccoon,
-        .kimiCoding,
-        .kimiCodingGlobal,
-        .xai,
-        .zai,
-        .zaiCodingCN,
-        .openRouter,
-        .openAI,
-        .google,
-        .deepSeek,
-        .openCodeGo,
-        .openCodeZen,
-    ]
-}
-
-/// A provider Apelin offered and no longer does, because kwwk no longer
-/// signs in to it: the name it had on the wire, which a choice the app
-/// saved may still hold, and the kwwk store id its sign-in was kept under.
-/// No case of `AgentProvider` has either any more: the name no longer
-/// decodes as a provider, and nothing signs in under the store id.
 public struct RetiredAgentProvider: Sendable, Equatable {
     public var name: String
     public var storeID: String
-
     public init(name: String, storeID: String) {
-        self.name = name
-        self.storeID = storeID
+        self.name = name; self.storeID = storeID
     }
 }
 
 public extension AgentProvider {
-    /// Providers taken away, whose leftovers are cleared: apelin-agent
-    /// deletes the sign-in (`AccountDesk`), the app the models enabled for
-    /// it and a composer choice of one of them. Antigravity was offered from
-    /// 0.3.7 to 0.4.11 (`antigravity` in 0.3.7–0.4.10, `agy` in 0.4.11);
-    /// kwwk 0.1.139 removed AirRelay/`agy` from the shared SDK.
     static let retired: [RetiredAgentProvider] = [
         RetiredAgentProvider(name: "antigravity", storeID: "antigravity"),
         RetiredAgentProvider(name: "antigravity", storeID: "agy"),
     ]
 
-    /// The provider whose sign-in form, transport and name this one has:
-    /// itself, and `openAICompatible` for a further endpoint.
     var kind: AgentProvider {
         if case .openAICompatibleEndpoint = self {
             .openAICompatible
@@ -340,122 +151,66 @@ public enum AgentReasoningEffort: String, Codable, Sendable, CaseIterable {
     case off, minimal, low, medium, high, xhigh, max
 }
 
-/// The processing tiers Apelin offers above the provider's standard one,
-/// by kwwk's `ServiceTier` names: `priority` (Codex's Fast) and
-/// `ultrafast`. A model is offered only those its provider's catalog lists
-/// for it (`AgentAccount.serviceTiers`); absent is the standard tier.
-public enum AgentServiceTier: String, Codable, Sendable, CaseIterable {
-    case priority, ultrafast
-}
+public enum AgentServiceTier: String, Codable, Sendable, CaseIterable { case priority, ultrafast }
 
 public struct AgentOpenRequest: OperationRequest {
     public typealias Response = AgentOpenResponse
     public static let operation = AppOperation.agentOpen
-    /// The project's `projectID`; or name it with `projectName`.
     public var projectID: String?
-    /// `Projects/<name>`, when the caller knows the name rather than the id.
     public var projectName: String?
-    /// A UUID-named workspace under Temporary, when this chat has no project.
     public var temporaryID: String?
-    /// Reopen the same persisted conversation after its worker has ended.
     public var sessionID: String?
-    /// The provider; nil is GitHub Copilot.
     public var provider: AgentProvider?
-    /// A model identifier from the app's model settings; nil is the default.
     public var model: String?
     public var approvalMode: ApprovalMode
-    /// Ask Before Using the Screen (`ScreenConsent`): nil is on. An agent's
-    /// open takes its opener's, whatever it sends.
     public var asksBeforeScreen: Bool?
     public var reasoningEffort: AgentReasoningEffort?
     public var serviceTier: AgentServiceTier?
-    /// The model's context window and largest reply as the user set them
-    /// (`AgentModelLimits`); absent, or a field of it, is automatic.
     public var modelLimits: AgentModelLimits?
-    /// A first prompt, submitted as soon as the session is open.
     public var prompt: String?
-    /// End the session (its task) when the first run finishes: `succeeded`
-    /// when it completed, `failed` or `cancelled` otherwise. For headless
-    /// runs that follow the session task until it ends.
     public var closeWhenFinished: Bool?
-    /// A name for the conversation, from an agent's apelin_conversation_create;
-    /// the host keeps it as the session's title and puts it on
-    /// `conversationOpened`.
     public var title: String?
-    /// Written by the host, never the caller's (it drops what a caller
-    /// sends): the app is continuing a conversation no message has reached
-    /// since this session host started, so the device may have rebooted and
-    /// roothide may have renamed the bootstrap's root since it last ran. The
-    /// worker says so in the next message's `<system-state>` when the
-    /// conversation has history.
     public var hostRestarted: Bool?
 
     public init(
-        projectID: String? = nil,
-        projectName: String? = nil,
-        temporaryID: String? = nil,
-        sessionID: String? = nil,
-        provider: AgentProvider? = nil,
-        model: String? = nil,
-        approvalMode: ApprovalMode = .confirm,
-        asksBeforeScreen: Bool? = nil,
-        reasoningEffort: AgentReasoningEffort? = nil,
-        serviceTier: AgentServiceTier? = nil,
-        modelLimits: AgentModelLimits? = nil,
-        prompt: String? = nil,
-        closeWhenFinished: Bool? = nil,
-        title: String? = nil,
-        hostRestarted: Bool? = nil,
+        projectID: String? = nil, projectName: String? = nil, temporaryID: String? = nil,
+        sessionID: String? = nil, provider: AgentProvider? = nil, model: String? = nil,
+        approvalMode: ApprovalMode = .confirm, asksBeforeScreen: Bool? = nil,
+        reasoningEffort: AgentReasoningEffort? = nil, serviceTier: AgentServiceTier? = nil,
+        modelLimits: AgentModelLimits? = nil, prompt: String? = nil, closeWhenFinished: Bool? = nil,
+        title: String? = nil, hostRestarted: Bool? = nil,
     ) {
-        self.projectID = projectID
-        self.projectName = projectName
-        self.temporaryID = temporaryID
-        self.sessionID = sessionID
-        self.provider = provider
-        self.model = model
-        self.approvalMode = approvalMode
-        self.asksBeforeScreen = asksBeforeScreen
-        self.reasoningEffort = reasoningEffort
-        self.serviceTier = serviceTier
-        self.modelLimits = modelLimits
-        self.prompt = prompt
-        self.closeWhenFinished = closeWhenFinished
-        self.title = title
-        self.hostRestarted = hostRestarted
+        self.projectID = projectID; self.projectName = projectName; self.temporaryID = temporaryID
+        self.sessionID = sessionID; self.provider = provider; self.model = model
+        self.approvalMode = approvalMode; self.asksBeforeScreen = asksBeforeScreen
+        self.reasoningEffort = reasoningEffort; self.serviceTier = serviceTier; self.modelLimits = modelLimits
+        self.prompt = prompt; self.closeWhenFinished = closeWhenFinished; self.title = title; self.hostRestarted = hostRestarted
     }
 }
 
 public struct AgentOpenResponse: Codable, Sendable, Equatable {
     public var sessionID: String
     public var task: TaskHandle
-
     public init(sessionID: String, task: TaskHandle) {
-        self.sessionID = sessionID
-        self.task = task
+        self.sessionID = sessionID; self.task = task
     }
 }
 
-/// Input files travel as descriptors; names are display metadata, never paths.
 public struct AgentInputAttachment: Codable, Sendable, Equatable {
     public var descriptor: DescriptorSlot
     public var name: String
     public var mimeType: String
     public init(descriptor: DescriptorSlot, name: String, mimeType: String) {
-        self.descriptor = descriptor
-        self.name = name
-        self.mimeType = mimeType
+        self.descriptor = descriptor; self.name = name; self.mimeType = mimeType
     }
 }
 
-/// A saved file relative to the session workspace, usable after replay.
 public struct AgentAttachment: Codable, Sendable, Hashable {
     public var path: String
     public var name: String
     public var mimeType: String
     public init(path: String, name: String, mimeType: String) {
-        self.path = path
-        self.name = name
-        self.mimeType = mimeType
+        self.path = path; self.name = name; self.mimeType = mimeType
     }
 }
 
@@ -469,46 +224,22 @@ public struct AgentPromptRequest: OperationRequest {
     public var model: String?
     public var reasoningEffort: AgentReasoningEffort?
     public var serviceTier: AgentServiceTier?
-    /// The model's limits as the user set them, read with the provider and
-    /// model as effort and tier are; absent is automatic.
     public var modelLimits: AgentModelLimits?
     public var attachments: [AgentInputAttachment]?
     public var approvalMode: ApprovalMode?
-    /// Ask Before Using the Screen (`ScreenConsent`), as the app has it now;
-    /// nil leaves the session's as it is, as a nil `approvalMode` does. The
-    /// host drops it from an agent's prompt.
     public var asksBeforeScreen: Bool?
-    /// The session whose agent sent this, written by the host for an
-    /// agent's prompt and cleared for the app's; the worker records it on
-    /// the `prompt` event as `from`.
     public var fromSessionID: String?
 
     public init(
-        sessionID: String,
-        text: String,
-        messageID: UUID? = nil,
-        attachments: [AgentInputAttachment]? = nil,
-        provider: AgentProvider? = nil,
-        model: String? = nil,
-        reasoningEffort: AgentReasoningEffort? = nil,
-        serviceTier: AgentServiceTier? = nil,
-        modelLimits: AgentModelLimits? = nil,
-        approvalMode: ApprovalMode? = nil,
-        asksBeforeScreen: Bool? = nil,
-        fromSessionID: String? = nil,
+        sessionID: String, text: String, messageID: UUID? = nil, attachments: [AgentInputAttachment]? = nil,
+        provider: AgentProvider? = nil, model: String? = nil, reasoningEffort: AgentReasoningEffort? = nil,
+        serviceTier: AgentServiceTier? = nil, modelLimits: AgentModelLimits? = nil, approvalMode: ApprovalMode? = nil,
+        asksBeforeScreen: Bool? = nil, fromSessionID: String? = nil,
     ) {
-        self.sessionID = sessionID
-        self.text = text
-        self.messageID = messageID
-        self.provider = provider
-        self.model = model
-        self.reasoningEffort = reasoningEffort
-        self.serviceTier = serviceTier
-        self.modelLimits = modelLimits
-        self.attachments = attachments
-        self.approvalMode = approvalMode
-        self.asksBeforeScreen = asksBeforeScreen
-        self.fromSessionID = fromSessionID
+        self.sessionID = sessionID; self.text = text; self.messageID = messageID; self.provider = provider
+        self.model = model; self.reasoningEffort = reasoningEffort; self.serviceTier = serviceTier
+        self.modelLimits = modelLimits; self.attachments = attachments; self.approvalMode = approvalMode
+        self.asksBeforeScreen = asksBeforeScreen; self.fromSessionID = fromSessionID
     }
 }
 
@@ -517,10 +248,8 @@ public struct AgentSteerRequest: OperationRequest {
     public static let operation = AppOperation.agentSteer
     public var sessionID: String
     public var text: String
-
     public init(sessionID: String, text: String) {
-        self.sessionID = sessionID
-        self.text = text
+        self.sessionID = sessionID; self.text = text
     }
 }
 
@@ -533,14 +262,6 @@ public struct AgentAbortRequest: OperationRequest {
     }
 }
 
-/// Compacts the conversation now, as the session does on its own when its
-/// context fills: the earlier messages become a summary the model reads,
-/// natively where the provider can, and the recent ones stay as they are.
-/// The app's alone, between runs: refused `conflict` while a run goes or
-/// another compaction does. The answer comes once it has started; the
-/// session's task says how it went, `compactionStarted` then
-/// `compactionFinished` {outcome, messagesCompacted?, message?, summary?},
-/// and `agentAbort` stops it.
 public struct AgentCompactRequest: OperationRequest {
     public typealias Response = Acknowledged
     public static let operation = AppOperation.agentCompact
@@ -550,33 +271,16 @@ public struct AgentCompactRequest: OperationRequest {
     }
 }
 
-/// How a compaction ended: the payload of `compactionFinished`.
 public struct AgentCompactionResult: Codable, Sendable, Hashable {
-    public enum Outcome: String, Codable, Sendable, Hashable {
-        /// The earlier messages are a summary now.
-        case compacted
-        /// Everything is still recent enough to be kept as it is.
-        case tooShort
-        case cancelled
-        case failed
-    }
+    public enum Outcome: String, Codable, Sendable, Hashable { case compacted, tooShort, cancelled, failed }
 
     public var outcome: Outcome
-    /// How many messages the summary took the place of, when compacted.
     public var messagesCompacted: Int?
-    /// Why it failed, in the provider's words where it gave any.
     public var message: String?
-    /// When compacted, the summary the conversation now goes on from, as
-    /// the reader sees it: kwwk's recap without its markup. Bounded by the
-    /// recap's own budget, about 1,800 tokens. Absent from events recorded
-    /// before it was kept.
     public var summary: String?
 
     public init(outcome: Outcome, messagesCompacted: Int? = nil, message: String? = nil, summary: String? = nil) {
-        self.outcome = outcome
-        self.messagesCompacted = messagesCompacted
-        self.message = message
-        self.summary = summary
+        self.outcome = outcome; self.messagesCompacted = messagesCompacted; self.message = message; self.summary = summary
     }
 }
 
@@ -586,68 +290,32 @@ public struct AgentApproveRequest: OperationRequest {
     public var sessionID: String
     public var approvalID: String
     public var decision: ApprovalDecision
-    /// Absent is `.once`.
     public var scope: ApprovalScope?
-    /// The app checked the device owner for this decision (Face ID, Touch
-    /// ID or the passcode, or the device has no passcode). The host takes
-    /// an approval of a shell_run as root only with it; the console never
-    /// sends it, so a script file cannot approve one.
     public var ownerVerified: Bool?
 
-    public init(
-        sessionID: String,
-        approvalID: String,
-        decision: ApprovalDecision,
-        scope: ApprovalScope? = nil,
-        ownerVerified: Bool? = nil,
-    ) {
-        self.sessionID = sessionID
-        self.approvalID = approvalID
-        self.decision = decision
-        self.scope = scope
-        self.ownerVerified = ownerVerified
+    public init(sessionID: String, approvalID: String, decision: ApprovalDecision, scope: ApprovalScope? = nil, ownerVerified: Bool? = nil) {
+        self.sessionID = sessionID; self.approvalID = approvalID; self.decision = decision; self.scope = scope; self.ownerVerified = ownerVerified
     }
 }
 
-public struct AgentAttachRequest: TaskAttachRequest {
-    public static let operation = AppOperation.agentAttach
-    public var taskID: TaskID
-    public var afterSeq: EventSeq
-    public var waitMilliseconds: Int
-
-    public init(taskID: TaskID, afterSeq: EventSeq = .start, waitMilliseconds: Int = Self.defaultWaitMilliseconds) {
-        self.taskID = taskID
-        self.afterSeq = afterSeq
-        self.waitMilliseconds = waitMilliseconds
-    }
-}
+public enum AgentAttachTag: TaskOperationTag { public static let operation = AppOperation.agentAttach }
+public typealias AgentAttachRequest = TaskAttach<AgentAttachTag>
 
 public struct AgentListRequest: OperationRequest {
     public typealias Response = AgentListResponse
     public static let operation = AppOperation.agentList
-    /// Only this project's sessions, named by its `projectID` or its folder;
-    /// absent, every project's for the app, the caller's own for an agent in
-    /// a project, and every project's it may reach for one in General Chat.
     public var projectID: String?
     public var projectName: String?
-
     public init(projectID: String? = nil, projectName: String? = nil) {
-        self.projectID = projectID
-        self.projectName = projectName
+        self.projectID = projectID; self.projectName = projectName
     }
 }
 
 public struct AgentListResponse: Codable, Sendable, Equatable {
-    /// For an agent, the sessions that have not run since the session host
-    /// started too, each by its newest task, which has ended.
     public var sessions: [AgentSessionSummary]
-    /// How many projects an agent in General Chat may not list without the
-    /// user's approval (Strict), left out of a list that named none; absent
-    /// when none was.
     public var unreachedProjects: Int?
     public init(sessions: [AgentSessionSummary] = [], unreachedProjects: Int? = nil) {
-        self.sessions = sessions
-        self.unreachedProjects = unreachedProjects
+        self.sessions = sessions; self.unreachedProjects = unreachedProjects
     }
 }
 
@@ -660,17 +328,174 @@ public struct AgentCloseRequest: OperationRequest {
     }
 }
 
+public enum AgentSkillSource: String, Codable, Sendable { case builtIn, user }
+
+public struct AgentSkill: Codable, Sendable, Equatable {
+    public var name: String
+    public var description: String
+    public var source: AgentSkillSource
+    public var body: String
+    public var files: [String]
+    public var location: String?
+
+    public init(name: String, description: String, source: AgentSkillSource, body: String, files: [String] = [], location: String? = nil) {
+        self.name = name; self.description = description; self.source = source; self.body = body; self.files = files; self.location = location
+    }
+}
+
+public struct AgentSkillProblem: Codable, Sendable, Equatable {
+    public var location: String?
+    public var message: String
+    public init(location: String?, message: String) {
+        self.location = location; self.message = message
+    }
+}
+
+public struct AgentSkillListRequest: OperationRequest {
+    public typealias Response = AgentSkillListResponse
+    public static let operation = AppOperation.agentSkillList
+    public init() {}
+}
+
+public struct AgentSkillListResponse: Codable, Sendable, Equatable {
+    public var skills: [AgentSkill]
+    public var problems: [AgentSkillProblem]
+    public init(skills: [AgentSkill] = [], problems: [AgentSkillProblem] = []) {
+        self.skills = skills; self.problems = problems
+    }
+}
+
+public extension ApelinError.Reason {
+    static let offline = Self(rawValue: "offline")
+    static let network = Self(rawValue: "network")
+    static let timeout = Self(rawValue: "timeout")
+    static let authentication = Self(rawValue: "authentication")
+    static let quota = Self(rawValue: "quota")
+    static let rateLimit = Self(rawValue: "rateLimit")
+    static let server = Self(rawValue: "server")
+    static let contextOverflow = Self(rawValue: "contextOverflow")
+    static let unstopped = Self(rawValue: "unstopped")
+}
+
+public enum AgentNoticeRules {
+    public static let eventKind = "notice"
+    public static let maximumTitleLength = 40
+    public static let maximumBodyLength = 180
+    public static let maximumPerTurn = 3
+    public static let minimumInterval: TimeInterval = 30
+
+    private static let bidirectionalControls: Set<UInt32> = [
+        0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069,
+    ]
+
+    public static func plain(_ text: String?) -> String? {
+        guard let text else { return nil }
+        var line = String.UnicodeScalarView()
+        var space = false
+        for scalar in text.unicodeScalars {
+            if scalar.properties.isWhitespace {
+                space = !line.isEmpty; continue
+            }
+            if scalar.properties.generalCategory == .control || bidirectionalControls.contains(scalar.value) {
+                continue
+            }
+            if space {
+                line.append(" "); space = false
+            }
+            line.append(scalar)
+        }
+        return line.isEmpty ? nil : String(line)
+    }
+
+    public static func bounded(_ text: String?, limit: Int) -> String? {
+        guard let line = plain(text) else { return nil }
+        guard line.count > limit else { return line }
+        var cut = String(line.prefix(limit - 1))
+        if let space = cut.lastIndex(of: " "), cut.distance(from: space, to: cut.endIndex) < 30 {
+            cut = String(cut[..<space])
+        }
+        let trailing = CharacterSet.whitespaces.union(.punctuationCharacters)
+        while let last = cut.unicodeScalars.last, trailing.contains(last) {
+            cut.unicodeScalars.removeLast()
+        }
+        return cut + "…"
+    }
+}
+
+public enum ScreenConsent {
+    public static let detailKey = "screenControl"
+    public static let programs = ["icli", "uiopen", "uishoot"]
+
+    public static func asks(_ setting: Bool?) -> Bool {
+        setting != false
+    }
+
+    public static func usesScreen(_ spec: RunCodeSpec) -> Bool {
+        switch spec {
+        case let .argv(argv): program(inArgv: argv) != nil
+        case let .script(interpreter, source): program(inArgv: [interpreter, source]) != nil
+        }
+    }
+
+    public static func program(inArgv argv: [String]) -> String? {
+        argv.lazy.compactMap { program(in: $0) }.first
+    }
+
+    public static func program(in text: String) -> String? {
+        let bytes = Array(text.lowercased().utf8)
+        return programs.first { contains(Array($0.utf8), asWordIn: bytes) }
+    }
+
+    private static func contains(_ word: [UInt8], asWordIn bytes: [UInt8]) -> Bool {
+        guard bytes.count >= word.count else { return false }
+        for start in 0 ... bytes.count - word.count where bytes[start ..< start + word.count].elementsEqual(word) {
+            let end = start + word.count
+            if start == 0 || !isNameByte(bytes[start - 1]), end == bytes.count || !isNameByte(bytes[end]) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isNameByte(_ byte: UInt8) -> Bool {
+        (0x61 ... 0x7A).contains(byte) || (0x30 ... 0x39).contains(byte) || byte == 0x5F
+    }
+}
+
+public enum TokenEstimate {
+    public static func tokens(in text: some StringProtocol) -> Double {
+        var ascii = 0, other = 0
+        for scalar in text.unicodeScalars {
+            if scalar.isASCII {
+                ascii += 1
+            } else {
+                other += 1
+            }
+        }
+        return Double(ascii) / 4 + Double(other)
+    }
+}
+
+public enum ErrorDescription {
+    public static func localized(_ text: String) -> String {
+        let domainPrefix = "Error Domain="
+        guard text.hasPrefix(domainPrefix),
+              let code = text.range(of: " Code="),
+              let open = text.range(of: " \"", range: code.upperBound ..< text.endIndex),
+              let number = Int(text[code.upperBound ..< open.lowerBound])
+        else { return text }
+        let rest = text[open.upperBound...]
+        guard let close = rest.range(of: "\" UserInfo={")?.lowerBound ?? (rest.hasSuffix("\"") ? rest.index(before: rest.endIndex) : nil) else { return text }
+        let sentence = rest[..<close]
+        guard sentence.isEmpty || sentence == "(null)" else { return String(sentence) }
+        let domain = String(text[text.index(text.startIndex, offsetBy: domainPrefix.count) ..< code.lowerBound])
+        return NSError(domain: domain, code: number).localizedDescription
+    }
+}
+
 public extension ApelinService {
     func agentOpen(_ request: AgentOpenRequest = AgentOpenRequest()) async throws -> AgentOpenResponse {
         try await send(request)
-    }
-
-    func agentPrompt(sessionID: String, text: String) async throws {
-        _ = try await send(AgentPromptRequest(sessionID: sessionID, text: text))
-    }
-
-    func agentSteer(sessionID: String, text: String) async throws {
-        _ = try await send(AgentSteerRequest(sessionID: sessionID, text: text))
     }
 
     func agentAbort(sessionID: String) async throws {
@@ -681,20 +506,8 @@ public extension ApelinService {
         _ = try await send(AgentCompactRequest(sessionID: sessionID))
     }
 
-    func agentApprove(
-        sessionID: String,
-        approvalID: String,
-        decision: ApprovalDecision,
-        scope: ApprovalScope? = nil,
-        ownerVerified: Bool? = nil,
-    ) async throws {
-        _ = try await send(AgentApproveRequest(
-            sessionID: sessionID,
-            approvalID: approvalID,
-            decision: decision,
-            scope: scope,
-            ownerVerified: ownerVerified,
-        ))
+    func agentApprove(sessionID: String, approvalID: String, decision: ApprovalDecision, scope: ApprovalScope? = nil, ownerVerified: Bool? = nil) async throws {
+        _ = try await send(AgentApproveRequest(sessionID: sessionID, approvalID: approvalID, decision: decision, scope: scope, ownerVerified: ownerVerified))
     }
 
     func agentAttach(_ request: AgentAttachRequest) async throws -> TaskEventBatch {
@@ -707,5 +520,9 @@ public extension ApelinService {
 
     func agentClose(sessionID: String) async throws {
         _ = try await send(AgentCloseRequest(sessionID: sessionID))
+    }
+
+    func agentSkillList() async throws -> AgentSkillListResponse {
+        try await send(AgentSkillListRequest())
     }
 }

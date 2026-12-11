@@ -3,19 +3,7 @@ import ApelinProtocol
 import Darwin
 import Foundation
 
-/// `fileRead{scopeID, relativePath}`: the host resolves the scope to a root,
-/// the relative path inside it, and answers a read-only descriptor. Every
-/// decision is made on canonical paths, and again on where the opened
-/// descriptor actually is (`F_GETPATH`), so a folder mobile swapped for a link
-/// between the check and the open cannot lead the host elsewhere.
-///
-/// | scope | root |
-/// |---|---|
-/// | a project ID, or `project:<name>` | `~/Documents/wiki.qaq.apelin/Projects/<name>/` |
-/// | `sdk:<id>` | `~/Documents/wiki.qaq.apelin/SDKs/<id>/` |
-/// | `extension:<id>` | `<install root>/usr/share/apelin/development/<id>/` |
-/// | `agent-tools:<id>` | `<install root>/usr/share/apelin/agent-tools/<id>/` |
-/// | `grant:<grantID>` | the one file a protected-edit grant names (app only) |
+/// Resolves `fileRead` scopes and opens read-only descriptors verified post-open via `F_GETPATH`.
 struct FileScopes: Sendable {
     let installRoot: String
     let dataFolder: DataFolder
@@ -29,7 +17,6 @@ struct FileScopes: Sendable {
         guard !CanonicalPath.containsNUL(scopeID), !scopeID.isEmpty else {
             throw ApelinError(.badRequest, "the scope is empty or contains a NUL byte")
         }
-        let root = installRoot == "/" ? "" : installRoot
         if let id = Self.suffix(scopeID, "grant:") {
             guard caller == .app else { throw ApelinError(.denied, "only the app can use a protected-edit grant") }
             return .grant(id)
@@ -38,66 +25,43 @@ struct FileScopes: Sendable {
             return try .directory(component(dataFolder.sdks.path, id))
         }
         if let id = Self.suffix(scopeID, "extension:") {
-            return try .directory(component(root + "/usr/share/apelin/development", id))
+            return try .directory(component(bootstrapPath("/usr/share/apelin/development", installRoot: installRoot), id))
         }
         if let id = Self.suffix(scopeID, "agent-tools:") {
-            return try .directory(component(root + "/usr/share/apelin/agent-tools", id))
+            return try .directory(component(bootstrapPath("/usr/share/apelin/agent-tools", installRoot: installRoot), id))
         }
         if let name = Self.suffix(scopeID, "project:") {
-            guard ProjectName.validate(name) == nil else {
-                throw ApelinError(.badRequest, "not a project name: \(name)")
-            }
+            guard ProjectName.validate(name) == nil else { throw ApelinError(.badRequest, "not a project name: \(name)") }
             return .directory(dataFolder.projects.appendingPathComponent(name).path)
         }
-        guard let directory = projectDirectory(id: scopeID) else {
-            throw ApelinError(.notFound, "no project with ID \(scopeID)")
-        }
+        guard let directory = projectDirectory(id: scopeID) else { throw ApelinError(.notFound, "no project with ID \(scopeID)") }
         return .directory(directory)
     }
 
-    /// The project whose `apelin-project.json` carries this `projectID`.
     func projectDirectory(id: String) -> String? {
-        let projects = dataFolder.projects
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: projects.path)) ?? []
-        for name in names.sorted() where ProjectName.validate(name) == nil {
-            let manifest = projects.appendingPathComponent(name).appendingPathComponent("apelin-project.json")
-            guard let data = try? Data(contentsOf: manifest), data.count < 1 << 20,
-                  let json = try? JSONCoding.decode(JSONValue.self, from: data),
-                  json["projectID"]?.stringValue == id else { continue }
-            return projects.appendingPathComponent(name).path
-        }
-        return nil
+        AgentProjects.all(projectsPath: dataFolder.projects.path)[id]?.path
     }
 
-    /// Opens `relativePath` inside `directory`, read-only.
     static func open(_ relativePath: String, inside directory: String) throws -> (OwnedDescriptor, String) {
-        guard let root = CanonicalPath.resolve(directory) else {
-            throw ApelinError(.notFound, "the scope's folder does not exist")
-        }
-        guard !relativePath.isEmpty, relativePath != "." else {
-            throw ApelinError(.badRequest, "name a file inside the scope")
-        }
-        guard CanonicalPath.isPlainRelative(relativePath) else {
-            throw ApelinError(.badRequest, "\(relativePath) is not a plain relative path")
-        }
-        let joined = root + "/" + relativePath
-        guard let canonical = CanonicalPath.resolve(joined), CanonicalPath.isCanonical(canonical, inside: root) else {
+        guard let root = CanonicalPath.resolve(directory) else { throw ApelinError(.notFound, "the scope's folder does not exist") }
+        guard !relativePath.isEmpty, relativePath != "." else { throw ApelinError(.badRequest, "name a file inside the scope") }
+        guard CanonicalPath.isPlainRelative(relativePath) else { throw ApelinError(.badRequest, "\(relativePath) is not a plain relative path") }
+        guard let canonical = CanonicalPath.resolve(root + "/" + relativePath), CanonicalPath.isCanonical(canonical, inside: root) else {
             throw ApelinError(.denied, "\(relativePath) leads outside the scope")
         }
         return try openRegular(canonical, inside: root)
     }
 
     static func openRegular(_ canonical: String, inside root: String) throws -> (OwnedDescriptor, String) {
-        let descriptor = Darwin.open(canonical, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard descriptor >= 0 else {
-            throw ApelinError(.notFound, "\(canonical): \(String(cString: strerror(errno)))")
-        }
-        let owned = OwnedDescriptor(adopting: descriptor)
-        guard let opened = Self.descriptorPath(descriptor), CanonicalPath.isCanonical(opened, inside: root) else {
+        let fd = Darwin.open(canonical, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw ApelinError(.notFound, "\(canonical): \(String(cString: strerror(errno)))") }
+        let owned = OwnedDescriptor(adopting: fd)
+        // Re-check canonical path via F_GETPATH to prevent TOCTOU folder swap escapes.
+        guard let opened = descriptorPath(fd), CanonicalPath.isCanonical(opened, inside: root) else {
             throw ApelinError(.denied, "the file moved outside the scope while it was opened")
         }
         var metadata = stat()
-        guard fstat(descriptor, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG else {
+        guard fstat(fd, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG else {
             throw ApelinError(.badRequest, "\(canonical) is not a regular file")
         }
         return (owned, opened)
@@ -112,9 +76,7 @@ struct FileScopes: Sendable {
     static func version(of descriptor: Int32) -> FileVersion {
         var metadata = stat()
         fstat(descriptor, &metadata)
-        let digest = metadata.st_size <= ProtectedEditPolicy.maximumBytes
-            ? try? ProtectedEditPolicy.sha256(descriptor: descriptor)
-            : nil
+        let digest = metadata.st_size <= ProtectedEditPolicy.maximumBytes ? try? ProtectedEditPolicy.sha256(descriptor: descriptor) : nil
         return ProtectedEditPolicy.version(metadata, sha256: digest)
     }
 

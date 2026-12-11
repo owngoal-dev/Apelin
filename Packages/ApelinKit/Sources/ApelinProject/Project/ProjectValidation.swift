@@ -1,27 +1,16 @@
 import Foundation
 
-/// `apelin-project.json` against its schema, then the rules the schema
-/// cannot say (Documents/Schemas/README.md, "beyond the schema"). Ported
-/// from the reference implementation's `validate_project` and
-/// `project_semantic_errors`, messages included.
 public enum ProjectValidation {
     public static let schema = SchemaValidator(schema: try! StrictJSON.parse(Data(EmbeddedSchemas.project.utf8)))
-
-    /// The schema as written, for a reader: the agent's apelin-project-description
-    /// skill hands it to a model that asks.
-    public static let schemaText = EmbeddedSchemas.project
+    public static let schemaText = JSONWriter.indented(try! StrictJSON.parse(Data(EmbeddedSchemas.project.utf8))) + "\n"
 
     public static func errors(_ document: JSONDocument) -> [String] {
         let errors = schema.errors(document)
         guard errors.isEmpty else { return errors }
-        do {
-            return try semanticErrors(ProjectDocument(document: document))
-        } catch {
-            return ["/: \(error)"]
-        }
+        do { return try semanticErrors(ProjectDocument(document: document)) }
+        catch { return ["/: \(error)"] }
     }
 
-    /// Parses and validates; the typed document, or every error.
     public static func load(_ data: Data) throws -> (document: JSONDocument, project: ProjectDocument) {
         let document = try StrictJSON.parse(data)
         let problems = errors(document)
@@ -29,15 +18,13 @@ public enum ProjectValidation {
         return try (document, ProjectDocument(document: document))
     }
 
-    private static let stepOrder = [
-        "compile": 0, "link": 1, "bundle-resources": 2, "lipo": 3, "dsym": 4, "strip": 5, "sign": 6,
-    ]
+    private static let stepOrder = ["compile": 0, "link": 1, "bundle-resources": 2, "lipo": 3, "dsym": 4, "strip": 5, "sign": 6]
 
     public static func semanticErrors(_ project: ProjectDocument) -> [String] {
         var errors: [String] = []
-        var products: [String: ProjectDocument.Product] = [:]
+        var products: [String: ProjectDocument.Product] = [:], seen: [String: [String]] = [:], order: [String] = []
         for product in project.products where products[product.id] == nil {
-            products[product.id] = product
+            products[product.id] = product; seen[product.id] = []; order.append(product.id)
         }
         if products.count != project.products.count {
             errors.append("/products: product ids must be unique")
@@ -46,29 +33,18 @@ public enum ProjectValidation {
         if Set(names).count != names.count {
             errors.append("/products: product names must be unique")
         }
-        var seen: [String: [String]] = [:]
-        var order: [String] = []
-        for product in project.products where seen[product.id] == nil {
-            seen[product.id] = []
-            order.append(product.id)
-        }
         var scriptIDs: Set<String> = []
         for (index, step) in project.build.steps.enumerated() {
             let location = "/build/steps/\(index)"
             if case let .script(id, _, _, _, _, _) = step {
-                if scriptIDs.contains(id) {
+                if !scriptIDs.insert(id).inserted {
                     errors.append("\(location): script id \(id) is used twice")
                 }
-                scriptIDs.insert(id)
                 continue
             }
             let pid = step.product!
-            guard let product = products[pid] else {
-                errors.append("\(location): unknown product \(pid)")
-                continue
-            }
-            let type = step.typeName
-            let done = seen[pid]!
+            guard let product = products[pid] else { errors.append("\(location): unknown product \(pid)"); continue }
+            let type = step.typeName, done = seen[pid]!
             if done.contains(type) {
                 errors.append("\(location): \(type) appears twice for \(pid)")
             }
@@ -98,21 +74,16 @@ public enum ProjectValidation {
                 errors.append("/package/layout/\(index): unknown product \(product)")
             }
         }
-        let paths = package.layout.map(\.path)
-        if Set(paths).count != paths.count {
+        if Set(package.layout.map(\.path)).count != package.layout.count {
             errors.append("/package/layout: two entries install to the same path")
         }
-        for relation in package.depends ?? []
-            where relation.split(separator: " ", omittingEmptySubsequences: false).first == "firmware"
-        {
+        for relation in package.depends ?? [] where relation.split(separator: " ", omittingEmptySubsequences: false).first == "firmware" {
             errors.append("/package/depends: firmware is added from deploymentTarget by the packager")
         }
         if let filter = package.tweakFilter {
             if products[filter.dylib]?.type != .dylib {
                 errors.append("/package/tweakFilter/dylib: must name a dylib product")
-            } else if !package.layout.contains(where: {
-                $0.product == filter.dylib && $0.path.hasPrefix(TweakFilterPlist.directory + "/")
-            }) {
+            } else if !package.layout.contains(where: { $0.product == filter.dylib && $0.path.hasPrefix(TweakFilterPlist.directory + "/") }) {
                 errors.append("/package/tweakFilter: the dylib must be installed under /Library/MobileSubstrate/DynamicLibraries/")
             }
         }
@@ -137,17 +108,13 @@ public enum ProjectValidation {
         return errors
     }
 
-    /// `os.path.splitext(path)[1]`: the last component's extension with its
-    /// dot, empty for none or for a leading-dot name.
     static func pathExtension(_ path: String) -> String {
         let name = path.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? path
         let trimmed = name.drop { $0 == "." }
-        guard let dot = trimmed.lastIndex(of: ".") else { return "" }
-        return String(trimmed[dot...])
+        return trimmed.lastIndex(of: ".").map { String(trimmed[$0...]) } ?? ""
     }
 }
 
-/// A project that failed validation, with every error.
 public struct ProjectInvalid: Error, CustomStringConvertible, Sendable {
     public var errors: [String]
     public var description: String {
@@ -155,7 +122,6 @@ public struct ProjectInvalid: Error, CustomStringConvertible, Sendable {
     }
 }
 
-/// Where a tweak's filter plist goes and what it holds.
 public enum TweakFilterPlist {
     public static let directory = "/Library/MobileSubstrate/DynamicLibraries"
 }

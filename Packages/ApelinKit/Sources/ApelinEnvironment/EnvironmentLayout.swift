@@ -3,42 +3,15 @@ import ApelinProtocol
 import Darwin
 import Foundation
 
-/// Where apelin-environment keeps things, all of it in the data folder and
-/// all of it mobile's:
-///
-/// ```
-/// ~/Documents/wiki.qaq.apelin/
-///   inbox/                      folders and archives pushed for import
-///   Exports/<kind>-<id>/<name>  a transfer file (.apetc, .apesdk, .apeproj)
-///                               written for the app to share, then deleted
-///   SDKs/<CanonicalName>-<sha8>/  a registered SDK's tree
-///   SDKs/.registry/<id>.json    its record; written last, so it is the commit
-///   Settings/git.json           {"authorName", "authorEmail"}
-///   Environment/
-///     staging/<task>/           one task's private work, removed after it
-///     clones/<task>             the project folder a running clone is making
-///     sdk-sources.json          the configured SDK sources
-///     Artifacts/<name>.deb      local packages handed to the install bridge
-///     Toolchains/registry.json  registered toolchains and the default
-///     Toolchains/jobs/<key>/    one setup's staging and stage record, kept
-///                               for resume until it reaches ready
-/// ```
-///
-/// The final toolchain goes to `<install root>/usr/lib/apelin/toolchains/<id>/`
-/// through the install bridge, never here.
+/// Mobile-owned paths under `~/Documents/wiki.qaq.apelin/`.
+/// Final toolchains live under `<installRoot>/usr/lib/apelin/toolchains/<id>/` via the install bridge.
 public struct EnvironmentLayout: Sendable {
     public let data: DataFolder
-    /// The install root apelind derived from its own path (the worker's
-    /// assignment carries it).
     public let installRoot: String
-    /// Mobile's home as the host set it; with the install root it says which
-    /// bootstrap this is (roothide keeps mobile's home inside the root).
     public let home: String
 
     public init(data: DataFolder, installRoot: String, home: String) {
-        self.data = data
-        self.installRoot = installRoot
-        self.home = home
+        self.data = data; self.installRoot = installRoot; self.home = home
     }
 
     public init(assignment: WorkerAssignment) {
@@ -101,23 +74,18 @@ public struct EnvironmentLayout: Sendable {
         toolchains.appendingPathComponent("jobs", isDirectory: true)
     }
 
-    /// roothide when the host put mobile's home inside the install root;
-    /// rootless otherwise. Read off the host's own decision, never guessed
-    /// from a path spelling.
+    /// Roothide when the host placed mobile's home inside the install root; rootless otherwise.
     public var isRoothide: Bool {
         installRoot != "/" && CanonicalPath.isCanonical(home, inside: installRoot)
     }
 
-    /// Makes each missing level below the data folder, refusing symlinks.
+    /// Creates each missing level below the data folder, refusing symlinks.
     public func make(_ url: URL) throws {
-        do {
-            try data.makeLevels(to: url)
-        } catch {
-            throw ApelinError(.unavailable, "cannot make \(url.lastPathComponent) in the data folder: \(error)")
-        }
+        do { try data.makeLevels(to: url) }
+        catch { throw ApelinError(.unavailable, "cannot make \(url.lastPathComponent) in the data folder: \(error)") }
     }
 
-    /// A fresh private staging folder for one task.
+    /// Creates a fresh private staging directory for one task.
     public func makeStaging(_ name: String) throws -> URL {
         try make(staging)
         let url = staging.appendingPathComponent(name, isDirectory: true)
@@ -126,6 +94,35 @@ public struct EnvironmentLayout: Sendable {
             throw ApelinError(.unavailable, "cannot make staging for \(name): \(String(cString: strerror(errno)))")
         }
         return url
+    }
+
+    /// Resolves `name` (relative to `directory` or absolute inside it) canonically, refusing escapes and `directory` itself.
+    public func childFile(_ name: String, inside directory: URL, label: String) throws -> URL {
+        guard !name.isEmpty, !CanonicalPath.containsNUL(name) else { throw ApelinError(.badRequest, "no \(label) path") }
+        guard let base = CanonicalPath.resolve(directory.path) else { throw ApelinError(.notFound, "there is no \(label) folder in the data folder") }
+        let candidate = name.hasPrefix("/") ? name : directory.appendingPathComponent(name).path
+        guard let resolved = CanonicalPath.resolve(candidate) else { throw ApelinError(.notFound, "\(name) is not in \(label)") }
+        guard CanonicalPath.isCanonical(resolved, inside: base), resolved != base else { throw ApelinError(.denied, "\(name) is not inside \(label)") }
+        return URL(fileURLWithPath: resolved)
+    }
+}
+
+/// Pthread-protected mutable box for cross-task state.
+public final class Locked<Value>: @unchecked Sendable {
+    private let lock = PthreadLock()
+    private var stored: Value
+
+    public init(_ value: Value) {
+        stored = value
+    }
+
+    public var value: Value {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+
+    public func withLock<R>(_ body: (inout Value) throws -> R) rethrows -> R {
+        try lock.withLock { try body(&stored) }
     }
 }
 
@@ -137,7 +134,6 @@ enum JSONFile {
     }
 
     static func write(_ value: some Encodable, to url: URL) throws {
-        let data = try JSONCoding.encoder(pretty: true).encode(value)
-        try data.write(to: url, options: .atomic)
+        try JSONCoding.encoder(pretty: true).encode(value).write(to: url, options: .atomic)
     }
 }
