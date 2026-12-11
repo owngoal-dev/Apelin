@@ -1,61 +1,112 @@
 import ApelinDebian
 import Foundation
 
-/// Writes a Debian binary package: an `ar` container holding
-/// `debian-binary`, `control.tar.<ext>` and `data.tar.<ext>`, in that order.
-///
-/// The output is deterministic. Entries are sorted by path with parents
-/// first, every missing parent directory is added, every member is owned by
-/// root:wheel, and every timestamp — in the tar headers, the `ar` headers and
-/// nowhere else — is `modificationTime` unless an entry names its own. Two
-/// writes of the same description give the same bytes, whatever machine and
-/// whatever user ran them.
-///
-/// ```swift
-/// let layout = PackageLayout.rootless
-/// var control = DebianControlFile(
-///     package: "com.example.tool", version: "1.0",
-///     architecture: layout.architecture, description: "An example")
-/// control["Maintainer"] = "Example <example@example.com>"
-/// var writer = DebPackageWriter(control: control)
-/// writer.entries.append(.file(try layout.commandLineTool(named: "tool"),
-///                             copying: "build/tool", mode: 0o755))
-/// writer.maintainerScripts[.postinst] = Data("#!/bin/sh\nexit 0\n".utf8)
-/// try writer.write(toPath: "build/com.example.tool_1.0_iphoneos-arm64.deb")
-/// ```
+public struct DebEntry: Sendable, Hashable {
+    public enum Kind: Sendable, Hashable {
+        case directory
+        case file(FileContent)
+        case symbolicLink(target: String)
+    }
+
+    public enum FileContent: Sendable, Hashable {
+        case data(Data)
+        case file(path: String)
+    }
+
+    public var path: String
+    public var kind: Kind
+    public var mode: UInt16
+    public var modificationTime: Int64?
+
+    public init(path: String, kind: Kind, mode: UInt16, modificationTime: Int64? = nil) {
+        self.path = path
+        self.kind = kind
+        self.mode = mode
+        self.modificationTime = modificationTime
+    }
+
+    public static func directory(_ path: String, mode: UInt16 = 0o755) -> DebEntry {
+        DebEntry(path: path, kind: .directory, mode: mode)
+    }
+
+    public static func file(_ path: String, contents: Data, mode: UInt16 = 0o644) -> DebEntry {
+        DebEntry(path: path, kind: .file(.data(contents)), mode: mode)
+    }
+
+    public static func file(_ path: String, copying sourcePath: String, mode: UInt16 = 0o644) -> DebEntry {
+        DebEntry(path: path, kind: .file(.file(path: sourcePath)), mode: mode)
+    }
+
+    public static func symbolicLink(_ path: String, target: String) -> DebEntry {
+        DebEntry(path: path, kind: .symbolicLink(target: target), mode: 0o755)
+    }
+
+    public static func tree(fromDirectory sourceDirectory: String, at packagePath: String) throws -> [DebEntry] {
+        _ = try PackagePath.components(ofAbsolute: packagePath)
+        var entries: [DebEntry] = []
+        try walk(sourceDirectory, packagePath: packagePath, into: &entries)
+        return entries
+    }
+
+    private static func walk(_ source: String, packagePath: String, into entries: inout [DebEntry]) throws {
+        var status = stat()
+        guard lstat(source, &status) == 0 else { throw PackageFormatError.system(errno: errno, "lstat \(source)") }
+        let mode = UInt16(status.st_mode & 0o7777)
+        switch status.st_mode & S_IFMT {
+        case S_IFDIR:
+            entries.append(DebEntry(path: packagePath, kind: .directory, mode: mode))
+            let names: [String]
+            do { names = try FileManager.default.contentsOfDirectory(atPath: source).sorted() } catch {
+                throw PackageFormatError.system(errno: EIO, "list \(source)")
+            }
+            for name in names {
+                guard PackagePath.isValidComponent(name) else { throw PackageFormatError.invalidPath("\(source)/\(name)".debugDescription) }
+                let child = packagePath == "/" ? "/" + name : packagePath + "/" + name
+                try walk(source + "/" + name, packagePath: child, into: &entries)
+            }
+        case S_IFREG:
+            entries.append(DebEntry(path: packagePath, kind: .file(.file(path: source)), mode: mode))
+        case S_IFLNK:
+            let target: String
+            do { target = try FileManager.default.destinationOfSymbolicLink(atPath: source) } catch {
+                throw PackageFormatError.system(errno: EIO, "readlink \(source)")
+            }
+            entries.append(DebEntry(path: packagePath, kind: .symbolicLink(target: target), mode: mode))
+        default:
+            throw PackageFormatError.invalidEntry("\(source) is not a file, directory or symbolic link")
+        }
+    }
+}
+
+public enum MaintainerScript: String, Sendable, Hashable, CaseIterable, Comparable {
+    case preinst, postinst, prerm, postrm
+    case extrainst = "extrainst_"
+
+    public static func < (lhs: MaintainerScript, rhs: MaintainerScript) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+/// Deterministic Debian binary package writer (`debian-binary`, `control.tar.<ext>`, `data.tar.<ext>`).
 public struct DebPackageWriter: Sendable {
     public var control: DebianControlFile
     public var entries: [DebEntry] = []
-    /// Written into `control.tar` with mode 0755.
     public var maintainerScripts: [MaintainerScript: Data] = [:]
-    /// Other control members — `conffiles`, `triggers`, `shlibs` — written
-    /// with mode 0644. Neither `control` nor a maintainer script's name.
     public var controlFiles: [String: Data] = [:]
     public var compression: DebCompression = .zstd
-    /// The control member's own compression, when it should differ from the
-    /// data's. Apelin's session host reads a package's control file itself
-    /// before it hands the package to irisind, with system code only — gzip,
-    /// xz or none — so a package for the install bridge sets `.gzip` here.
-    /// nil uses `compression`.
     public var controlCompression: DebCompression?
-    /// Seconds since 1970 for every member that does not name its own. A
-    /// build passes its commit time, as `SOURCE_DATE_EPOCH` would.
     public var modificationTime: Int64 = 0
 
     public init(control: DebianControlFile) {
         self.control = control
     }
 
-    /// The package as bytes.
     public func data() throws -> Data {
         let sink = MemorySink()
         try write(into: sink)
         return sink.data
     }
 
-    /// Writes the package to `path`, atomically: into a temporary file beside
-    /// it, flushed, then renamed over. A failure leaves nothing behind and
-    /// whatever was at `path` untouched.
     public func write(toPath path: String) throws {
         guard !path.isEmpty, !path.utf8.contains(0) else { throw PackageFormatError.invalidPath(path.debugDescription) }
         let url = URL(fileURLWithPath: path)
@@ -78,30 +129,23 @@ public struct DebPackageWriter: Sendable {
         renamed = true
     }
 
-    /// dpkg-gencontrol's estimate, in KiB: each regular file rounded up to a
-    /// whole KiB, each directory and symbolic link one KiB. The root itself
-    /// does not count.
     public func installedSize() throws -> Int64 {
         try Self.installedSize(of: normalizedEntries())
     }
 
-    // MARK: - Writing
-
     private func write(into sink: PatchableSink) throws {
         let entries = try normalizedEntries()
         var control = control
-        // computed from the entries, replacing any value the caller set
         control["Installed-Size"] = try String(Self.installedSize(of: entries))
-        let controlText = try control.rendered()
-        let controlMembers = try controlMembers(controlText)
+        let members = try controlMembers(control.rendered())
 
         let ar = try ArWriter(sink: sink, modificationTime: modificationTime)
         try ar.addMember(name: "debian-binary", contents: Data("2.0\n".utf8))
-        let controlCompression = controlCompression ?? compression
-        try ar.addMember(name: "control.tar" + controlCompression.memberSuffix) { member in
-            try writeTar(into: member, compression: controlCompression) { tar in
+        let controlCodec = controlCompression ?? compression
+        try ar.addMember(name: "control.tar" + controlCodec.memberSuffix) { member in
+            try writeTar(into: member, compression: controlCodec) { tar in
                 try tar.writeHeader(name: "./", kind: .directory, mode: 0o755, modificationTime: modificationTime)
-                for (name, mode, contents) in controlMembers {
+                for (name, mode, contents) in members {
                     try writeFile(contents, as: "./" + name, mode: mode, modificationTime: modificationTime, to: tar)
                 }
             }
@@ -115,8 +159,6 @@ public struct DebPackageWriter: Sendable {
         }
     }
 
-    /// `control` first, then the maintainer scripts, then the rest, each
-    /// group by name.
     private func controlMembers(_ controlText: String) throws -> [(String, UInt16, Data)] {
         var members: [(String, UInt16, Data)] = [("control", 0o644, Data(controlText.utf8))]
         for script in maintainerScripts.keys.sorted() {
@@ -132,11 +174,7 @@ public struct DebPackageWriter: Sendable {
         return members
     }
 
-    private func writeTar(
-        into member: ByteSink,
-        compression: DebCompression,
-        _ body: (TarWriter) throws -> Void,
-    ) throws {
+    private func writeTar(into member: ByteSink, compression: DebCompression, _ body: (TarWriter) throws -> Void) throws {
         let compressor = try compression == .none ? nil : CompressingSink(compression: compression, into: member)
         let tar = TarWriter(sink: compressor ?? member)
         try body(tar)
@@ -151,12 +189,7 @@ public struct DebPackageWriter: Sendable {
         case .directory:
             try tar.writeHeader(name: entry.tarName, kind: .directory, mode: mode, modificationTime: time)
         case let .symbolicLink(target):
-            try tar.writeHeader(
-                name: entry.tarName,
-                kind: .symbolicLink(target: target),
-                mode: 0o777,
-                modificationTime: time,
-            )
+            try tar.writeHeader(name: entry.tarName, kind: .symbolicLink(target: target), mode: 0o777, modificationTime: time)
         case let .file(.data(contents)):
             try writeFile(contents, as: entry.tarName, mode: mode, modificationTime: time, to: tar)
         case let .file(.file(source)):
@@ -164,38 +197,19 @@ public struct DebPackageWriter: Sendable {
         }
     }
 
-    private func writeFile(
-        _ contents: Data,
-        as name: String,
-        mode: UInt16,
-        modificationTime: Int64,
-        to tar: TarWriter,
-    ) throws {
-        try tar.writeHeader(
-            name: name,
-            kind: .file(size: Int64(contents.count)),
-            mode: mode,
-            modificationTime: modificationTime,
-        )
+    private func writeFile(_ contents: Data, as name: String, mode: UInt16, modificationTime: Int64, to tar: TarWriter) throws {
+        try tar.writeHeader(name: name, kind: .file(size: Int64(contents.count)), mode: mode, modificationTime: modificationTime)
         try contents.withUnsafeBytes { try tar.writeContents($0) }
         try tar.finishContents(size: Int64(contents.count))
     }
 
-    private func streamFile(
-        _ source: String,
-        as name: String,
-        mode: UInt16,
-        modificationTime: Int64,
-        to tar: TarWriter,
-    ) throws {
+    private func streamFile(_ source: String, as name: String, mode: UInt16, modificationTime: Int64, to tar: TarWriter) throws {
         let descriptor = open(source, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw PackageFormatError.system(errno: errno, "open \(source)") }
         defer { close(descriptor) }
         var status = stat()
         guard fstat(descriptor, &status) == 0 else { throw PackageFormatError.system(errno: errno, "stat \(source)") }
-        guard status.st_mode & S_IFMT == S_IFREG else {
-            throw PackageFormatError.invalidEntry("\(source) is not a regular file")
-        }
+        guard status.st_mode & S_IFMT == S_IFREG else { throw PackageFormatError.invalidEntry("\(source) is not a regular file") }
         let size = Int64(status.st_size)
         try tar.writeHeader(name: name, kind: .file(size: size), mode: mode, modificationTime: modificationTime)
         let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 64 * 1024, alignment: 16)
@@ -213,21 +227,16 @@ public struct DebPackageWriter: Sendable {
             try tar.writeContents(UnsafeRawBufferPointer(rebasing: buffer[0 ..< got]))
             remaining -= Int64(got)
         }
-        // One byte more means the header already written is wrong.
         guard read(descriptor, buffer.baseAddress, 1) == 0 else {
             throw PackageFormatError.invalidEntry("\(source) grew while it was being packaged")
         }
         try tar.finishContents(size: size)
     }
 
-    // MARK: - Normalizing
-
     private struct NormalizedEntry {
         var components: [String]
         var entry: DebEntry
 
-        /// `./`, `./usr/`, `./usr/bin/x`: dpkg-deb's spelling, directories
-        /// with a trailing slash.
         var tarName: String {
             let joined = components.joined(separator: "/")
             if case .directory = entry.kind {
@@ -237,15 +246,11 @@ public struct DebPackageWriter: Sendable {
         }
     }
 
-    /// Validated, deduplicated, with every parent present, sorted so a
-    /// directory comes before what it holds.
     private func normalizedEntries() throws -> [NormalizedEntry] {
         var byPath: [[String]: NormalizedEntry] = [:]
         for entry in entries {
             let components = try PackagePath.components(ofAbsolute: entry.path)
-            guard entry.mode & ~0o7777 == 0 else {
-                throw PackageFormatError.invalidEntry("\(entry.path) has mode bits outside 0o7777")
-            }
+            guard entry.mode & ~0o7777 == 0 else { throw PackageFormatError.invalidEntry("\(entry.path) has mode bits outside 0o7777") }
             switch entry.kind {
             case let .symbolicLink(target):
                 guard !target.isEmpty, !target.utf8.contains(0), !target.utf8.contains(0x0A) else {
@@ -254,12 +259,9 @@ public struct DebPackageWriter: Sendable {
                 guard !components.isEmpty else { throw PackageFormatError.invalidEntry("the root cannot be a link") }
             case .file:
                 guard !components.isEmpty else { throw PackageFormatError.invalidEntry("the root cannot be a file") }
-            case .directory:
-                break
+            case .directory: break
             }
-            guard byPath[components] == nil else {
-                throw PackageFormatError.invalidEntry("\(entry.path) is listed twice")
-            }
+            guard byPath[components] == nil else { throw PackageFormatError.invalidEntry("\(entry.path) is listed twice") }
             byPath[components] = NormalizedEntry(components: components, entry: entry)
         }
         for components in Array(byPath.keys) {
@@ -271,38 +273,27 @@ public struct DebPackageWriter: Sendable {
                     }
                     continue
                 }
-                let path = "/" + parent.joined(separator: "/")
-                byPath[parent] = NormalizedEntry(components: parent, entry: .directory(path))
+                byPath[parent] = NormalizedEntry(components: parent, entry: .directory("/" + parent.joined(separator: "/")))
             }
         }
-        if byPath[[]] == nil {
-            byPath[[]] = NormalizedEntry(components: [], entry: .directory("/"))
+        byPath[[]] = byPath[[]] ?? NormalizedEntry(components: [], entry: .directory("/"))
+        return byPath.values.sorted { lhs, rhs in
+            for (left, right) in zip(lhs.components, rhs.components) where left != right {
+                return left.utf8.lexicographicallyPrecedes(right.utf8)
+            }
+            return lhs.components.count < rhs.components.count
         }
-        return byPath.values.sorted { Self.precedes($0.components, $1.components) }
-    }
-
-    /// Component-wise byte order: a parent sorts before its children, and
-    /// `a/b` before `a.b` — what a plain string sort gets wrong.
-    private static func precedes(_ lhs: [String], _ rhs: [String]) -> Bool {
-        for (left, right) in zip(lhs, rhs) where left != right {
-            return left.utf8.lexicographicallyPrecedes(right.utf8)
-        }
-        return lhs.count < rhs.count
     }
 
     private static func installedSize(of entries: [NormalizedEntry]) throws -> Int64 {
         var kibibytes: Int64 = 0
         for entry in entries where !entry.components.isEmpty {
             switch entry.entry.kind {
-            case .directory, .symbolicLink:
-                kibibytes += 1
-            case let .file(.data(contents)):
-                kibibytes += (Int64(contents.count) + 1023) / 1024
+            case .directory, .symbolicLink: kibibytes += 1
+            case let .file(.data(contents)): kibibytes += (Int64(contents.count) + 1023) / 1024
             case let .file(.file(source)):
                 var status = stat()
-                guard lstat(source, &status) == 0 else {
-                    throw PackageFormatError.system(errno: errno, "lstat \(source)")
-                }
+                guard lstat(source, &status) == 0 else { throw PackageFormatError.system(errno: errno, "lstat \(source)") }
                 kibibytes += (Int64(status.st_size) + 1023) / 1024
             }
         }

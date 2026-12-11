@@ -1,16 +1,10 @@
 import ApelinCore
-import ApelinCrashBlame
-import ApelinCrashReport
-import ApelinCrashSymbols
-import ApelinDiagnostics
+import ApelinCrash
 import ApelinProtocol
 import Foundation
 
 extension DiagnosticsService {
-    // MARK: Crash reports
-
-    /// Report ids are file names, looked up in icli's crash directories.
-    public static func isValidReportID(_ id: String) -> Bool {
+    static func isValidReportID(_ id: String) -> Bool {
         !id.isEmpty && !id.contains("/") && !CanonicalPath.containsNUL(id) && !id.hasPrefix(".")
             && id.utf8.count <= 255 && Diagnostics.crashReportExtensions.contains(where: id.hasSuffix)
     }
@@ -25,32 +19,19 @@ extension DiagnosticsService {
         var reports: [CrashReportSummary] = []
         for reference in references where Self.isValidReportID(reference.name) {
             var metadata = stat()
-            let found = stat(reference.path, &metadata) == 0
-            let modified = found
+            let modified = stat(reference.path, &metadata) == 0
                 ? Date(timeIntervalSince1970: TimeInterval(metadata.st_mtimespec.tv_sec))
                 : Date.distantPast
-            let summary = ReportDecoder.summary(
-                path: reference.path,
-                byteCount: found ? UInt64(metadata.st_size) : 0,
-                modified: modified,
-            )
+            let summary = ReportDecoder.summary(path: reference.path, modified: modified)
             if let since = request.since, summary.date < since {
                 continue
             }
-            reports.append(CrashReportSummary(
-                id: reference.name,
-                process: summary.processName,
-                bundleID: summary.bundleID,
-                date: summary.date,
-                exceptionType: summary.bugType,
-            ))
+            reports.append(CrashReportSummary(id: reference.name, process: summary.processName, bundleID: nil, date: summary.date, exceptionType: nil))
         }
         reports.sort { $0.date > $1.date }
         return CrashListResponse(reports: reports)
     }
 
-    /// The report's text: icli reads what mobile can; anything else is the
-    /// host's to open by id, handed over read-only.
     func reportData(_ id: String) async throws -> Data {
         guard Self.isValidReportID(id) else { throw ApelinError(.badRequest, "\(id) is not a crash report ID.") }
         for directory in Diagnostics.crashDirectories {
@@ -72,24 +53,18 @@ extension DiagnosticsService {
 
     func crashSymbolicate(_ request: CrashSymbolicateRequest) async throws -> CrashSymbolicateResponse {
         let data = try await reportData(request.id)
-        let report: Report
+        let decoded: CrashReport?
         do {
-            report = try ReportDecoder.decode(data, fileName: request.id)
+            decoded = try ReportDecoder.decode(data, fileName: request.id)
         } catch {
             throw ApelinError(.badRequest, "\(request.id) could not be read as a crash report: \(error)")
         }
-        guard var crash = report.crash else { throw ApelinError(.badRequest, "\(request.id) is not a crash report.") }
+        guard let rawCrash = decoded else { throw ApelinError(.badRequest, "\(request.id) is not a crash report.") }
         let dsyms = try ProjectDSYMs(
-            directories: request.projectID.map { try ProjectFolders.dsymDirectories(projectID: $0, home: home) }
-                ?? [],
+            directories: request.projectID.map { try ProjectFolders.dsymDirectories(projectID: $0, home: home) } ?? [],
             depth: 8,
         )
-        let symbolicator = Symbolicator(dsyms: dsyms) { path in
-            // Symbols come from the project's dSYMs; no image is opened by a
-            // path a report names.
-            throw ApelinError(.denied, "\(path) is not opened: symbols come only from the project's dSYMs.")
-        }
-        crash = await symbolicator.symbolicate(crash)
+        let crash = Symbolicator.symbolicate(rawCrash, dsyms: dsyms)
         let matched = crash.images.compactMap { dsyms.url(forUUID: $0.uuid) != nil ? $0.uuid : nil }
         let thread = crash.faultingThread ?? crash.threads.first
         let frames = (thread?.frames ?? []).prefix(128).enumerated().map { index, frame in
@@ -104,11 +79,11 @@ extension DiagnosticsService {
         }
         return CrashSymbolicateResponse(
             id: request.id,
-            process: crash.process.name,
-            exceptionType: crash.exception?.type,
+            process: crash.processName,
+            exceptionType: crash.exceptionType,
             matchedImageUUIDs: matched,
             crashedThread: Array(frames),
-            suspects: Blame.suspects(in: crash, packages: nil).map(\.imageName),
+            suspects: Blame.suspects(in: crash).map(\.imageName),
         )
     }
 }

@@ -1,18 +1,15 @@
 @testable import ApelinToolCore
 import Foundation
-import XCTest
+import Testing
 
-/// The extension's end, driven by hand over pipes: what it answers to a host
-/// that breaks the protocol.
-final class ToolExtensionServerTests: XCTestCase {
+@Suite("ToolExtensionServer & Core")
+struct ToolExtensionServerTests {
     private final class Session {
-        let process = Process()
-        let input = Pipe()
-        let output = Pipe()
+        let process = Process(), input = Pipe(), output = Pipe()
         let reader: LineReader
 
         init() throws {
-            process.executableURL = URL(fileURLWithPath: ToolHostClientTests.fakeExecutable)
+            process.executableURL = URL(fileURLWithPath: fakeToolExecutable)
             process.standardInput = input
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice
@@ -20,8 +17,14 @@ final class ToolExtensionServerTests: XCTestCase {
             reader = LineReader(descriptor: output.fileHandleForReading.fileDescriptor, maxLineBytes: 1 << 20)
         }
 
+        deinit { try? input.fileHandleForWriting.close(); process.waitUntilExit() }
+
         func send(_ text: String) {
             input.fileHandleForWriting.write(Data((text + "\n").utf8))
+        }
+
+        func call(_ id: String, _ tool: String, _ args: String = "{}", version: Int = 1) {
+            send(#"{"protocolVersion":\#(version),"type":"call","requestID":"\#(id)","tool":"\#(tool)","args":\#(args)}"#)
         }
 
         func receive() throws -> ToolFrame {
@@ -29,193 +32,115 @@ final class ToolExtensionServerTests: XCTestCase {
             return try ToolFrameCodec.decode(line)
         }
 
-        func hello() throws -> ToolFrame {
-            send(#"{"protocolVersion":1,"type":"hello","requestID":"h","supportedVersions":[1]}"#)
+        func hello(_ versions: String = "[1]", version: Int = 1) throws -> ToolFrame {
+            send(#"{"protocolVersion":\#(version),"type":"hello","requestID":"h","supportedVersions":\#(versions)}"#)
             return try receive()
         }
-
-        func close() {
-            try? input.fileHandleForWriting.close()
-            process.waitUntilExit()
-        }
     }
 
-    func testBadFrameIsAnsweredAndTheServerCarriesOn() throws {
-        let session = try Session()
-        defer { session.close() }
-        XCTAssertEqual(try session.hello().type, .hello)
+    @Test func `bad frames oversized and versions`() throws {
+        let s1 = try Session()
+        s1.call("c0", "echo", #"{"text":"ok"}"#)
+        #expect(try s1.receive().error?.code == .notNegotiated)
+        #expect(try s1.hello().type == .hello)
 
-        session.send("not json at all")
-        let error = try session.receive()
-        XCTAssertEqual(error.type, .error)
-        XCTAssertEqual(error.error?.code, .badFrame)
-        XCTAssertNil(error.requestID)
+        s1.send("not json at all")
+        let bad = try s1.receive()
+        #expect(bad.type == .error && bad.error?.code == .badFrame && bad.requestID == nil)
 
-        session.send(#"{"protocolVersion":1,"type":"nonsense","requestID":"r7"}"#)
-        let salvaged = try session.receive()
-        XCTAssertEqual(salvaged.error?.code, .badFrame)
-        XCTAssertEqual(salvaged.requestID, "r7", "a JSON line that is not a frame still names its request")
+        s1.send(#"{"protocolVersion":1,"type":"nonsense","requestID":"r7"}"#)
+        let salvaged = try s1.receive()
+        #expect(salvaged.error?.code == .badFrame && salvaged.requestID == "r7")
 
-        session.send(#"{"protocolVersion":1,"type":"call","requestID":"c1","tool":"echo","args":{"text":"ok"}}"#)
-        let result = try session.receive()
-        XCTAssertEqual(result.type, .result)
-        XCTAssertEqual(result.content, [.text("ok")])
+        s1.call("c2", "echo", #"{"text":"ok"}"#, version: 2)
+        let mismatch = try s1.receive()
+        #expect(mismatch.error?.code == .protocolVersionMismatch && mismatch.requestID == "c2")
+
+        s1.send(String(repeating: "z", count: (1 << 20) + 10))
+        #expect(try s1.receive().error?.code == .frameTooLarge)
+
+        s1.call("c3", "echo", #"{"text":"resynced"}"#)
+        #expect(try s1.receive().content == [.text("resynced")])
+
+        let noCommon = try Session().hello("[7,8]", version: 7)
+        #expect(noCommon.type == .error && noCommon.error?.code == .protocolVersionMismatch)
     }
 
-    func testCallBeforeHelloAndWrongVersion() throws {
-        let session = try Session()
-        defer { session.close() }
-        session.send(#"{"protocolVersion":1,"type":"call","requestID":"c1","tool":"echo","args":{"text":"ok"}}"#)
-        XCTAssertEqual(try session.receive().error?.code, .notNegotiated)
+    @Test func `busy cancel and answering slot`() throws {
+        let s1 = try Session()
+        #expect(try s1.hello().maxConcurrentCalls == 2)
+        ["s1", "s2", "s3"].forEach { s1.call($0, "sleep", #"{"seconds":0.3}"#) }
+        let busy = try s1.receive()
+        #expect(busy.requestID == "s3" && busy.error?.code == .busy)
+        s1.send(#"{"protocolVersion":1,"type":"cancel","requestID":"s1"}"#)
+        let cancelled = try s1.receive()
+        #expect(cancelled.requestID == "s1" && cancelled.error?.code == .cancelled)
+        #expect(try s1.receive().requestID == "s2")
 
-        XCTAssertEqual(try session.hello().type, .hello)
-        session.send(#"{"protocolVersion":2,"type":"call","requestID":"c2","tool":"echo","args":{"text":"ok"}}"#)
-        let mismatch = try session.receive()
-        XCTAssertEqual(mismatch.error?.code, .protocolVersionMismatch)
-        XCTAssertEqual(mismatch.requestID, "c2")
-    }
-
-    func testHelloWithNoCommonVersion() throws {
-        let session = try Session()
-        defer { session.close() }
-        session.send(#"{"protocolVersion":7,"type":"hello","requestID":"h","supportedVersions":[7,8]}"#)
-        let reply = try session.receive()
-        XCTAssertEqual(reply.type, .error)
-        XCTAssertEqual(reply.error?.code, .protocolVersionMismatch)
-    }
-
-    func testOversizedLineIsAnsweredAndSkipped() throws {
-        let session = try Session()
-        defer { session.close() }
-        XCTAssertEqual(try session.hello().type, .hello)
-        session.send(String(repeating: "z", count: (1 << 20) + 10))
-        XCTAssertEqual(try session.receive().error?.code, .frameTooLarge)
-        session.send(#"{"protocolVersion":1,"type":"call","requestID":"c3","tool":"echo","args":{"text":"resynced"}}"#)
-        XCTAssertEqual(try session.receive().content, [.text("resynced")])
-    }
-
-    func testBusyPastTheExtensionsLimit() throws {
-        let session = try Session()
-        defer { session.close() }
-        XCTAssertEqual(try session.hello().maxConcurrentCalls, 2)
-        for id in ["s1", "s2", "s3"] {
-            session.send(#"{"protocolVersion":1,"type":"call","requestID":"\#(id)","tool":"sleep","args":{"seconds":0.3}}"#)
-        }
-        let first = try session.receive()
-        XCTAssertEqual(first.requestID, "s3")
-        XCTAssertEqual(first.error?.code, .busy)
-        session.send(#"{"protocolVersion":1,"type":"cancel","requestID":"s1"}"#)
-        let cancelled = try session.receive()
-        XCTAssertEqual(cancelled.requestID, "s1")
-        XCTAssertEqual(cancelled.error?.code, .cancelled)
-        XCTAssertEqual(try session.receive().requestID, "s2")
-    }
-
-    /// A call whose result is still being written has ended: the host sends
-    /// its next call the moment it reads that result, so the slot is free.
-    func testACallBeingAnsweredHoldsNoSlot() throws {
-        let session = try Session()
-        defer { session.close() }
-        XCTAssertEqual(try session.hello().maxConcurrentCalls, 2)
-        // Nothing reads stdout yet, so this result's write blocks on the pipe.
-        session.send(#"{"protocolVersion":1,"type":"call","requestID":"big","tool":"bigResult","args":{"bytes":600000}}"#)
-        session.send(#"{"protocolVersion":1,"type":"call","requestID":"s1","tool":"sleep","args":{"seconds":1}}"#)
+        // A result blocked on stdout releases its slot immediately so a queued call can proceed.
+        let s2 = try Session()
+        #expect(try s2.hello().maxConcurrentCalls == 2)
+        s2.call("big", "bigResult", #"{"bytes":600000}"#)
+        s2.call("sl", "sleep", #"{"seconds":1}"#)
         Thread.sleep(forTimeInterval: 0.3)
-        session.send(#"{"protocolVersion":1,"type":"call","requestID":"e1","tool":"echo","args":{"text":"ok"}}"#)
+        s2.call("e1", "echo", #"{"text":"ok"}"#)
         var frames: [String: ToolFrame] = [:]
         while frames["e1"] == nil {
-            let frame = try session.receive()
-            frames[frame.requestID ?? ""] = frame
+            let f = try s2.receive(); frames[f.requestID ?? ""] = f
         }
-        XCTAssertEqual(frames["big"]?.type, .result)
-        XCTAssertEqual(frames["e1"]?.content, [.text("ok")], "\(String(describing: frames["e1"]?.error))")
+        #expect(frames["big"]?.type == .result && frames["e1"]?.content == [.text("ok")])
     }
 
-    func testDescribePrintsTheDescriptors() throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: ToolHostClientTests.fakeExecutable)
+    @Test func `describe and core primitives`() throws {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: fakeToolExecutable)
         process.arguments = ["--describe"]
-        let output = Pipe()
         process.standardOutput = output
         try process.run()
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        let description = try JSONDecoder().decode(JSONValue.self, from: data)
-        XCTAssertEqual(description["id"], "wiki.qaq.apelin.agent-tools.fake")
-        XCTAssertTrue(description["tools"]?.arrayValue?.contains { $0["name"] == "echo" } == true)
-    }
-}
+        let desc = try JSONDecoder().decode(JSONValue.self, from: data)
+        #expect(desc["id"] == "wiki.qaq.apelin.agent-tools.fake" && desc["tools"]?.arrayValue?.contains { $0["name"] == "echo" } == true)
 
-final class LineReaderTests: XCTestCase {
-    func testSplitsAndBoundsLines() {
-        var fds: [Int32] = [-1, -1]
-        XCTAssertEqual(pipe(&fds), 0)
-        defer { close(fds[0]) }
-        let payload = "one\r\n\ntwo\n" + String(repeating: "x", count: 50) + "\nthree"
-        _ = payload.withCString { write(fds[1], $0, strlen($0)) }
-        close(fds[1])
-        let reader = LineReader(descriptor: fds[0], maxLineBytes: 10)
-        XCTAssertEqual(reader.next(), .line(Data("one".utf8)))
-        XCTAssertEqual(reader.next(), .line(Data("two".utf8)))
-        XCTAssertEqual(reader.next(), .oversized)
-        XCTAssertEqual(reader.next(), .line(Data("three".utf8)))
-        XCTAssertEqual(reader.next(), .endOfFile)
-    }
-}
+        let fds = try ToolAttachmentChannel.makePipe()
+        defer { close(fds.read) }
+        _ = ("one\r\n\ntwo\n" + String(repeating: "x", count: 50) + "\nthree").withCString { write(fds.write, $0, strlen($0)) }
+        close(fds.write)
+        let reader = LineReader(descriptor: fds.read, maxLineBytes: 10)
+        #expect((0 ..< 5).map { _ in reader.next() } == [.line(Data("one".utf8)), .line(Data("two".utf8)), .oversized, .line(Data("three".utf8)), .endOfFile])
 
-final class ToolAttachmentChannelTests: XCTestCase {
-    /// A receive loop that ended on its own leaves its descriptors to
-    /// `stop()`, so a number the process reused in between gets no wake byte.
-    func testStopAfterTheLoopEndedWritesToNoReusedDescriptor() throws {
         let (mine, theirs) = try ToolAttachmentChannel.makePair()
         defer { close(theirs) }
         let channel = ToolAttachmentChannel(socket: mine, maxAttachmentBytes: 1024, maxPending: 4)
         channel.start()
-        // A zero-length datagram ends the loop.
-        XCTAssertEqual(send(theirs, nil, 0, 0), 0)
+        #expect(send(theirs, nil, 0, 0) == 0)
         Thread.sleep(forTimeInterval: 0.2)
-        var reused: [Int32] = []
-        for _ in 0 ..< 16 {
-            var fds: [Int32] = [-1, -1]
-            XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
-            reused += fds
+        let reused = (0 ..< 16).flatMap { _ -> [Int32] in
+            var pair: [Int32] = [-1, -1]
+            #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+            return pair
         }
         defer { reused.forEach { close($0) } }
         channel.stop()
         var polls = reused.map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
-        XCTAssertEqual(poll(&polls, nfds_t(polls.count), 100), 0, "stop() wrote into a descriptor it no longer owned")
-    }
-}
-
-final class ToolSchemaValidatorTests: XCTestCase {
-    let schema: JSONValue = [
-        "type": "object",
-        "properties": [
-            "binary": ["type": "string", "minLength": 1],
-            "count": ["type": "integer", "minimum": 1, "maximum": 10],
-            "arch": ["type": "string", "enum": ["arm64", "x86_64"]],
-        ],
-        "required": ["binary"],
-        "additionalProperties": false,
-    ]
-
-    func testAcceptsAndRejects() {
-        XCTAssertNil(ToolSchemaValidator.problem(with: ["binary": "/bin/ls", "count": 3], against: schema))
-        XCTAssertEqual(ToolSchemaValidator.problem(with: ["count": 3], against: schema), "args.binary is required")
-        XCTAssertEqual(ToolSchemaValidator.problem(with: ["binary": "a", "count": 1.5], against: schema), "args.count must be integer")
-        XCTAssertEqual(ToolSchemaValidator.problem(with: ["binary": "a", "count": 11], against: schema), "args.count must be at most 10")
-        XCTAssertEqual(ToolSchemaValidator.problem(with: ["binary": "a", "other": 1], against: schema), "args.other is not a parameter")
-        XCTAssertNotNil(ToolSchemaValidator.problem(with: ["binary": "a", "arch": "mips"], against: schema))
-        XCTAssertNotNil(ToolSchemaValidator.problem(with: "not an object", against: schema))
+        #expect(poll(&polls, nfds_t(polls.count), 100) == 0)
     }
 
-    /// 2^63 is whole but past Int's range: no Int, and no trap.
-    func testWholeNumbersPastIntRangeDoNotTrap() {
-        XCTAssertNil(JSONValue.number(0x1p63).intValue)
-        XCTAssertEqual(JSONValue.number(-0x1p63).intValue, Int.min)
-        XCTAssertEqual(
-            ToolSchemaValidator.problem(with: .number(0x1p64), against: ["type": "integer", "maximum": .number(0x1p63)]),
-            "args must be at most 9.223372036854776e+18",
-        )
+    @Test func `schema validator and int bounds`() {
+        let schema: JSONValue = [
+            "type": "object",
+            "properties": ["binary": ["type": "string", "minLength": 1], "count": ["type": "integer", "minimum": 1, "maximum": 10], "arch": ["type": "string", "enum": ["arm64", "x86_64"]]],
+            "required": ["binary"], "additionalProperties": false,
+        ]
+        #expect(ToolSchemaValidator.problem(with: ["binary": "/bin/ls", "count": 3], against: schema) == nil)
+        let cases: [(JSONValue, String)] = [
+            (["count": 3], "args.binary is required"), (["binary": "a", "count": 1.5], "args.count must be integer"),
+            (["binary": "a", "count": 11], "args.count must be at most 10"), (["binary": "a", "other": 1], "args.other is not a parameter"),
+        ]
+        cases.forEach { #expect(ToolSchemaValidator.problem(with: $0.0, against: schema) == $0.1) }
+        #expect(ToolSchemaValidator.problem(with: ["binary": "a", "arch": "mips"], against: schema) != nil)
+        #expect(ToolSchemaValidator.problem(with: "not an object", against: schema) != nil)
+        #expect(JSONValue.number(0x1p63).intValue == nil && JSONValue.number(-0x1p63).intValue == Int.min)
+        #expect(ToolSchemaValidator.problem(with: .number(0x1p64), against: ["type": "integer", "maximum": .number(0x1p63)]) == "args must be at most 9.223372036854776e+18")
     }
 }

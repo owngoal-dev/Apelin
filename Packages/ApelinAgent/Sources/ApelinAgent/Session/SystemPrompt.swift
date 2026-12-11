@@ -12,7 +12,6 @@ enum SystemPrompt {
         project: ProjectIdentity,
         projectRoot: String,
         skills: [SkillDocument],
-        mcpServers: [MCPServerConfiguration],
         projectInstructions: ProjectInstructions? = nil,
         userInstructions: String = "",
         buildSystem: ProjectBuildSystem = .apelin,
@@ -113,11 +112,6 @@ enum SystemPrompt {
         if !userInstructions.isEmpty {
             sections.append(userInstructions)
         }
-        if !mcpServers.isEmpty {
-            let list = mcpServers.map { "- \($0.name)\($0.description.map { ": \($0)" } ?? "")" }
-                .joined(separator: "\n")
-            sections.append("# MCP servers\nTools named mcp__<server>__<tool> come from these servers and always ask in Strict mode:\n\(list)")
-        }
         let skillSection = SkillCatalog.promptSection(skills)
         if !skillSection.isEmpty {
             sections.append(skillSection)
@@ -159,10 +153,6 @@ enum SystemPrompt {
     - In every mode, git_reset_to_remote asks the user each time: it discards local work.
     """
 
-    /// The project's own instructions, read again for every prompt so an
-    /// edit applies to the next one, by the reader the app's preview uses
-    /// too (`ProjectInstructionsFile`). Only a regular file inside the
-    /// project counts; a link out of it is not followed.
     static func projectInstructions(in root: ScopedRoot) -> ProjectInstructions? {
         ProjectInstructionsFile.read(projectRoot: root.path).map { ProjectInstructions(file: $0.file, text: $0.text) }
     }

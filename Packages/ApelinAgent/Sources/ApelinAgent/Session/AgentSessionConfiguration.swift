@@ -1,80 +1,82 @@
+import enum ApelinProtocol.AgentContextBudget
 import struct ApelinProtocol.AgentModelLimits
+import enum ApelinProtocol.AgentToolName
 import struct ApelinToolCore.ToolManifestPolicy
 import Foundation
 import KWWKAgent
 import KWWKAI
 
-/// How a session is opened. The host fills it from the app's settings and
-/// the project record; the agent cannot change any of it.
-public struct AgentSessionConfiguration: Sendable {
-    /// A UUID string; also the session folder's name.
-    public var id: String
-    public var project: ProjectIdentity
-    public var temporaryID: String?
-    public var provider: ProviderConfiguration
-    public var approval: ApprovalPolicy
-    public var dataRoot: ApelinDataRoot
-    public var mcpServers: [MCPServerConfiguration]
-    public var thinking: ThinkingLevel
-    /// The processing tier its requests ask for; nil is the provider's default.
-    public var serviceTier: ServiceTier?
-    /// The model's context window and largest reply as the user set them;
-    /// nil, or a field of it, is what the model resolves with.
-    public var modelLimits: AgentModelLimits?
-    /// Hard cap on assistant turns per run; nil for none.
-    public var maxTurns: Int?
-    /// The install root the session host derived from its own path, which
-    /// the system prompt names with the bootstrap; nil where there is none
-    /// (the Mac tests).
-    public var installRoot: String?
-    /// The device's language and clock, which each message's
-    /// `<system-state>` names.
-    public var systemState: SystemStateSource
-    /// Whether the device has a route, which a model request the network
-    /// failed waits for (`NetworkRecovery`).
-    public var network: NetworkPath
-    /// The session host started since this conversation last ran, as the
-    /// host decides (`AgentOpenRequest.hostRestarted`): when it has history,
-    /// the next message's `<system-state>` says its paths may be stale.
-    public var hostRestarted: Bool
-    /// Whom the agent tool extensions under the install root must belong
-    /// to for their tools to be offered: root, as the package manager
-    /// installs them and the host requires; the tests' own user.
-    public var toolExtensionPolicy: ToolManifestPolicy
+/// Immutable session settings filled by the host from app preferences and the project record.
+struct AgentSessionConfiguration: Sendable {
+    var id: String = UUID().uuidString
+    var project: ProjectIdentity
+    var temporaryID: String?
+    var provider: ProviderConfiguration
+    var approval: ApprovalPolicy
+    var dataRoot: ApelinDataRoot = .current
+    var thinking: ThinkingLevel = .off
+    var serviceTier: ServiceTier?
+    var modelLimits: AgentModelLimits?
+    var maxTurns: Int?
+    var installRoot: String?
+    var systemState: SystemStateSource = .device
+    var network: NetworkPath = .system
+    var hostRestarted = false
+    var toolExtensionPolicy = ToolManifestPolicy()
+}
 
-    public init(
-        id: String = UUID().uuidString,
-        project: ProjectIdentity,
-        temporaryID: String? = nil,
-        provider: ProviderConfiguration,
-        approval: ApprovalPolicy,
-        dataRoot: ApelinDataRoot = .current,
-        mcpServers: [MCPServerConfiguration] = [],
-        thinking: ThinkingLevel = .off,
-        serviceTier: ServiceTier? = nil,
-        modelLimits: AgentModelLimits? = nil,
-        maxTurns: Int? = nil,
-        installRoot: String? = nil,
-        systemState: SystemStateSource = .device,
-        network: NetworkPath = .system,
-        hostRestarted: Bool = false,
-        toolExtensionPolicy: ToolManifestPolicy = ToolManifestPolicy(),
-    ) {
-        self.id = id
-        self.project = project
-        self.temporaryID = temporaryID
-        self.provider = provider
-        self.approval = approval
-        self.dataRoot = dataRoot
-        self.mcpServers = mcpServers
-        self.thinking = thinking
-        self.serviceTier = serviceTier
-        self.modelLimits = modelLimits
-        self.maxTurns = maxTurns
-        self.installRoot = installRoot
-        self.systemState = systemState
-        self.network = network
-        self.hostRestarted = hostRestarted
-        self.toolExtensionPolicy = toolExtensionPolicy
+extension AgentModelLimits {
+    /// Applies user context window / max output overrides to `model` (#68), capping automatic output at
+    /// a quarter of a custom window and sending explicit output limits on wires that omit automatic ones.
+    func applied(to model: Model) -> Model {
+        var model = model
+        if let window = contextWindow {
+            model.contextWindow = window
+            if maxOutputTokens == nil, model.maxTokens > 0, let capped = Self.automaticOutput(model.maxTokens, window: window) {
+                model.maxTokens = capped
+            }
+        }
+        if let output = maxOutputTokens {
+            model.maxTokens = output
+            var compat = model.compat ?? ModelCompat()
+            compat.omitsAutomaticOutputLimit = false
+            model.compat = compat
+        }
+        return model
+    }
+
+    static func automatic(of model: Model) -> AgentModelLimits {
+        AgentModelLimits(contextWindow: model.contextWindow > 0 ? model.contextWindow : nil, maxOutputTokens: OutputTokenPolicy.automaticLimit(for: model))
+    }
+}
+
+/// Emits one-shot `<context-usage>` tool-result notes as usage crosses `AgentContextBudget.suggestions`,
+/// resetting thresholds whenever usage drops back below them (e.g. after compaction).
+struct ContextNote {
+    private(set) var told = 0
+    static let tag = "context-usage"
+    static let automaticPercent = Int((AgentContextBudget.automaticCompaction * 100).rounded())
+
+    mutating func note(percent: Int) -> String? {
+        told = AgentContextBudget.suggestions.last { $0 <= percent && $0 <= told } ?? 0
+        guard percent < Self.automaticPercent,
+              let due = AgentContextBudget.suggestions.last(where: { $0 <= percent }), due > told
+        else { return nil }
+        told = due
+        return Self.text(percent: percent)
+    }
+
+    static func text(percent: Int) -> String {
+        let tool = AgentToolName.conversationCompact.rawValue
+        return "\n\n<\(tag)>The context is \(percent)% full. At a good stopping point, consider calling \(tool) to save space; at \(automaticPercent)% Apelin compacts it automatically.</\(tag)>"
+    }
+
+    static func removing(_ note: String, from content: [ToolResultBlock]) -> [ToolResultBlock] {
+        guard case let .text(last)? = content.last, last.text == note else { return content }
+        return Array(content.dropLast())
+    }
+
+    static func percent(_ usage: AgentContextUsage) -> Int {
+        usage.window > 0 ? Int((Double(usage.tokens) * 100 / Double(usage.window)).rounded(.down)) : 0
     }
 }

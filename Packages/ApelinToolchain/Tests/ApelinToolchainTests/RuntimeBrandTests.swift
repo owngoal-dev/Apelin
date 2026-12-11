@@ -5,44 +5,31 @@ import Testing
 
 struct RuntimeBrandTests {
     private func sample() throws -> (data: Data, mark: Int, directory: Int, hashes: Int, code: Int) {
-        let resources = try #require(Bundle.module.resourceURL)
-        let url = resources.appendingPathComponent("Fixtures/input/FixtureCodesigned")
-        var image = try MachOImage(Data(contentsOf: url))
-        let text = try #require(image.commands.firstIndex {
-            $0.kind == 0x19 && (try? $0.bytes.fixedString(8 ..< 24)) == "__TEXT"
-        })
-        try #require(image.commands[text].bytes.number(64, as: UInt32.self) >= 2)
-        // C++ tools have full-width names without a terminating NUL.
+        var image = try MachOImage(Data(contentsOf: fixture("input/FixtureCodesigned")))
+        let text = try #require(image.commands.firstIndex { $0.kind == 0x19 && (try? $0.bytes.fixedString(8 ..< 24)) == "__TEXT" })
+        try #require(image.commands[text].bytes.u32(64) >= 2)
+        // Exercise full-width 16-byte section name without NUL terminator.
         image.commands[text].bytes.replaceSubrange(152 ..< 168, with: Data("__gcc_except_tab".utf8))
-        let data = try image.signed(identifier: "runtime-brand-fixture")
-        let signed = try MachOImage(data)
-        var offset = 32
-        var mark: Int?
-        for command in signed.commands {
-            defer { offset += command.bytes.count }
-            guard command.kind == 0x19 else { continue }
-            let count = try Int(command.bytes.number(64, as: UInt32.self))
-            for index in 0 ..< count {
-                let section = 72 + index * 80
-                if try command.bytes.fixedString(section ..< section + 16) == "__text" {
-                    mark = offset + section + 24
-                }
+        let data = try image.signed(identifier: "runtime-brand-fixture"), signed = try MachOImage(data)
+        var offset = 32, mark: Int?
+        for cmd in signed.commands {
+            defer { offset += cmd.bytes.count }
+            guard cmd.kind == 0x19 else { continue }
+            for i in try 0 ..< cmd.bytes.i32(64) where try cmd.bytes.fixedString(72 + i * 80 ..< 88 + i * 80) == "__text" {
+                mark = offset + 72 + i * 80 + 24
             }
         }
-        let signature = try #require(signed.commands.first { $0.kind == 0x1D })
-        let start = try Int(signature.bytes.number(8, as: UInt32.self))
-        let count = try Int(data.number(start + 8, as: UInt32.self, big: true))
-        var directory: Int?
-        for index in 0 ..< count where try data.number(start + 12 + index * 8, as: UInt32.self, big: true) == 0 {
-            directory = try start + Int(data.number(start + 16 + index * 8, as: UInt32.self, big: true))
+        let start = try #require(signed.commands.first { $0.kind == 0x1D }).bytes.i32(8)
+        var dir: Int?
+        for i in try 0 ..< data.i32(start + 8, big: true) where try data.u32(start + 12 + i * 8, big: true) == 0 {
+            dir = try start + data.i32(start + 16 + i * 8, big: true)
         }
-        let cd = try #require(directory)
-        return try (data, #require(mark), cd, cd + Int(data.number(cd + 16, as: UInt32.self, big: true)), signed.firstContent)
+        let cd = try #require(dir)
+        return try (data, #require(mark), cd, cd + data.i32(cd + 16, big: true), signed.firstContent)
     }
 
     private func brand(_ data: Data, mark: Int, directory: Int, hashes: Int) -> Data {
         var result = data
-        // A synthetic jbrand with the required XOR checksum; no device ID.
         result.put(UInt64(0x0102_0304_0506_0700), at: mark)
         result.put(UInt32(2).bigEndian, at: directory + 12)
         result.replaceSubrange(hashes ..< hashes + 32, with: Data(SHA256.hash(data: result.prefix(4096))))
@@ -50,57 +37,42 @@ struct RuntimeBrandTests {
     }
 
     @Test func `restores only the runtime metadata`() throws {
-        let fixture = try sample()
-        let branded = brand(fixture.data, mark: fixture.mark, directory: fixture.directory, hashes: fixture.hashes)
-        #expect(try removingRuntimeBrand(from: branded) == fixture.data)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: file) }
-        try branded.write(to: file)
-        #expect(try matchesToolchainDigest(file, expected: sha256(fixture.data)))
-        #expect(try Data(contentsOf: file) == branded, "verification does not write the installed tool")
+        let f = try sample(), branded = brand(f.data, mark: f.mark, directory: f.directory, hashes: f.hashes)
+        #expect(try removingRuntimeBrand(from: branded) == f.data)
+        try withTempDir { dir in
+            let file = dir.appendingPathComponent("tool"); try branded.write(to: file)
+            #expect(try matchesToolchainDigest(file, expected: sha256(f.data)) && Data(contentsOf: file) == branded)
+            for malformed in [Data(), Data(f.data.prefix(32)), Data(f.data.dropLast(1))] {
+                try malformed.write(to: file); #expect(try !matchesToolchainDigest(file, expected: sha256(f.data)))
+            }
+        }
     }
 
     @Test(arguments: ["code", "signature", "mark", "dependency", "entitlements", "signature index"])
     func `rejects changes outside the runtime metadata`(change: String) throws {
-        let fixture = try sample()
-        var changed = brand(fixture.data, mark: fixture.mark, directory: fixture.directory, hashes: fixture.hashes)
+        let f = try sample()
+        var changed = brand(f.data, mark: f.mark, directory: f.directory, hashes: f.hashes)
         switch change {
         case "code":
-            changed[fixture.code] ^= 1
-            let page = fixture.code / 4096
-            let range = try page * 4096 ..< min((page + 1) * 4096, Int(changed.number(fixture.directory + 32, as: UInt32.self, big: true)))
-            changed.replaceSubrange(fixture.hashes + page * 32 ..< fixture.hashes + (page + 1) * 32, with: Data(SHA256.hash(data: changed.subdata(in: range))))
-        case "signature": changed[fixture.hashes] ^= 1
+            changed[f.code] ^= 1
+            let page = f.code / 4096, range = try page * 4096 ..< min((page + 1) * 4096, changed.i32(f.directory + 32, big: true))
+            changed.replaceSubrange(f.hashes + page * 32 ..< f.hashes + (page + 1) * 32, with: Data(SHA256.hash(data: changed.subdata(in: range))))
+        case "signature": changed[f.hashes] ^= 1
         case "mark":
-            changed[fixture.mark] ^= 1
-            changed.replaceSubrange(fixture.hashes ..< fixture.hashes + 32, with: Data(SHA256.hash(data: changed.prefix(4096))))
+            changed[f.mark] ^= 1
+            changed.replaceSubrange(f.hashes ..< f.hashes + 32, with: Data(SHA256.hash(data: changed.prefix(4096))))
         case "entitlements":
-            let key = try #require(changed.range(of: Data("platform-application".utf8)))
-            changed[key.lowerBound] ^= 1
+            try changed[#require(changed.range(of: Data("platform-application".utf8))).lowerBound] ^= 1
         case "signature index":
-            let image = try MachOImage(changed)
-            let command = try #require(image.commands.first { $0.kind == 0x1D })
-            let signature = try Int(command.bytes.number(8, as: UInt32.self))
-            changed.put(UInt32.max.bigEndian, at: signature + 8)
+            let sig = try #require(MachOImage(changed).commands.first { $0.kind == 0x1D }).bytes.i32(8)
+            changed.put(UInt32.max.bigEndian, at: sig + 8)
         default:
-            let name = Data("/usr/lib/".utf8)
-            let range = try #require(changed.range(of: name))
-            changed[range.lowerBound + 1] ^= 1
-            changed.replaceSubrange(fixture.hashes ..< fixture.hashes + 32, with: Data(SHA256.hash(data: changed.prefix(4096))))
+            try changed[#require(changed.range(of: Data("/usr/lib/".utf8))).lowerBound + 1] ^= 1
+            changed.replaceSubrange(f.hashes ..< f.hashes + 32, with: Data(SHA256.hash(data: changed.prefix(4096))))
         }
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: file) }
-        try changed.write(to: file)
-        #expect(try !matchesToolchainDigest(file, expected: sha256(fixture.data)))
-    }
-
-    @Test func `malformed data stays A mismatch`() throws {
-        let fixture = try sample()
-        for data in [Data(), Data(fixture.data.prefix(32)), Data(fixture.data.dropLast(1))] {
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            defer { try? FileManager.default.removeItem(at: file) }
-            try data.write(to: file)
-            #expect(try !matchesToolchainDigest(file, expected: sha256(fixture.data)))
+        try withTempDir { dir in
+            let file = dir.appendingPathComponent("tool"); try changed.write(to: file)
+            #expect(try !matchesToolchainDigest(file, expected: sha256(f.data)))
         }
     }
 }
