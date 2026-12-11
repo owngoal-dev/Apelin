@@ -1,8 +1,23 @@
 import Foundation
 
-/// Unified log levels, in increasing severity. `default` is os_log's own
-/// name for the level `os_log()` writes at.
-public enum LogLevel: String, Codable, Sendable, CaseIterable, Comparable {
+public enum DiagnosticsError: Error, Equatable, Sendable, LocalizedError {
+    case invalidParameter(String)
+    case unavailable(String)
+    case locked(screenOff: Bool)
+    case failed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .invalidParameter(message), let .unavailable(message), let .failed(message): message
+        case .locked(screenOff: true):
+            "The screen is off. Press the wake button to turn it on, then try again; a device with a passcode then shows its lock screen until the user unlocks it."
+        case .locked(screenOff: false):
+            "The device is locked. Press the wake button, which takes a device without a passcode past its lock screen, then try again; a device with a passcode stays locked until the user unlocks it."
+        }
+    }
+}
+
+public enum LogLevel: String, Sendable, CaseIterable, Comparable {
     case debug, info, `default`, error, fault
 
     private var rank: Int {
@@ -19,8 +34,6 @@ public enum LogLevel: String, Codable, Sendable, CaseIterable, Comparable {
         lhs.rank < rhs.rank
     }
 
-    /// The unified log's `os_log_type_t` values: 0x00 default, 0x01 info,
-    /// 0x02 debug, 0x10 error, 0x11 fault. Anything else reads as default.
     public init(logType: UInt8) {
         switch logType {
         case 0x01: self = .info
@@ -31,7 +44,6 @@ public enum LogLevel: String, Codable, Sendable, CaseIterable, Comparable {
         }
     }
 
-    /// icli's spelling: `notice` for the default level.
     public init(icliName: String) {
         switch icliName {
         case "debug": self = .debug
@@ -43,8 +55,7 @@ public enum LogLevel: String, Codable, Sendable, CaseIterable, Comparable {
     }
 }
 
-/// One unified log line, as both readers return it.
-public struct LogEntry: Codable, Hashable, Sendable {
+public struct LogEntry: Hashable, Sendable {
     public var date: Date?
     public var process: String
     public var pid: Int32
@@ -53,15 +64,7 @@ public struct LogEntry: Codable, Hashable, Sendable {
     public var level: LogLevel
     public var message: String
 
-    public init(
-        date: Date?,
-        process: String,
-        pid: Int32,
-        subsystem: String,
-        category: String,
-        level: LogLevel,
-        message: String,
-    ) {
+    public init(date: Date?, process: String, pid: Int32, subsystem: String, category: String, level: LogLevel, message: String) {
         self.date = date
         self.process = process
         self.pid = pid
@@ -72,30 +75,17 @@ public struct LogEntry: Codable, Hashable, Sendable {
     }
 }
 
-/// The fixed shape of every log request: no free-form predicate, nothing that
-/// names a file or a program. A reader takes this and nothing else.
-///
-/// The unified log is read live: `duration` is how long to listen, starting
-/// when the read starts. `since` drops entries stamped earlier, for a caller
-/// that started listening before the moment it cares about.
-public struct LogFilter: Codable, Hashable, Sendable {
-    /// Keeps this subsystem and its dotted children (`a.b` keeps `a.b.c`).
+public struct LogFilter: Hashable, Sendable {
     public var subsystem: String?
-    /// Exact process name, compared case-insensitively.
     public var process: String?
-    /// Case-sensitive substring of the message: a tweak's marker.
     public var messageContains: String?
     public var minimumLevel: LogLevel
-    /// Seconds to listen, 0.1–60.
     public var duration: TimeInterval
     public var since: Date?
-    /// At most this many entries come back, 1–5000. Entries past it are
-    /// counted as truncation, not kept.
     public var maxEntries: Int
 
     public static let durationRange: ClosedRange<TimeInterval> = 0.1 ... 60
     public static let maxEntriesRange: ClosedRange<Int> = 1 ... 5000
-    /// Bound on every string field, in UTF-8 bytes.
     public static let maxFieldBytes = 256
 
     public init(
@@ -116,14 +106,9 @@ public struct LogFilter: Codable, Hashable, Sendable {
         self.maxEntries = maxEntries
     }
 
-    /// Throws `DiagnosticsError.invalidParameter` naming the first field out
-    /// of range. A reader calls this before it opens anything.
     public func validate() throws {
         guard duration.isFinite, Self.durationRange.contains(duration) else {
-            let range = Self.durationRange
-            throw DiagnosticsError.invalidParameter(
-                String(format: "duration must be %g–%g seconds", range.lowerBound, range.upperBound),
-            )
+            throw DiagnosticsError.invalidParameter(String(format: "duration must be %g–%g seconds", Self.durationRange.lowerBound, Self.durationRange.upperBound))
         }
         guard Self.maxEntriesRange.contains(maxEntries) else {
             throw DiagnosticsError.invalidParameter("maxEntries must be \(Self.maxEntriesRange.lowerBound)–\(Self.maxEntriesRange.upperBound)")
@@ -131,8 +116,6 @@ public struct LogFilter: Codable, Hashable, Sendable {
         try validateMatchFields()
     }
 
-    /// `validate` without `duration` and `maxEntries`: what a `LiveLogSource`
-    /// checks, since its window and cap are its own.
     public func validateMatchFields() throws {
         for (name, value) in [("subsystem", subsystem), ("process", process), ("messageContains", messageContains)] {
             guard let value else { continue }
@@ -142,8 +125,6 @@ public struct LogFilter: Codable, Hashable, Sendable {
         }
     }
 
-    /// Whether an entry passes every field. `since` compares against the
-    /// entry's own date; an undated entry passes it.
     public func matches(_ entry: LogEntry) -> Bool {
         if let subsystem, entry.subsystem != subsystem, !entry.subsystem.hasPrefix(subsystem + ".") {
             return false
@@ -162,33 +143,4 @@ public struct LogFilter: Codable, Hashable, Sendable {
         }
         return true
     }
-}
-
-public struct LogReadResult: Codable, Hashable, Sendable {
-    public enum Source: String, Codable, Sendable {
-        /// icli's `captureSyslog`, in the mobile diagnostics worker.
-        case icli
-        /// `ApelinLogReader`'s own LoggingSupport live stream.
-        case liveStream
-    }
-
-    public var entries: [LogEntry]
-    /// More entries matched than `maxEntries` let through, or the source
-    /// itself stopped at its own cap before the filter could see everything.
-    public var truncated: Bool
-    public var source: Source
-
-    public init(entries: [LogEntry], truncated: Bool, source: Source) {
-        self.entries = entries
-        self.truncated = truncated
-        self.source = source
-    }
-}
-
-/// Anything that can answer a `LogFilter` in one bounded read: the
-/// icli-backed diagnostics worker and the root log reader both do.
-/// `ConfirmLoaded` listens through a `LiveLogSource` instead, so its window
-/// can outlast a bounded read and end as soon as the marker is heard.
-public protocol LogEvidenceSource: Sendable {
-    func readLogs(_ filter: LogFilter) throws -> LogReadResult
 }

@@ -1,4 +1,4 @@
-@testable import ApelinAgent
+@testable import ApelinAgentWorker
 import Foundation
 import Testing
 
@@ -19,7 +19,7 @@ struct EmptyVariableGuardTests {
         let general = try ProjectIdentity(id: "temporary:" + id, name: ProjectName(id))
         for project in [home.project, general] {
             let prompt = SystemPrompt.make(project: project, projectRoot: home.projectURL.path,
-                                           skills: [], mcpServers: [])
+                                           skills: [])
             let working = try #require(prompt.range(of: "# Working")?.upperBound)
             let device = try #require(prompt.range(of: "# This device")?.lowerBound)
             let section = prompt[working ..< device]

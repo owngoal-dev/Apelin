@@ -483,9 +483,19 @@ func toolchainPruneChecks() async throws {
 private final class EnvironmentHarness: @unchecked Sendable {
     let channel: WorkerChannel; let pid: pid_t; let registry: TaskRegistry; let bridge: InstallBridge
     let caller = Caller.worker(.environment, instance: nil)
+    private let eventContinuation: AsyncStream<(TaskID, String, JSONValue?)>.Continuation
 
     init(executable: String, assignment: WorkerAssignment, registry: TaskRegistry, bridge: InstallBridge) throws {
         self.registry = registry; self.bridge = bridge
+        let (eventStream, eventContinuation) = AsyncStream<(TaskID, String, JSONValue?)>.makeStream()
+        self.eventContinuation = eventContinuation
+        let caller = caller
+        Task {
+            for await (taskID, kind, payload) in eventStream {
+                guard let rec = await registry.record(taskID), case let .worker(role, key) = caller, rec.owner == role, rec.ownerKey == key else { continue }
+                await registry.append(taskID, kind: kind, payload: payload)
+            }
+        }
         let (local, remote) = try WorkerChannel.makePair(); defer { close(remote) }
         var actions: posix_spawn_file_actions_t?; posix_spawn_file_actions_init(&actions); defer { posix_spawn_file_actions_destroy(&actions) }
         posix_spawn_file_actions_adddup2(&actions, remote, 3)
@@ -504,13 +514,10 @@ private final class EnvironmentHarness: @unchecked Sendable {
             }
         }
         channel.onRequest { [self] req in await serve(req) }
-        channel.onEvent { [registry, caller] frame in
+        channel.onEvent { [eventContinuation] frame in
             guard let taskID = frame.header.taskID, let kind = frame.header.name else { return }
             let payload = frame.body.isEmpty ? nil : try? JSONCoding.decode(JSONValue.self, from: frame.body)
-            Task {
-                guard let rec = await registry.record(taskID), case let .worker(role, key) = caller, rec.owner == role, rec.ownerKey == key else { return }
-                await registry.append(taskID, kind: kind, payload: payload)
-            }
+            eventContinuation.yield((taskID, kind, payload))
         }
         channel.start()
         try channel.sendControl(WorkerControl.assign, body: assignment)
@@ -556,7 +563,7 @@ private final class EnvironmentHarness: @unchecked Sendable {
     }
 
     func stop() {
-        channel.close(); var status: Int32 = 0; waitpid(pid, &status, 0)
+        eventContinuation.finish(); channel.close(); var status: Int32 = 0; waitpid(pid, &status, 0)
     }
 }
 

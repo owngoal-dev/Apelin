@@ -1,0 +1,43 @@
+{
+  "uiElements": {
+    "source": "ax",
+    "pid": 800,
+    "elements": [
+      {"label": "Hello World", "identifier": "", "value": "", "role": "StaticText", "traits": 64, "enabled": true, "clickable": false, "visible": true, "frame": {"x": 40, "y": 300, "width": 300, "height": 22}, "x": 190, "y": 311},
+      {"label": "OK", "identifier": "hello.ok", "value": "", "role": "Button", "traits": 1, "enabled": true, "clickable": true, "visible": true, "frame": {"x": 40, "y": 360, "width": 300, "height": 44}, "x": 190, "y": 382},
+      {"label": "Volume", "identifier": "", "value": 0.5, "role": "Slider", "traits": 4096, "enabled": true, "clickable": true, "visible": true, "frame": {"x": 0, "y": 0, "width": 10, "height": 10}, "x": 5, "y": 5}
+    ],
+    "count": 3,
+    "truncated": true
+  },
+  "frontmostApp": {"bundle_id": "com.apple.springboard", "verified": true, "source": "runningboard"},
+  "runningApps": {
+    "apps": [{"bundle_id": "wiki.qaq.apelin", "name": "Apelin", "pid": 900, "executable": "/var/jb/Applications/Apelin.app/Apelin"}],
+    "count": 1,
+    "source": "runningboard"
+  },
+  "processes": {
+    "processes": [
+      {"pid": 0, "name": "kernel_task", "executable": ""},
+      {"pid": 800, "name": "SpringBoard", "executable": "/System/Library/CoreServices/SpringBoard.app/SpringBoard"},
+      {"pid": 812, "name": "dtremotedisplayd", "executable": "/private/var/run/com.apple.security.cryptexd/mnt/Developer/usr/libexec/dtremotedisplayd"},
+      {"pid": 901, "name": "com.apple.WebKit", "executable": ""}
+    ],
+    "count": 4
+  },
+  "installedApps": {
+    "apps": [{"bundle_id": "wiki.qaq.apelin", "name": "Apelin", "bundle_path": "/var/jb/Applications/Apelin.app"}],
+    "count": 1
+  },
+  "respring": {"restarted": true, "method": "frontboard_relaunch", "previous_pid": 800, "pid": 1200},
+  "crashLogs": {
+    "crashes": [
+      "/var/mobile/Library/Logs/CrashReporter/SpringBoard-2026-10-17-101500.ips",
+      "/var/mobile/Library/Logs/CrashReporter/Apelin-2026-10-16-090000.ips",
+      "/var/mobile/Library/Logs/CrashReporter/SpringBoard-2026-10-16-080000.ips"
+    ],
+    "count": 3
+  },
+  "lockState": {"locked": false, "screen_off": false},
+  "tapElement": {"tapped": true, "element": {"label": "OK", "identifier": "hello.ok", "value": "", "role": "Button", "enabled": true, "clickable": true, "visible": true, "frame": {"x": 40, "y": 360, "width": 300, "height": 44}, "x": 190, "y": 382}}
+}

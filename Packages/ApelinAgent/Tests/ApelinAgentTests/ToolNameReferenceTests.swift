@@ -1,4 +1,4 @@
-@testable import ApelinAgent
+@testable import ApelinAgentWorker
 import enum ApelinProtocol.AgentToolName
 import Foundation
 import KWWKAI
@@ -24,7 +24,6 @@ struct ToolNameReferenceTests {
     private static func prompts(_ home: TemporaryHome) throws -> [String] {
         let id = UUID().uuidString
         let temporary = try ProjectIdentity(id: "temporary:" + id, name: ProjectName(id))
-        let server = try MCPServerConfiguration(name: "docs", url: #require(URL(string: "https://example.com/mcp")))
         let environment = try EnvironmentPrompt.section(EnvironmentPrompt.inputs(
             AgentSessionConfiguration(project: home.project, provider: .githubCopilot(model: "m"), approval: ApprovalPolicy(mode: .confirm), dataRoot: home.dataRoot),
             root: ScopedRoot(home.projectURL),
@@ -36,7 +35,6 @@ struct ToolNameReferenceTests {
                 project: project,
                 projectRoot: home.projectURL.path,
                 skills: BuiltInSkills.all,
-                mcpServers: [server],
                 buildSystem: buildSystem,
                 memory: MemoryTools.prompt(nil),
                 environment: environment,

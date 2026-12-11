@@ -3,26 +3,16 @@ import KWWKAgent
 import KWWKAI
 import Network
 
-/// Whether the device has a route to the network, which a model request the
-/// network failed waits for (`NetworkRecovery`).
-public struct NetworkPath: Sendable {
-    /// False only while the system says there is no route; true before it
-    /// has said anything.
-    public var isSatisfied: @Sendable () -> Bool
+/// Whether the device has a network route (`NWPathMonitor`).
+struct NetworkPath: Sendable {
+    var isSatisfied: @Sendable () -> Bool
 
-    public init(isSatisfied: @escaping @Sendable () -> Bool) {
-        self.isSatisfied = isSatisfied
-    }
-
-    /// The system's answer: `NWPathMonitor`'s latest, from one monitor a
-    /// process, started when a session is first configured.
-    public static var system: NetworkPath {
+    static var system: NetworkPath {
         let monitor = PathMonitor.shared
         return NetworkPath { monitor.isSatisfied }
     }
 }
 
-/// `NWPathMonitor` kept running, its latest status readable from any task.
 private final class PathMonitor: @unchecked Sendable {
     static let shared = PathMonitor()
     private let monitor = NWPathMonitor()
@@ -30,13 +20,10 @@ private final class PathMonitor: @unchecked Sendable {
     @objc private dynamic var unsatisfied = false
 
     private init() {
-        monitor.pathUpdateHandler = { [weak self] path in
-            self?.update(unsatisfied: path.status == .unsatisfied)
-        }
+        monitor.pathUpdateHandler = { [weak self] path in self?.update(unsatisfied: path.status == .unsatisfied) }
         monitor.start(queue: DispatchQueue(label: "wiki.qaq.apelin.agent.network-path"))
     }
 
-    /// A path that needs a connection counts: the request may bring it up.
     @objc dynamic var isSatisfied: Bool {
         lock.withLock { !unsatisfied }
     }
@@ -46,70 +33,73 @@ private final class PathMonitor: @unchecked Sendable {
     }
 }
 
-/// Model requests the network failed, answered once it is back.
-///
-/// kwwk tries a failed request eight times within about a minute and a half
-/// (`ProviderRetryPolicy`; five times in fifteen seconds before 0.1.118),
-/// and takes a failed TLS handshake for a refused
-/// request it never tries again. A phone that changes networks or wakes
-/// from sleep is often offline for longer, and the turn ended with "The
-/// Internet connection appears to be offline." or "An SSL error has
-/// occurred…" for a spell it would have outlived.
-///
-/// Around the requests a session's agent makes (`AgentOptions.streamFn`),
-/// an attempt the network failed before kwwk had anything of the reply:
-/// - is handed to kwwk only once `NetworkPath` has a route again, or after
-///   `Patience.pathWait`, so kwwk's own retry goes out when it can get
-///   through; kwwk still retries it and counts the attempts;
-/// - is asked again here when its TLS handshake failed, at most
-///   `Patience.secureConnectionRetries` times, after a pause.
-///
-/// `onWait` hears of each wait first, and what it waits for. An attempt
-/// that streamed text, thinking or a call is kwwk's alone to take back
-/// (`streamRewind`) and ask again, and no tool runs twice: kwwk runs a call
-/// only once its message has settled.
-enum NetworkRecovery {
-    /// What a failed attempt waits for before it goes again.
-    enum Wait: Sendable {
-        /// A route to the network: the system says there is none.
-        case route
-        /// The pause before a failed handshake is asked again.
-        case handshake
+/// Detects spent account/plan allowance (#67) that kwwk would otherwise retry as a burst rate limit.
+enum SpentAllowance {
+    private static let codes: Set<String> = ["quota_exceeded"]
+    private static let words = [
+        "quota_exceeded", "premium request", "monthly chat messages limit",
+        "limit will reset", "limit exhausted", "package has expired", "plan has expired",
+        "reached your usage limit", "reached your monthly", "reached your weekly", "reached your daily",
+        "quota will reset", "quota will be refreshed",
+        "per day", "per-day", "daily limit",
+        "使用上限", "限额将在", "额度已用", "额度用尽", "额度已耗尽", "额度不足", "配额已用", "套餐已过期", "套餐已到期",
+    ]
+    private static let shortWindow = #"\b(?:per|a|each|/)\s?(?:second|sec|minute|min)\b|\b(?:rpm|tpm|rps)\b|每分钟|每秒"#
+
+    static func isSpent(_ failure: ProviderFailure) -> Bool {
+        switch failure.category {
+        case .quota: return true
+        case .rateLimit, .unknown:
+            if codes.contains(failure.providerCode?.lowercased() ?? "") {
+                return true
+            }
+            let text = [failure.providerCode, failure.message, failure.upstreamMessage].compactMap(\.self).joined(separator: " ").lowercased()
+            guard text.range(of: shortWindow, options: .regularExpression) == nil else { return false }
+            return words.contains(where: text.contains)
+        default: return false
+        }
     }
 
+    static func settled(_ failure: ProviderFailure) -> ProviderFailure {
+        guard failure.isRetryable, isSpent(failure) else { return failure }
+        var settled = failure
+        settled.shouldRetry = false
+        return settled
+    }
+
+    static func stream(_ inner: @escaping StreamFn) -> StreamFn {
+        NetworkRecovery.stream(path: NetworkPath { true }, inner: inner) { _ in }
+    }
+}
+
+/// Single-pass `StreamFn` relay: journals failed attempts, marks spent allowance
+/// non-retryable, waits for a network route on offline failures, and retries
+/// transient TLS handshake drops before any content has streamed.
+enum NetworkRecovery {
+    enum Wait: Sendable { case route, handshake }
+
     struct Patience: Sendable {
-        /// The longest one failure waits for a route, in milliseconds.
         var pathWait: UInt64 = 30000
-        /// How often the route is looked at meanwhile.
         var pathPoll: UInt64 = 100
-        /// The pause before a failed handshake is asked again.
         var secureConnectionPause: UInt64 = 1000
         var secureConnectionRetries = 2
-
         static let standard = Patience()
     }
 
-    /// `inner` with the failures above waited on, or asked again.
     static func stream(
         path: NetworkPath,
         patience: Patience = .standard,
-        inner: @escaping StreamFn = { model, context, options in
-            try await KWWKAI.stream(model: model, context: context, options: options)
-        },
+        inner: @escaping StreamFn = { model, context, options in try await KWWKAI.stream(model: model, context: context, options: options) },
+        onFailure: (@Sendable (AssistantMessage, Model) -> Void)? = nil,
         onWait: @escaping @Sendable (Wait) async -> Void,
     ) -> StreamFn {
         { model, context, options in
-            let first = try await inner(model, context, options)
+            let first: AssistantMessageStream
+            do { first = try await inner(model, context, options) }
+            catch let failure as ProviderFailure { throw SpentAllowance.settled(failure) }
             let (stream, out) = AssistantMessageStream.makeStream()
             Task {
-                await relay(
-                    first,
-                    to: out,
-                    path: path,
-                    patience: patience,
-                    cancellation: options?.cancellation,
-                    onWait: onWait,
-                ) {
+                await relay(first, model: model, to: out, path: path, patience: patience, cancellation: options?.cancellation, onFailure: onFailure, onWait: onWait) {
                     try await inner(model, context, options)
                 }
             }
@@ -117,49 +107,49 @@ enum NetworkRecovery {
         }
     }
 
-    /// A failure kwwk tries again and a missing route explains: a
-    /// connection dropped, refused or timed out.
     static func isLostConnection(_ failure: ProviderFailure) -> Bool {
         failure.isRetryable && [.transport, .timeout].contains(failure.category)
     }
 
-    /// `NSURLErrorSecureConnectionFailed`: a TLS handshake that failed, as
-    /// one does while the network changes under it. A certificate that will
-    /// not do (-1201 to -1206) is another failure, never asked again.
+    /// `NSURLErrorSecureConnectionFailed` only; certificate errors (-1201…-1206) are never retried.
     static func isFailedHandshake(_ failure: ProviderFailure) -> Bool {
         failure.transportDomain == NSURLErrorDomain && failure.transportCode == NSURLErrorSecureConnectionFailed
     }
 
-    /// Hands each attempt's events to `out` as they come, and its end once
-    /// judged: as it came, after a wait for the route, or asked again.
     private static func relay(
         _ first: AssistantMessageStream,
+        model: Model,
         to out: AssistantMessageStream.Continuation,
         path: NetworkPath,
         patience: Patience,
         cancellation: CancellationHandle?,
+        onFailure: (@Sendable (AssistantMessage, Model) -> Void)?,
         onWait: @Sendable (Wait) async -> Void,
         ask: @Sendable () async throws -> AssistantMessageStream,
     ) async {
         var attempt = first
-        // Whether kwwk has had any of the reply: a start alone carries
-        // nothing, and the next attempt's start stands in for it.
         var answered = false
         var retries = 0
         while true {
             var ending: AssistantMessageEvent?
             for await event in attempt {
                 switch event {
-                case .done, .error:
-                    ending = event
-                case .start:
-                    out.push(event)
-                default:
-                    answered = true
-                    out.push(event)
+                case .done, .error: ending = event
+                case .start: out.push(event)
+                default: answered = true; out.push(event)
                 }
             }
-            let final = await attempt.result()
+            var final = await attempt.result()
+            if final.stopReason == .error {
+                onFailure?(final, model)
+                if let failure = final.providerFailure {
+                    let settled = SpentAllowance.settled(failure)
+                    if settled != failure {
+                        final.failure = settled
+                        ending = .error(reason: .error, error: final)
+                    }
+                }
+            }
             guard !answered, final.stopReason == .error, let failure = final.providerFailure else {
                 finish(out, ending, final)
                 return
@@ -172,12 +162,16 @@ enum NetworkRecovery {
             }
             await onWait(lacksRoute ? .route : .handshake)
             do {
-                try await waitForRoute(path, patience: patience, cancellation: cancellation)
+                var waited: UInt64 = 0
+                while !path.isSatisfied(), waited < patience.pathWait {
+                    try await ProviderRetryPolicy.wait(patience.pathPoll, cancellation: cancellation)
+                    waited += patience.pathPoll
+                }
                 if asksAgain {
                     try await ProviderRetryPolicy.wait(patience.secureConnectionPause, cancellation: cancellation)
                 }
             } catch {
-                let stopped = stopped(final)
+                let stopped = AssistantMessage(content: [], api: final.api, provider: final.provider, model: final.model, stopReason: .aborted, errorMessage: "Request was aborted")
                 finish(out, .error(reason: .aborted, error: stopped), stopped)
                 return
             }
@@ -190,40 +184,10 @@ enum NetworkRecovery {
         }
     }
 
-    /// Returns once `path` has a route or `patience.pathWait` has passed;
-    /// throws once the request is stopped.
-    private static func waitForRoute(
-        _ path: NetworkPath,
-        patience: Patience,
-        cancellation: CancellationHandle?,
-    ) async throws {
-        var waited: UInt64 = 0
-        while !path.isSatisfied(), waited < patience.pathWait {
-            try await ProviderRetryPolicy.wait(patience.pathPoll, cancellation: cancellation)
-            waited += patience.pathPoll
-        }
-    }
-
-    private static func finish(
-        _ out: AssistantMessageStream.Continuation,
-        _ ending: AssistantMessageEvent?,
-        _ final: AssistantMessage,
-    ) {
+    private static func finish(_ out: AssistantMessageStream.Continuation, _ ending: AssistantMessageEvent?, _ final: AssistantMessage) {
         if let ending {
             out.push(ending)
         }
         out.end(final)
-    }
-
-    /// What a provider ends a request stopped before its reply with.
-    private static func stopped(_ failed: AssistantMessage) -> AssistantMessage {
-        AssistantMessage(
-            content: [],
-            api: failed.api,
-            provider: failed.provider,
-            model: failed.model,
-            stopReason: .aborted,
-            errorMessage: "Request was aborted",
-        )
     }
 }

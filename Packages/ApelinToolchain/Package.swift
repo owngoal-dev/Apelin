@@ -2,9 +2,10 @@
 import Foundation
 import PackageDescription
 
-let settingsURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    .appendingPathComponent("Configuration/Platforms.xcconfig")
-let settings = try String(contentsOf: settingsURL, encoding: .utf8)
+let settings = try String(
+    contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Configuration/Platforms.xcconfig"),
+    encoding: .utf8,
+)
 func deploymentTarget(_ key: String) -> String {
     for line in settings.split(separator: "\n") {
         let fields = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
@@ -17,25 +18,13 @@ func deploymentTarget(_ key: String) -> String {
 
 let package = Package(
     name: "ApelinToolchain",
-    platforms: [
-        .iOS(deploymentTarget("IPHONEOS_DEPLOYMENT_TARGET")),
-        .macOS(deploymentTarget("MACOSX_DEPLOYMENT_TARGET")),
-    ],
-    products: [
-        .library(name: "ApelinToolchain", targets: ["ApelinToolchain"]),
-        .executable(name: "apelin-toolchain-probe", targets: ["ToolchainProbe"]),
-    ],
-    // The one signer, apelin-build's too (Irisin's, MIT). Only the
-    // CryptoKit-only ApelinCodeSign links; ApelinFormats' libarchive pin
-    // resolves but is not linked into anything here.
+    platforms: [.iOS(deploymentTarget("IPHONEOS_DEPLOYMENT_TARGET")), .macOS(deploymentTarget("MACOSX_DEPLOYMENT_TARGET"))],
+    products: [.library(name: "ApelinToolchain", targets: ["ApelinToolchain"])],
+    // Links only CryptoKit-only ApelinCodeSign; ApelinFormats' libarchive pin is not linked here.
     dependencies: [.package(path: "../ApelinFormats")],
     targets: [
         .target(name: "CToolchainSystem", linkerSettings: [.linkedLibrary("z")]),
-        .target(
-            name: "ApelinToolchain",
-            dependencies: ["CToolchainSystem", .product(name: "ApelinCodeSign", package: "ApelinFormats")],
-        ),
-        .executableTarget(name: "ToolchainProbe", dependencies: ["ApelinToolchain"]),
+        .target(name: "ApelinToolchain", dependencies: ["CToolchainSystem", .product(name: "ApelinCodeSign", package: "ApelinFormats")]),
         .testTarget(
             name: "ApelinToolchainTests",
             dependencies: ["ApelinToolchain", .product(name: "ApelinCodeSign", package: "ApelinFormats")],

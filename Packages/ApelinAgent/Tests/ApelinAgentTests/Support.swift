@@ -1,23 +1,24 @@
-@testable import ApelinAgent
-import struct ApelinProtocol.ApelinError
-import struct ApelinProtocol.GitBranchComparison
-import struct ApelinProtocol.GitCommitSummary
-import struct ApelinProtocol.GitPushLease
-import struct ApelinProtocol.GitSquashResponse
+@testable import ApelinAgentWorker
+import ApelinCore
+import ApelinProtocol
+import struct ApelinToolCore.ToolManifestPolicy
+import Darwin
 import Foundation
+import KWWKAgent
+import KWWKAI
 
-/// A throwaway home with `Documents/wiki.qaq.apelin/Projects/<name>/`.
 struct TemporaryHome {
     let home: URL
     let dataRoot: ApelinDataRoot
     let project: ProjectIdentity
     let projectURL: URL
 
-    init(projectName: String = "Hello") throws {
+    init(projectName: String = "Hello", projectID: String? = nil) throws {
         home = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("apelin-agent-tests-\(UUID().uuidString)", isDirectory: true)
         dataRoot = ApelinDataRoot(home: home)
-        project = try ProjectIdentity(id: "project-\(UUID().uuidString.prefix(8))", name: ProjectName(projectName))
+        let id = projectID ?? "project-\(UUID().uuidString.prefix(8))"
+        project = try ProjectIdentity(id: id, name: ProjectName(projectName))
         projectURL = dataRoot.project(named: project.name)
         try FileManager.default.createDirectory(at: projectURL, withIntermediateDirectories: true)
     }
@@ -32,17 +33,285 @@ struct TemporaryHome {
         try String(contentsOf: projectURL.appendingPathComponent(relative), encoding: .utf8)
     }
 
+    private func writeJSON(_ obj: [String: Any], to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]).write(to: url)
+    }
+
+    @discardableResult
+    func addProject(name: String, id: String, displayName: String? = nil, external: Bool = false) throws -> ProjectIdentity {
+        let identity = try ProjectIdentity(id: id, name: ProjectName(name))
+        var obj: [String: Any] = ["projectID": id]
+        if let displayName {
+            obj["displayName"] = displayName
+        }
+        if external {
+            obj["kind"] = "workspace"
+        }
+        try writeJSON(obj, to: dataRoot.project(named: identity.name).appendingPathComponent("apelin-project.json"))
+        return identity
+    }
+
+    @discardableResult
+    func writeBuildArtifact(
+        buildID: String, projectID: String? = nil, configuration: String = "Release", bootstrap: String = "roothide",
+        packageID: String = "com.example.clock", version: String = "1.0.0", architecture: String = "iphoneos-arm64e",
+        digest: String = "sha256:aaa", packagingDigest: String? = nil, createFile: Bool = true,
+    ) throws -> URL {
+        let debDir = dataRoot.url.appendingPathComponent("Builds/packages", isDirectory: true)
+        try FileManager.default.createDirectory(at: debDir, withIntermediateDirectories: true)
+        let deb = debDir.appendingPathComponent("\(packageID)_\(version)_\(architecture).deb")
+        if createFile {
+            try Data("deb-\(buildID)".utf8).write(to: deb)
+        }
+        var obj: [String: Any] = [
+            "buildID": buildID, "projectID": projectID ?? project.id, "configuration": configuration, "bootstrap": bootstrap,
+            "packageID": packageID, "packageVersion": version, "architecture": architecture, "path": deb.path, "digest": digest,
+        ]
+        if let packagingDigest {
+            obj["packagingDigest"] = packagingDigest
+        }
+        try writeJSON(obj, to: dataRoot.url.appendingPathComponent("Builds/artifacts/\(buildID).json"))
+        return deb
+    }
+
+    func linkDistribution(fullName: String, sourceURL: String? = "https://someone.github.io/packages/", projectID: String) throws {
+        var obj: [String: Any] = ["fullName": fullName, "projectID": projectID]
+        if let sourceURL {
+            obj["sourceURL"] = sourceURL
+        }
+        try writeJSON(obj, to: dataRoot.url.appendingPathComponent("Settings/distribution.json"))
+    }
+
+    func host(
+        _ transport: FakeHost = .standard(), sessionID: String = UUID().uuidString,
+        project: ProjectIdentity? = nil, temporaryID: String? = nil, modelChoice: SessionModelChoice = SessionModelChoice(),
+    ) -> HostClient {
+        let p = project ?? self.project
+        return HostClient(
+            service: ApelinService(transport: transport), sessionID: sessionID, project: p,
+            projectURL: dataRoot.workspace(for: p.name, temporaryID: temporaryID), projectsURL: dataRoot.projects, modelChoice: modelChoice,
+        )
+    }
+
+    func session(
+        id: String = UUID().uuidString, provider: ProviderConfiguration, mode: ApprovalMode = .relaxed,
+        approval: ApprovalPolicy? = nil, temporaryID: String? = nil, project: ProjectIdentity? = nil,
+        thinking: ThinkingLevel = .off, serviceTier: ServiceTier? = nil, modelLimits: AgentModelLimits? = nil,
+        maxTurns: Int? = nil, installRoot: String? = nil, systemState: SystemStateSource = .device,
+        network: NetworkPath = NetworkPath { true }, hostRestarted: Bool = false,
+        toolExtensionPolicy: ToolManifestPolicy = ToolManifestPolicy(), fake: FakeHost = .standard(),
+        digests: (any ApprovalDigestStore)? = MockDigestLedger(), credentials: any CredentialSource = DeliveredCredentialSource(),
+    ) async throws -> AgentSession {
+        let p = project ?? self.project
+        let config = AgentSessionConfiguration(
+            id: id, project: p, temporaryID: temporaryID, provider: provider, approval: approval ?? ApprovalPolicy(mode: mode),
+            dataRoot: dataRoot, thinking: thinking, serviceTier: serviceTier, modelLimits: modelLimits, maxTurns: maxTurns,
+            installRoot: installRoot, systemState: systemState, network: network, hostRestarted: hostRestarted,
+            toolExtensionPolicy: toolExtensionPolicy,
+        )
+        return try await AgentSession(
+            configuration: config, host: host(fake, sessionID: id, project: p, temporaryID: temporaryID),
+            digests: digests, credentials: credentials,
+        )
+    }
+
     func remove() {
         try? FileManager.default.removeItem(at: home)
     }
 }
 
-/// The host's side of the digest rule: what the template says, what was
-/// approved, and the recording the host does when it relays an approval.
+final class FakeHost: ApelinTransport, @unchecked Sendable {
+    typealias Answer = @Sendable (WireRequest) throws -> (Encodable & Sendable, [OwnedDescriptor])
+
+    private let lock = PthreadLock()
+    private var answers: [AppOperation: Answer] = [:]
+    private var taskBatches: [String: TaskEventBatch] = [:]
+    private var log: [WireRequest] = []
+
+    func on(_ operation: AppOperation, _ answer: @escaping Answer) {
+        lock.withLock { answers[operation] = answer }
+    }
+
+    func on(_ operation: AppOperation, reply: some Encodable & Sendable) {
+        on(operation) { _ in (reply, []) }
+    }
+
+    func fail(_ operation: AppOperation, _ error: ApelinError) {
+        on(operation) { _ in throw error }
+    }
+
+    func onTask(
+        _ startOp: AppOperation, attach attachOp: AppOperation? = nil, kind: TaskKind = .environment,
+        taskID: String = "task-1", events: [(String, ApelinCore.JSONValue?)],
+    ) {
+        let b = batch(taskID, events)
+        lock.withLock { taskBatches[taskID] = b }
+        on(startOp, reply: TaskHandle(taskID: TaskID(taskID), kind: kind))
+        on(attachOp ?? kind.attachOperation) { [weak self] (req: WireRequest) -> (any Encodable & Sendable, [OwnedDescriptor]) in
+            let id = (try? JSONDecoder().decode(ApelinCore.JSONValue.self, from: req.payload))?["taskID"]?.stringValue ?? taskID
+            return (self?.lock.withLock { self?.taskBatches[id] } ?? batch(id, [stateEvent(.succeeded)]), [])
+        }
+    }
+
+    var requests: [WireRequest] {
+        lock.withLock { log }
+    }
+
+    var operations: [AppOperation] {
+        lock.withLock { log.map(\.operation) }
+    }
+
+    func requests<R: OperationRequest>(_: R.Type) -> [R] {
+        requests.filter { $0.operation == R.operation }.compactMap { try? $0.decode(R.self) }
+    }
+
+    func clearRequests() {
+        lock.withLock { log.removeAll() }
+    }
+
+    func call(_ request: WireRequest, descriptors _: [OwnedDescriptor]) async throws -> (WireReply, [OwnedDescriptor]) {
+        let answer = lock.withLock { () -> Answer? in log.append(request); return answers[request.operation] }
+        guard let answer else { return (.failure(request.requestID, .unimplemented(request.operation)), []) }
+        do {
+            let (value, descriptors) = try answer(request)
+            return (.success(request.requestID, AnyEncodable(value)), descriptors)
+        } catch let error as ApelinError { return (.failure(request.requestID, error), []) }
+    }
+
+    static func standard() -> FakeHost {
+        let host = FakeHost()
+        for op: AppOperation in [
+            .respring, .gitStage, .gitUnstage, .gitRemoteRemove, .gitAuthorSet, .gitCredentialSet,
+            .gitCredentialRemove, .agentPrompt, .agentAbort, .agentClose, .toolHostClose,
+        ] {
+            host.on(op, reply: Acknowledged())
+        }
+        host.on(.agentRunCode, reply: AgentRunCodeResponse(exitCode: 0, stdout: "ok", stderr: ""))
+        host.onTask(.buildStart, kind: .build, taskID: "build-1", events: [
+            ("artifact", try? ApelinCore.JSONValue(encoding: BuildArtifact(artifactID: "artifact-1", digest: "deb-digest-1", packageID: "wiki.qaq.hello", version: "1.0", buildID: "build-1", path: "/tmp/hello.deb"))),
+            stateEvent(.succeeded),
+        ])
+        host.onTask(.installPackage, kind: .install, taskID: "tx-1", events: [
+            ("result", try? ApelinCore.JSONValue(encoding: InstallResult(installationID: "inst-1", transactionID: "tx-1", packageID: "wiki.qaq.hello", version: "1.0"))),
+            stateEvent(.succeeded),
+        ])
+        host.onTask(.removePackage, kind: .install, taskID: "tx-2", events: [stateEvent(.succeeded)])
+        let loaded = ApelinProtocol.ConfirmLoadedResponse(loaded: true, evidence: [
+            LoadEvidence(kind: "log", passed: true, detail: "Hello loaded build-1"), LoadEvidence(kind: "filter", passed: true, detail: "matches"),
+        ])
+        host.onTask(.confirmLoaded, kind: .confirmLoaded, taskID: "confirm-1", events: [(TaskEvent.stateKind, .object([
+            "state": .string(TaskState.succeeded.rawValue),
+            ApelinProtocol.ConfirmLoadedResponse.stateMember: (try? ApelinCore.JSONValue(encoding: loaded)) ?? .null,
+        ]))])
+        host.on(.logStream, reply: batch("log-1", [stateEvent(.succeeded)]))
+        host.on(.crashList, reply: CrashListResponse(reports: []))
+        host.on(.crashOpen) { _ in (CrashOpenResponse(descriptor: DescriptorSlot(index: 0), size: 0), [descriptor(holding: Data())]) }
+        host.on(.crashSymbolicate) { req in try (CrashSymbolicateResponse(id: req.decode(CrashSymbolicateRequest.self).id, process: "App"), []) }
+        host.on(.captureScreen) { _ in (ApelinProtocol.CaptureScreenResponse(image: DescriptorSlot(index: 0), width: 1, height: 1), [descriptor(holding: Data([0x89, 0x50, 0x4E, 0x47]))]) }
+        host.on(.readUITree, reply: ApelinProtocol.ReadUITreeResponse(tree: .object(["elements": .array([])])))
+        host.on(.uiAction, reply: ApelinProtocol.UIActionResponse())
+        host.on(.sdkList, reply: SDKListResponse(sdks: [SDKRecord(id: "iPhoneOS16.5", canonicalName: "iPhoneOS16.5", version: "16.5", path: "/nonexistent", digest: "sha256:sdk")]))
+        host.on(.projectCheck, reply: ProjectCheckResponse(passed: true, diagnostics: []))
+        host.on(.extensionList, reply: ExtensionListResponse(extensions: [DevelopmentExtension(
+            id: "wiki.qaq.apelin.dev.tweak", version: "1.0", kind: .tweak, displayName: "Tweak",
+            templates: [TemplateSummary(id: "wiki.qaq.apelin.dev.tweak/tweak", displayName: "Tweak", parameters: [
+                TemplateParameter(name: "filter", kind: "string", defaultValue: .string("com.apple.springboard")),
+            ])],
+        )]))
+        host.on(.projectCreate) { let r = try $0.decode(ProjectCreateRequest.self); return (ProjectCreateResponse(projectID: "project-1", name: r.name, path: "/Projects/\(r.name)"), []) }
+        host.on(.projectRename) { let r = try $0.decode(ProjectRenameRequest.self); return (ProjectRenameResponse(projectID: r.projectID, displayName: r.displayName, changed: true), []) }
+        host.on(.projectDelete) { let r = try $0.decode(ProjectDeleteRequest.self); return (ProjectDeleteResponse(projectID: r.projectID, projectName: r.projectName ?? ""), []) }
+        host.on(.gitStatus, reply: GitStatusResponse(branch: "main", head: "abc123", entries: []))
+        host.on(.gitDiff, reply: GitDiffResponse(diff: ""))
+        host.on(.gitCommit, reply: GitCommitResponse(commitID: "def456"))
+        host.on(.gitInit, reply: GitInitResponse(branch: "main"))
+        let comp = GitBranchComparison(branch: "main", local: "abc123", localSubject: "Mine", remote: "abc123")
+        host.onTask(.gitFetch, taskID: "git-fetch", events: [
+            ("result", .object(["remote": .string("origin"), "updated": .array([]), "comparison": (try? ApelinCore.JSONValue(encoding: comp)) ?? .null])),
+            stateEvent(.succeeded),
+        ])
+        host.onTask(.gitPull, taskID: "git-pull", events: [("result", .object(["branch": .string("main"), "upToDate": .bool(true)])), stateEvent(.succeeded)])
+        host.onTask(.gitPush, taskID: "git-push", events: [("result", .object(["remote": .string("origin"), "branch": .string("main"), "commit": .string("abc123")])), stateEvent(.succeeded)])
+        host.onTask(.gitCloneInto, taskID: "git-clone", events: [("result", .object(["branch": .string("main"), "commit": .string("abc123")])), stateEvent(.succeeded)])
+        host.on(.gitRemoteList, reply: GitRemoteListResponse(remotes: []))
+        host.on(.gitRemoteSet) { let r = try $0.decode(GitRemoteSetRequest.self); return (GitRemoteSetResponse(remote: GitRemoteSummary(name: r.name, url: r.url)), []) }
+        host.on(.gitSettings, reply: GitSettingsResponse(credentials: [GitCredentialSummary(host: "github.com", username: "octocat")]))
+        host.on(.gitRepositoryCreate) {
+            let r = try $0.decode(GitRepositoryCreateRequest.self)
+            let full = (r.owner ?? "someone") + "/" + r.name
+            return (GitRepositoryCreateResponse(fullName: full, cloneURL: "https://github.com/\(full).git", url: "https://github.com/\(full)"), [])
+        }
+        host.on(.gitIssueCreate) { let r = try $0.decode(GitIssueCreateRequest.self); return (GitIssueCreateResponse(number: 7, url: "https://github.com/\(r.repository)/issues/7", repository: r.repository), []) }
+        host.on(.feedbackSend, reply: FeedbackSendResponse(number: 7, url: "https://github.com/owngoal-dev/Apelin/issues/7"))
+        host.on(.feedbackRead, reply: FeedbackReadResponse(
+            number: 12, url: "https://github.com/owngoal-dev/Apelin/issues/12", title: "The build log stops early",
+            body: "It ends before the link step.", footer: "Sent with Apelin 0.2.7 (18) · iOS 17.3.1 · rootless",
+            author: "someone", state: "open", isAuthor: true,
+        ))
+        host.on(.feedbackEdit) {
+            let r = try $0.decode(FeedbackEditRequest.self)
+            return (FeedbackEditResponse(number: r.number, url: "https://github.com/owngoal-dev/Apelin/issues/\(r.number)", title: r.title ?? r.expectedTitle, body: r.body ?? r.expectedBody), [])
+        }
+        host.on(.agentOpen, reply: AgentOpenResponse(sessionID: "child-session", task: TaskHandle(taskID: TaskID("child-task"), kind: .agent)))
+        host.on(.agentList, reply: AgentListResponse(sessions: []))
+        host.on(.agentAttach, reply: batch("child-task", [("finished", .object(["reason": .string("completed")]))]))
+        host.on(.toolchainStatus, reply: ToolchainStatusResponse(toolchains: [], activeTasks: []))
+        host.on(.toolchainCatalog, reply: ToolchainCatalogResponse(products: []))
+        host.on(.toolHostOpen, reply: ToolHostOpenResponse(sessionID: "tool-session-1"))
+        host.on(.toolHostCall) { try (ToolHostCallResponse(text: "\($0.decode(ToolHostCallRequest.self).tool) ran"), []) }
+        return host
+    }
+}
+
+struct AnyEncodable: Encodable {
+    let value: any Encodable
+    init(_ value: any Encodable) {
+        self.value = value
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try value.encode(to: encoder)
+    }
+}
+
+func batch(_ taskID: String, _ events: [(String, ApelinCore.JSONValue?)]) -> TaskEventBatch {
+    let numbered = events.enumerated().map { TaskEvent(seq: EventSeq(UInt64($0.offset + 1)), kind: $0.element.0, payload: $0.element.1) }
+    let state = numbered.last { $0.kind == TaskEvent.stateKind }?.payload?["state"]?.stringValue.flatMap(TaskState.init(rawValue:)) ?? .running
+    return TaskEventBatch(taskID: TaskID(taskID), events: numbered, state: state, lastSeq: numbered.last?.seq ?? .start, finished: state.isTerminal)
+}
+
+func stateEvent(_ state: TaskState, _ message: String? = nil) -> (String, ApelinCore.JSONValue?) {
+    var payload: [String: ApelinCore.JSONValue] = ["state": .string(state.rawValue)]
+    if let message {
+        payload["message"] = .string(message)
+    }
+    return (TaskEvent.stateKind, .object(payload))
+}
+
+func descriptor(holding data: Data) -> OwnedDescriptor {
+    let path = NSTemporaryDirectory() + "apelin-agent-test-\(UUID().uuidString)"
+    FileManager.default.createFile(atPath: path, contents: data)
+    let fd = open(path, O_RDONLY)
+    unlink(path)
+    return OwnedDescriptor(adopting: fd)
+}
+
+func toolText(_ result: AgentToolResult) -> String {
+    result.content.compactMap {
+        if case let .text(t) = $0 {
+            t.text
+        } else {
+            nil
+        }
+    }.joined(separator: "\n")
+}
+
 actor MockDigestLedger: ApprovalDigestStore {
     var current: [DescriptionKind: String] = [.build: "build-template", .packaging: "packaging-template"]
     var template: [DescriptionKind: String] = [.build: "build-template", .packaging: "packaging-template"]
     var approved: Set<String> = []
+    var artifacts: [String: String] = [:]
 
     func state(of kind: DescriptionKind, for project: ProjectIdentity) -> DescriptionState {
         let digest = current[kind]!
@@ -59,10 +328,6 @@ actor MockDigestLedger: ApprovalDigestStore {
         current[kind] = digest
     }
 
-    /// A workspace's packages by artifact ID, with the packaging digest
-    /// apelin-build recorded for each.
-    var artifacts: [String: String] = [:]
-
     func addArtifact(_ artifactID: String, packaging digest: String) {
         artifacts[artifactID] = digest
     }
@@ -75,730 +340,109 @@ actor MockDigestLedger: ApprovalDigestStore {
         return DescriptionState(digest: digest, baseline: .changed(diff: "a package not approved before"))
     }
 
-    /// What the host does when it relays a user's approval of a
-    /// `.descriptionChanged` request.
-    func record(_ request: ApprovalRequest, decision: ApprovalDecision) {
+    func record(_ request: ApprovalRequest, decision: ApelinAgentWorker.ApprovalDecision) {
         guard case .approve = decision, case let .descriptionChanged(kind, digest, _) = request.detail else { return }
         approved.insert("\(request.projectID)/\(kind.rawValue)/\(digest)")
     }
 }
 
-/// Records every call and answers with fixed values.
-actor MockBackend: AgentHostBackend {
-    enum Call: Equatable {
-        case runCode(RunCodeInvocation)
-        case build(digest: String, evidence: ApprovalEvidence)
-        case install(artifact: String, digest: String, packaging: String, evidence: ApprovalEvidence)
-        case removePackage(String)
-        case respring
-        case confirmLoaded(build: String, target: String)
-        case createProject(template: String, name: String, values: [String: TemplateValue])
-        case renameProject(projectID: String, displayName: String, automatic: Bool)
-        case deleteProject(projectID: String, folder: String, evidence: ApprovalEvidence)
-        case gitStatus
-        case gitDiff(path: String?, staged: Bool)
-        case gitStage([String])
-        case gitUnstage([String])
-        case gitCommit(String, all: Bool = false)
-        case gitInit
-        case gitFetch(remote: String?)
-        case gitPull(remote: String?)
-        case gitPush(remote: String?, branch: String?, url: String?, evidence: ApprovalEvidence)
-        case gitClone(url: String, branch: String?)
-        case gitSetAuthor(name: String?, email: String?)
-        case gitSaveCredential(host: String, username: String, token: String)
-        case gitRemoveCredential(host: String)
-        case conversationCreate(prompt: String, title: String?)
-        case conversationSend(sessionID: String, text: String)
-        case conversationList
-        case conversationRead(sessionID: String, afterSeq: UInt64?, waitSeconds: Int)
-        case conversationStop(sessionID: String, close: Bool)
-        /// A conversation call that went to another project.
-        case conversationElsewhere(tool: String, project: String, evidence: ApprovalEvidence)
-        case toolchains
-        case sdks
-        case toolchainSetup(productID: String, components: [String], evidence: ApprovalEvidence)
-        case toolchainSelfTest(String)
-        case sdkImport(url: String, branch: String, evidence: ApprovalEvidence)
-        case checkEnvironment(toolchainID: String?, sdkID: String?)
-        case feedback(title: String, body: String, evidence: ApprovalEvidence)
-        case feedbackRead(Int)
-        case feedbackEdit(FeedbackEditToolRequest)
-        case createRepository(RepositoryCreateApproval, evidence: ApprovalEvidence)
-        case createIssue(IssueCreateApproval, evidence: ApprovalEvidence)
-        case publishPackages(PackagePublishApproval, evidence: ApprovalEvidence)
-        case releasePackages(PackageReleaseApproval, evidence: ApprovalEvidence)
-        /// A fetch that compares a branch with the remote's, as a forced
-        /// push makes before it asks.
-        case gitFetchComparing(remote: String?, branch: String)
-        /// A push with a lease: forced.
-        case gitForcePush(remote: String?, branch: String?, url: String?, lease: GitPushLease, evidence: ApprovalEvidence)
-        /// A squash's preview: what it would combine, by base or count.
-        case gitSquashPreview(base: String?, count: Int?)
-        case gitSquash(base: String?, expectedHead: String?, message: String?, evidence: ApprovalEvidence)
-        case other(String)
+final class ToolHarness: @unchecked Sendable {
+    let home: TemporaryHome
+    let fake: FakeHost
+    let digests: MockDigestLedger
+    let gate: ApprovalGate
+    let runner: ToolRunner
+    private let lock = NSLock()
+    private var _asked: [ApprovalRequest] = []
+    private var autoDecision: ApelinAgentWorker.ApprovalDecision?
+
+    var asked: [ApprovalRequest] {
+        lock.withLock { _asked }
     }
 
-    /// What a fetch that compares a branch answers; nil: the remote has the
-    /// branch at the local commit.
-    var comparison: GitBranchComparison?
-
-    func setComparison(_ comparison: GitBranchComparison?) {
-        self.comparison = comparison
+    func clearAsked() {
+        lock.withLock { _asked.removeAll() }
     }
 
-    /// What a squash's preview answers: three commits after a base, none of
-    /// them on the upstream unless a test says so.
-    static let defaultSquashPreview = GitSquashResponse(
-        branch: "main",
-        previousHead: String(repeating: "d", count: 40),
-        base: String(repeating: "a", count: 40),
-        commits: [
-            GitCommitSummary(commit: String(repeating: "d", count: 40), subject: "Fix the hand"),
-            GitCommitSummary(commit: String(repeating: "c", count: 40), subject: "Draw the face"),
-            GitCommitSummary(commit: String(repeating: "b", count: 40), subject: "Hook the clock"),
-        ],
-        count: 3,
-    )
-
-    var squashPreview = MockBackend.defaultSquashPreview
-
-    func setSquashPreview(_ preview: GitSquashResponse) {
-        squashPreview = preview
-    }
-
-    func gitSquash(_ request: GitSquashToolRequest) -> GitSquashResponse {
-        guard !request.preview else {
-            calls.append(.gitSquashPreview(base: request.base, count: request.count))
-            return squashPreview
+    init(
+        projectName: String = "Hello", project: ProjectIdentity? = nil, temporaryID: String? = nil,
+        mode: ApprovalMode = .confirm, presets: ApprovalPresets = .default, asksBeforeScreen: Bool = true,
+        fake: FakeHost = .standard(), digests: MockDigestLedger = MockDigestLedger(),
+        decision: ApelinAgentWorker.ApprovalDecision? = nil, readOnlyRoots: ReadOnlyRoots = .none,
+        record: (@Sendable (AgentSessionEvent) async throws -> Void)? = nil, webFetch: WebFetch = .shared,
+        journal: SessionJournal? = nil, onGitWalk: (@Sendable () -> Void)? = nil,
+    ) throws {
+        home = try TemporaryHome(projectName: projectName)
+        self.fake = fake
+        self.digests = digests
+        autoDecision = decision
+        let targetProject = project ?? home.project
+        let workspace = home.dataRoot.workspace(for: targetProject.name, temporaryID: temporaryID)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let sinkBox = LockedBox<(@Sendable (ApprovalRequest) -> Void)?>(nil)
+        let capturedGate = ApprovalGate {
+            if case let .approvalRequested(request) = $0 {
+                sinkBox.withValue { $0 }?(request)
+            }
         }
-        calls.append(.gitSquash(
-            base: request.base,
-            expectedHead: request.expectedHead,
-            message: request.message,
-            evidence: request.context.approval,
-        ))
-        var done = squashPreview
-        done.commit = String(repeating: "e", count: 40)
-        return done
-    }
-
-    /// What apelin_package_publish reads before it asks: a linked
-    /// repository, a sign-in, and the builds a test records.
-    var publishRepository: PackagePublication.Repository? = .init(
-        fullName: "someone/packages",
-        sourceURL: "https://someone.github.io/packages/",
-    )
-    var publishSignedIn: Bool? = true
-    var buildRecords: [String: PackageBuildRecord] = [:]
-
-    func setPublishing(repository: PackagePublication.Repository?, signedIn: Bool?) {
-        publishRepository = repository
-        publishSignedIn = signedIn
-    }
-
-    func record(_ build: PackageBuildRecord) {
-        buildRecords[build.buildID] = build
-    }
-
-    func packagePublication(_ request: PackagePublicationRequest) -> PackagePublication {
-        PackagePublication(
-            repository: publishRepository,
-            signedIn: publishSignedIn,
-            builds: request.buildIDs.map { buildRecords[$0] },
+        gate = capturedGate
+        var root = try ScopedRoot(workspace)
+        root.onGitWalk = onGitWalk
+        let sessionID = UUID().uuidString
+        runner = ToolRunner(
+            sessionID: sessionID, project: targetProject, root: root,
+            policy: ApprovalPolicy(mode: mode, presets: presets, asksBeforeScreen: asksBeforeScreen),
+            host: HostClient(service: ApelinService(transport: fake), sessionID: sessionID, project: targetProject, projectURL: workspace, projectsURL: home.dataRoot.projects),
+            digests: digests, gate: capturedGate, memory: MemoryStore(root: home.dataRoot.url),
+            skills: home.dataRoot.skills, readOnlyRoots: readOnlyRoots, record: record, webFetch: webFetch, journal: journal,
         )
-    }
-
-    func publishPackages(_ request: PackagePublishToolRequest) -> PackagePublishToolResponse {
-        calls.append(.publishPackages(request.publication, evidence: request.context.approval))
-        let files = request.publication.packages.map { "\($0.packageID)_\($0.version)_\($0.architecture).deb" }
-        return PackagePublishToolResponse(
-            repository: request.publication.repository,
-            sourceURL: request.publication.sourceURL,
-            published: files,
-            alreadyPublished: [],
-            commit: "abc123",
-            next: "Package managers see them once the repository's workflow on GitHub has indexed debs/.",
-        )
-    }
-
-    /// What apelin_package_release reads before it asks: the project's
-    /// commit and GitHub remotes and a sign-in; the builds are `record`'s.
-    var releaseCommit: String? = String(repeating: "d", count: 40)
-    var releaseRemotes = ["someone/clock"]
-
-    func setRelease(commit: String?, remotes: [String], signedIn: Bool?) {
-        releaseCommit = commit
-        releaseRemotes = remotes
-        publishSignedIn = signedIn
-    }
-
-    func packageReleaseFacts(_ request: PackageReleaseFactsRequest) -> PackageReleaseFacts {
-        PackageReleaseFacts(
-            commit: releaseCommit,
-            branch: "main",
-            githubRemotes: releaseRemotes,
-            signedIn: publishSignedIn,
-            builds: request.buildIDs.map { buildRecords[$0] },
-        )
-    }
-
-    func releasePackages(_ request: PackageReleaseToolRequest) -> PackageReleaseToolResponse {
-        calls.append(.releasePackages(request.release, evidence: request.context.approval))
-        let files = request.release.packages.map { "\($0.packageID)_\($0.version)_\($0.architecture).deb" }
-        return PackageReleaseToolResponse(
-            repository: request.release.repository,
-            tag: request.release.tag,
-            commit: request.release.commit,
-            url: "https://github.com/\(request.release.repository)/releases/tag/\(request.release.tag)",
-            uploaded: files,
-            alreadyThere: [],
-            checksums: "added",
-            created: true,
-            warnings: [],
-            next: "The release is published on GitHub; give the user its link.",
-        )
-    }
-
-    /// What apelin_toolchain_list and apelin_sdk_list answer.
-    var toolchainList = ToolchainListToolResponse(
-        installed: [InstalledToolchain(id: "clt-16.4-c", version: "16.4", components: ["c"], newestSDK: "18.5", boundByThisProject: true)],
-        available: [
-            AvailableToolchain(productID: "082-27", version: "27.0", sizeBytes: 900_000_000, newestSDK: "27", unavailable: "This toolchain requires iOS 26.0 or later."),
-            AvailableToolchain(productID: "082-16", version: "16.4", sizeBytes: 800_000_000, newestSDK: "18.5", installedAs: ["clt-16.4-c"]),
-            AvailableToolchain(productID: "082-15", version: "15.3", sizeBytes: 700_000_000, newestSDK: "17.4", swift: "Swift 5.10"),
-        ],
-    )
-    var sdkList = SDKListToolResponse(
-        installed: [InstalledSDK(id: "iPhoneOS18.2-aaaaaaaa", version: "18.2", readBy: ["clt-16.4-c"], boundByThisProject: true)],
-        available: [
-            AvailableSDK(version: "17.5", branch: "sdk/iPhoneOS17.5", source: "OwnGoal iOS SDKs", sourceURL: "https://github.com/owngoal-dev/iOS-SDKs.git", readBy: ["clt-16.4-c"]),
-        ],
-    )
-    /// What apelin_project_set_environment's check answers, by SDK id.
-    var environmentFindings: [String: [EnvironmentDiagnostic]] = [:]
-    /// Other projects resolve_project finds, by name or id.
-    var otherProjects: [String: ProjectIdentity] = [:]
-    /// The project a conversation opens in when the call names none.
-    static let ownProject = try! ProjectIdentity(id: "project-own", name: ProjectName("Hello"))
-
-    /// What apelin_project_list answers: none, as a backend without other
-    /// projects answers, unless a test lists some.
-    var listedProjects = ProjectListToolResponse(projects: [], truncated: false)
-
-    func addProject(_ identity: ProjectIdentity) {
-        otherProjects[identity.id] = identity
-        otherProjects[identity.name.rawValue] = identity
-    }
-
-    func setListedProjects(_ listing: ProjectListToolResponse) {
-        listedProjects = listing
-    }
-
-    func setToolchainList(_ listing: ToolchainListToolResponse) {
-        toolchainList = listing
-    }
-
-    func setFindings(_ findings: [EnvironmentDiagnostic], forSDK sdkID: String) {
-        environmentFindings[sdkID] = findings
-    }
-
-    /// What git_status answers as the checked-out branch.
-    var gitBranch: String? = "main"
-
-    func setGitBranch(_ branch: String?) {
-        gitBranch = branch
-    }
-
-    var calls: [Call] = []
-    /// Each load check's wait, as the tool passed it on.
-    var confirmWaits: [Int?] = []
-    var sdkRoot: String = "/nonexistent"
-
-    func setSDKRoot(_ path: String) {
-        sdkRoot = path
-    }
-
-    /// The evidence of every shell_run call, refused ones included.
-    var runCodeEvidence: [ApprovalEvidence] = []
-    /// Every shell_run request that ran, whole: its invocation, working
-    /// directory and whether it asked for root.
-    var runCodeRequests: [RunCodeRequest] = []
-    /// Whether this host's preset rule refuses every preset, as the real
-    /// host does for a call its own rule does not count.
-    var refusesPresets = false
-
-    func setRefusesPresets(_ refuses: Bool) {
-        refusesPresets = refuses
-    }
-
-    func runCode(_ request: RunCodeRequest) throws -> RunCodeResponse {
-        runCodeEvidence.append(request.context.approval)
-        if refusesPresets, case .preset = request.context.approval {
-            throw HostRefusedPresetError(message: "the host does not recognise this command as a preset; ask the user")
+        let lock = lock
+        sinkBox.withValue { box in
+            box = { [weak self] request in
+                let next: ApelinAgentWorker.ApprovalDecision? = lock.withLock { self?._asked.append(request); return self?.autoDecision }
+                if let next {
+                    Task { await digests.record(request, decision: next); try? await capturedGate.resolve(request.id, decision: next) }
+                }
+            }
         }
-        calls.append(.runCode(request.invocation))
-        runCodeRequests.append(request)
-        return RunCodeResponse(exitCode: 0, stdout: "ok", stderr: "")
     }
 
-    func build(_ request: BuildRequest) -> BuildResponse {
-        calls.append(.build(digest: request.buildDescriptionDigest, evidence: request.context.approval))
-        return BuildResponse(
-            buildID: "build-1",
-            succeeded: true,
-            artifacts: [BuildArtifact(id: "artifact-1", kind: .package, name: "hello.deb", digest: "deb-digest-1")],
-        )
+    func setDecision(_ decision: ApelinAgentWorker.ApprovalDecision?) {
+        lock.withLock { autoDecision = decision }
     }
 
-    /// Whether the installer reports success.
-    var installSucceeds = true
-
-    func setInstallSucceeds(_ succeeds: Bool) {
-        installSucceeds = succeeds
+    func run(_ tool: AgentToolName, _ args: KWWKAI.JSONValue = [:], callID: String = "c1", cancellation: CancellationHandle? = nil) async throws -> AgentToolResult {
+        try await runner.run(.local(tool), toolCallID: callID, arguments: args, cancellation: cancellation)
     }
 
-    func install(_ request: InstallRequest) -> InstallResponse {
-        calls.append(.install(artifact: request.artifactID, digest: request.artifactDigest, packaging: request.packagingDescriptionDigest, evidence: request.context.approval))
-        return InstallResponse(
-            transactionID: "tx-1",
-            installationID: installSucceeds ? "inst-1" : nil,
-            packageID: "wiki.qaq.hello",
-            version: "1.0",
-            succeeded: installSucceeds,
-        )
+    func text(_ tool: AgentToolName, _ args: KWWKAI.JSONValue = [:], callID: String = "c1") async throws -> String {
+        try await toolText(run(tool, args, callID: callID))
     }
 
-    /// What apelin_package_list answers, newest first, as the host would;
-    /// nil for a host that cannot list them, so a removal goes by its id.
-    var installedPackages: [ListedInstallation]?
-    /// Whether that list was cut short.
-    var installationsTruncated = false
-    /// Every installation list asked for, package and project; a read, so
-    /// not among `calls`.
-    var installationQueries: [InstallationListToolRequest] = []
-    /// What the host answers a removal with instead of removing.
-    var removalRefusal: ApelinError?
-
-    func setInstallations(_ installations: [ListedInstallation], truncated: Bool = false) {
-        installedPackages = installations
-        installationsTruncated = truncated
+    func json(_ tool: AgentToolName, _ args: KWWKAI.JSONValue = [:], callID: String = "c1") async throws -> [String: Any] {
+        try await (JSONSerialization.jsonObject(with: Data(text(tool, args, callID: callID).utf8)) as? [String: Any]) ?? [:]
     }
 
-    func setRemovalRefusal(_ refusal: ApelinError?) {
-        removalRefusal = refusal
-    }
-
-    func removePackage(_ request: RemovePackageRequest) throws -> RemovePackageResponse {
-        if let removalRefusal {
-            throw removalRefusal
-        }
-        calls.append(.removePackage(request.installationID))
-        return RemovePackageResponse(transactionID: "tx-2", succeeded: true)
-    }
-
-    func installations(_ request: InstallationListToolRequest) throws -> InstallationListToolResponse {
-        installationQueries.append(request)
-        guard let installedPackages else { throw ToolDeniedError(message: "installed packages are not available here") }
-        let listed = installedPackages.filter {
-            (request.packageID == nil || $0.packageID == request.packageID)
-                && (request.projectID == nil || $0.projectID == request.projectID)
-        }
-        return InstallationListToolResponse(installations: listed, truncated: installationsTruncated)
-    }
-
-    func respring(_: RespringRequest) -> RespringResponse {
-        calls.append(.respring)
-        return RespringResponse(succeeded: true)
-    }
-
-    func confirmLoaded(_ request: ConfirmLoadedRequest) -> ConfirmLoadedResponse {
-        calls.append(.confirmLoaded(build: request.buildID, target: request.target))
-        confirmWaits.append(request.waitSeconds)
-        return ConfirmLoadedResponse(loaded: true, markerLogged: true, filterMatches: true, logEvidence: ["Hello loaded build-1"])
-    }
-
-    func readLogs(_: ReadLogsRequest) -> ReadLogsResponse {
-        calls.append(.other("readLogs"))
-        return ReadLogsResponse(entries: [])
-    }
-
-    func listCrashes(_: ListCrashesRequest) -> ListCrashesResponse {
-        calls.append(.other("listCrashes"))
-        return ListCrashesResponse(reports: [])
-    }
-
-    func readCrash(_ request: ReadCrashRequest) -> ReadCrashResponse {
-        calls.append(.other("readCrash"))
-        return ReadCrashResponse(reportID: request.reportID, text: "")
-    }
-
-    func symbolicateCrash(_ request: SymbolicateCrashRequest) -> SymbolicateCrashResponse {
-        calls.append(.other("symbolicateCrash"))
-        return SymbolicateCrashResponse(reportID: request.reportID, matchedImageUUID: nil, crashedThread: [])
-    }
-
-    func captureScreen(_: CaptureScreenRequest) -> CaptureScreenResponse {
-        calls.append(.other("captureScreen"))
-        return CaptureScreenResponse(attachmentID: "att-1", mimeType: "image/png", width: 1, height: 1, imageData: Data([0x89, 0x50]))
-    }
-
-    func readUITree(_: ReadUITreeRequest) -> ReadUITreeResponse {
-        calls.append(.other("readUITree"))
-        return ReadUITreeResponse(root: UIElementNode(id: "root", role: "application"))
-    }
-
-    func uiAction(_: UIActionRequest) -> UIActionResponse {
-        calls.append(.other("uiAction"))
-        return UIActionResponse(performed: true)
-    }
-
-    func registeredSDK(_: RegisteredSDKRequest) -> RegisteredSDKResponse {
-        RegisteredSDKResponse(sdkID: "iPhoneOS16.5", rootPath: sdkRoot, platform: "iphoneos", version: "16.5")
-    }
-
-    func checkDistribution(_: DistributionCheckRequest) -> DistributionCheckResponse {
-        DistributionCheckResponse(ready: true)
-    }
-
-    func projectTemplates() -> ProjectTemplateListResponse {
-        ProjectTemplateListResponse(templates: [
-            ProjectTemplate(id: "wiki.qaq.apelin.dev.tweak/tweak", name: "Tweak", kind: "tweak", parameters: [
-                ProjectTemplate.Parameter(name: "filter", kind: "string", defaultValue: .string("com.apple.springboard")),
-            ]),
-        ])
-    }
-
-    func createProject(_ request: ProjectCreateToolRequest) -> ProjectCreateToolResponse {
-        calls.append(.createProject(template: request.templateID, name: request.name, values: request.values))
-        return ProjectCreateToolResponse(projectID: "project-1", name: request.name)
-    }
-
-    func gitStatus(_: GitStatusToolRequest) -> GitStatusToolResponse {
-        calls.append(.gitStatus)
-        return GitStatusToolResponse(branch: gitBranch, head: "abc123", entries: [])
-    }
-
-    func gitDiff(_ request: GitDiffToolRequest) -> GitDiffToolResponse {
-        calls.append(.gitDiff(path: request.path, staged: request.staged))
-        return GitDiffToolResponse(diff: "")
-    }
-
-    func gitStage(_ request: GitPathsToolRequest) -> GitPathsToolResponse {
-        calls.append(.gitStage(request.paths))
-        return GitPathsToolResponse(paths: request.paths)
-    }
-
-    func gitUnstage(_ request: GitPathsToolRequest) -> GitPathsToolResponse {
-        calls.append(.gitUnstage(request.paths))
-        return GitPathsToolResponse(paths: request.paths)
-    }
-
-    func gitCommit(_ request: GitCommitToolRequest) -> GitCommitToolResponse {
-        calls.append(.gitCommit(request.message, all: request.all))
-        return GitCommitToolResponse(commitID: "def456")
-    }
-
-    func gitInit(_: GitInitToolRequest) -> GitInitToolResponse {
-        calls.append(.gitInit)
-        return GitInitToolResponse(branch: "main")
-    }
-
-    func gitFetch(_ request: GitRemoteToolRequest) -> GitTaskToolResponse {
-        guard let branch = request.branch else {
-            calls.append(.gitFetch(remote: request.remote))
-            return GitTaskToolResponse(remote: request.remote ?? "origin", updated: [])
-        }
-        calls.append(.gitFetchComparing(remote: request.remote, branch: branch))
-        let same = GitBranchComparison(branch: branch, local: "abc123", localSubject: "Mine", remote: "abc123")
-        return GitTaskToolResponse(remote: request.remote ?? "origin", updated: [], comparison: comparison ?? same)
-    }
-
-    func gitPull(_ request: GitRemoteToolRequest) -> GitTaskToolResponse {
-        calls.append(.gitPull(remote: request.remote))
-        return GitTaskToolResponse(branch: gitBranch, upToDate: true)
-    }
-
-    func gitPush(_ request: GitRemoteToolRequest) -> GitTaskToolResponse {
-        if let lease = request.lease {
-            calls.append(.gitForcePush(
-                remote: request.remote,
-                branch: request.branch,
-                url: request.url,
-                lease: lease,
-                evidence: request.context.approval,
-            ))
-            return GitTaskToolResponse(
-                remote: request.remote ?? "origin",
-                branch: request.branch,
-                commit: lease.localCommit,
-                from: lease.expectedCommit,
-                forced: true,
-            )
-        }
-        calls.append(.gitPush(
-            remote: request.remote,
-            branch: request.branch,
-            url: request.url,
-            evidence: request.context.approval,
-        ))
-        return GitTaskToolResponse(remote: request.remote ?? "origin", branch: request.branch, commit: "abc123")
-    }
-
-    func gitClone(_ request: GitCloneToolRequest) -> GitTaskToolResponse {
-        calls.append(.gitClone(url: request.url, branch: request.branch))
-        return GitTaskToolResponse(branch: request.branch ?? "main", commit: "abc123")
-    }
-
-    func gitSettings(context _: HostCallContext) -> GitSettingsToolResponse {
-        calls.append(.other("gitSettings"))
-        return GitSettingsToolResponse(credentials: [.init(host: "github.com", username: "octocat")])
-    }
-
-    func gitSetAuthor(_ request: GitAuthorToolRequest) -> GitSettingsToolResponse {
-        calls.append(.gitSetAuthor(name: request.name, email: request.email))
-        return GitSettingsToolResponse(authorName: request.name, authorEmail: request.email)
-    }
-
-    func gitSaveCredential(_ request: GitCredentialToolRequest) -> GitSettingsToolResponse {
-        calls.append(.gitSaveCredential(host: request.host, username: request.username, token: request.token))
-        return GitSettingsToolResponse(credentials: [.init(host: request.host, username: request.username)])
-    }
-
-    func gitRemoveCredential(_ request: GitCredentialRemoveToolRequest) -> GitSettingsToolResponse {
-        calls.append(.gitRemoveCredential(host: request.host))
-        return GitSettingsToolResponse()
-    }
-
-    func createIssue(_ request: IssueCreateToolRequest) -> IssueCreateToolResponse {
-        let issue = IssueCreateApproval(repository: request.repository, title: request.title, body: request.body)
-        calls.append(.createIssue(issue, evidence: request.context.approval))
-        return IssueCreateToolResponse(repository: request.repository, issue: 7, url: "https://github.com/\(request.repository)/issues/7")
-    }
-
-    func createRepository(_ request: RepositoryCreateToolRequest) -> RepositoryCreateToolResponse {
-        let repository = RepositoryCreateApproval(
-            owner: request.owner,
-            name: request.name,
-            visibility: request.visibility,
-            description: request.description,
-        )
-        calls.append(.createRepository(repository, evidence: request.context.approval))
-        let fullName = (request.owner ?? "someone") + "/" + request.name
-        return RepositoryCreateToolResponse(
-            fullName: fullName,
-            cloneURL: "https://github.com/\(fullName).git",
-            url: "https://github.com/\(fullName)",
-            next: "git_push with url https://github.com/\(fullName).git",
-        )
-    }
-
-    func conversationCreate(_ request: ConversationCreateToolRequest) -> ConversationCreateToolResponse {
-        if let target = request.target {
-            calls.append(.conversationElsewhere(tool: "apelin_conversation_create", project: target.id, evidence: request.context.approval))
-        } else {
-            calls.append(.conversationCreate(prompt: request.prompt, title: request.title))
-        }
-        return ConversationCreateToolResponse(
-            sessionID: "child-session",
-            taskID: "child-task",
-            project: request.target ?? Self.ownProject,
-            isThisProject: request.target == nil,
-        )
-    }
-
-    func conversationSend(_ request: ConversationSendToolRequest) -> ConversationActionToolResponse {
-        if let target = request.target {
-            calls.append(.conversationElsewhere(tool: "apelin_conversation_send", project: target.id, evidence: request.context.approval))
-        } else {
-            calls.append(.conversationSend(sessionID: request.sessionID, text: request.text))
-        }
-        return ConversationActionToolResponse(sessionID: request.sessionID, done: "sent")
-    }
-
-    func conversationList(_ request: ConversationListToolRequest) -> ConversationListToolResponse {
-        if let target = request.target {
-            calls.append(.conversationElsewhere(tool: "apelin_conversation_list", project: target.id, evidence: request.context.approval))
-        } else {
-            calls.append(.conversationList)
-        }
-        return ConversationListToolResponse(conversations: [])
-    }
-
-    func conversationRead(_ request: ConversationReadToolRequest) -> ConversationReadToolResponse {
-        if let target = request.target {
-            calls.append(.conversationElsewhere(tool: "apelin_conversation_read", project: target.id, evidence: request.context.approval))
-        } else {
-            calls.append(.conversationRead(sessionID: request.sessionID, afterSeq: request.afterSeq, waitSeconds: request.waitSeconds))
-        }
-        return ConversationReadToolResponse(sessionID: request.sessionID, state: .idle, lastSeq: 0)
-    }
-
-    func resolveProject(_ reference: String) throws -> ProjectIdentity {
-        guard let found = otherProjects[reference] else { throw ToolDeniedError(message: "no project \(reference)") }
-        return found
-    }
-
-    func projects() -> ProjectListToolResponse {
-        listedProjects
-    }
-
-    func renameProject(_ request: ProjectRenameToolRequest) -> ProjectRenameToolResponse {
-        calls.append(.renameProject(projectID: request.projectID, displayName: request.displayName, automatic: request.automatic))
-        return ProjectRenameToolResponse(projectID: request.projectID, folder: request.folder, displayName: request.displayName, changed: true)
-    }
-
-    func deleteProject(_ request: ProjectDeleteToolRequest) -> ProjectDeleteToolResponse {
-        calls.append(.deleteProject(projectID: request.projectID, folder: request.folder, evidence: request.context.approval))
-        return ProjectDeleteToolResponse(projectID: request.projectID, folder: request.folder)
-    }
-
-    func toolchains(context _: HostCallContext) -> ToolchainListToolResponse {
-        calls.append(.toolchains)
-        return toolchainList
-    }
-
-    func sdks(context _: HostCallContext) -> SDKListToolResponse {
-        calls.append(.sdks)
-        return sdkList
-    }
-
-    func toolchainSetup(_ request: ToolchainSetupToolRequest) -> ToolchainTaskToolResponse {
-        calls.append(.toolchainSetup(productID: request.productID, components: request.components, evidence: request.context.approval))
-        return ToolchainTaskToolResponse(succeeded: true, stages: ["downloading", "ready"])
-    }
-
-    func toolchainSelfTest(_ request: ToolchainSelfTestToolRequest) -> ToolchainTaskToolResponse {
-        calls.append(.toolchainSelfTest(request.toolchainID))
-        return ToolchainTaskToolResponse(succeeded: true, stages: ["validating"])
-    }
-
-    func sdkImport(_ request: SDKImportToolRequest) -> SDKImportToolResponse {
-        calls.append(.sdkImport(url: request.url, branch: request.branch, evidence: request.context.approval))
-        return SDKImportToolResponse(succeeded: true)
-    }
-
-    /// The registry's digest of each id is `sha256:<id>`.
-    func sendFeedback(_ request: FeedbackToolRequest) -> FeedbackToolResponse {
-        calls.append(.feedback(title: request.title, body: request.body, evidence: request.context.approval))
-        return FeedbackToolResponse(repository: "owngoal-dev/Apelin", issue: 7, url: "https://github.com/owngoal-dev/Apelin/issues/7")
-    }
-
-    /// What apelin_feedback_read answers, by number: #12, the user's own,
-    /// unless a test sets others.
-    var feedbackIssues: [Int: FeedbackReadToolResponse] = [12: FeedbackReadToolResponse(
-        repository: "owngoal-dev/Apelin",
-        issue: 12,
-        url: "https://github.com/owngoal-dev/Apelin/issues/12",
-        title: "The build log stops early",
-        state: "open",
-        author: "someone",
-        openedByUser: true,
-        body: "It ends before the link step.",
-        footer: "Sent with Apelin 0.2.7 (18) · iOS 17.3.1 · rootless",
-    )]
-
-    func setFeedbackIssue(_ issue: FeedbackReadToolResponse) {
-        feedbackIssues[issue.issue] = issue
-    }
-
-    func readFeedback(_ request: FeedbackReadToolRequest) throws -> FeedbackReadToolResponse {
-        calls.append(.feedbackRead(request.number))
-        guard let issue = feedbackIssues[request.number] else {
-            throw ToolDeniedError(message: "owngoal-dev/Apelin has no issue #\(request.number)")
-        }
-        return issue
-    }
-
-    /// Applied to the issue, as GitHub would, so a read after it sees it.
-    func editFeedback(_ request: FeedbackEditToolRequest) -> FeedbackEditToolResponse {
-        calls.append(.feedbackEdit(request))
-        if let issue = feedbackIssues[request.number] {
-            feedbackIssues[request.number] = FeedbackReadToolResponse(
-                repository: issue.repository,
-                issue: issue.issue,
-                url: issue.url,
-                title: request.title ?? issue.title,
-                state: issue.state,
-                author: issue.author,
-                openedByUser: issue.openedByUser,
-                body: request.body ?? issue.body,
-                footer: issue.footer,
-            )
-        }
-        let changed: [String] = [request.title.map { _ in "title" }, request.body.map { _ in "body" }].compactMap(\.self)
-        return FeedbackEditToolResponse(
-            repository: "owngoal-dev/Apelin",
-            issue: request.number,
-            url: "https://github.com/owngoal-dev/Apelin/issues/\(request.number)",
-            changed: changed,
-            title: request.title ?? request.expectedTitle,
-            body: request.body ?? request.expectedBody,
-        )
-    }
-
-    func checkEnvironment(_ request: EnvironmentCheckToolRequest) -> EnvironmentCheckToolResponse {
-        calls.append(.checkEnvironment(toolchainID: request.toolchainID, sdkID: request.sdkID))
-        let toolchain = request.toolchainID ?? "clt-16.4-c"
-        let sdk = request.sdkID ?? "iPhoneOS18.2-aaaaaaaa"
-        return EnvironmentCheckToolResponse(
-            toolchain: ComponentBinding(id: toolchain, digest: "sha256:" + toolchain),
-            sdk: ComponentBinding(id: sdk, digest: "sha256:" + sdk),
-            diagnostics: environmentFindings[sdk] ?? [],
-        )
-    }
-
-    func conversationStop(_ request: ConversationStopToolRequest) -> ConversationActionToolResponse {
-        calls.append(.conversationStop(sessionID: request.sessionID, close: request.close))
-        return ConversationActionToolResponse(sessionID: request.sessionID, done: request.close ? "closed" : "stopped")
-    }
-
-    // MARK: Agent tool extensions
-
-    /// The extension of each tool session the host opened, in order; the
-    /// session's ID is `tool-session-<n>`.
-    var toolSessionsOpened: [String] = []
-    var toolSessionsClosed: [String] = []
-    /// Every call made, in a session the host had or not.
-    var toolCalls: [ToolExtensionCallRequest] = []
-    /// Sessions the host let go when their extension exited.
-    var toolSessionsEnded: Set<String> = []
-    /// What a call in a session the host has answers.
-    var toolAnswer: @Sendable (ToolExtensionCallRequest) -> ToolExtensionCallResponse = { request in
-        ToolExtensionCallResponse(text: "\(request.tool) ran")
-    }
-
-    func setToolAnswer(_ answer: @escaping @Sendable (ToolExtensionCallRequest) -> ToolExtensionCallResponse) {
-        toolAnswer = answer
-    }
-
-    /// The extension of `sessionID` exits, and the host lets the session go.
-    func endToolSession(_ sessionID: String) {
-        toolSessionsEnded.insert(sessionID)
-    }
-
-    func openToolExtension(id: String) -> String {
-        toolSessionsOpened.append(id)
-        return "tool-session-\(toolSessionsOpened.count)"
-    }
-
-    func callToolExtension(_ request: ToolExtensionCallRequest) throws -> ToolExtensionCallResponse {
-        toolCalls.append(request)
-        guard !toolSessionsEnded.contains(request.sessionID) else {
-            throw ApelinError(.notFound, "no tool session \(request.sessionID)")
-        }
-        return toolAnswer(request)
-    }
-
-    func closeToolExtension(sessionID: String) {
-        toolSessionsClosed.append(sessionID)
+    func remove() {
+        home.remove()
     }
 }
 
-/// Collects session events in order.
 actor EventCollector {
     var events: [AgentSessionEvent] = []
     func add(_ event: AgentSessionEvent) {
         events.append(event)
+    }
+}
+
+final class LockedBox<T>: @unchecked Sendable {
+    private let lock = PthreadLock()
+    private var storage: T
+    init(_ value: T) {
+        storage = value
+    }
+
+    func withValue<R>(_ body: (inout T) throws -> R) rethrows -> R {
+        try lock.withLock { try body(&storage) }
     }
 }

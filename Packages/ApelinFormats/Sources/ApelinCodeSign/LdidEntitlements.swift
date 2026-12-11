@@ -1,28 +1,14 @@
-// Copied from Irisin (MIT, OwnGoal Studio, see LICENSE beside this file):
+// Copied from Irisin (MIT, OwnGoal Studio, see LICENSE):
 // Packages/IrisinKit/Sources/IrisinAdapter/MachO/LdidEntitlements.swift.
-// Changed here: a refusal is CodeSignFailure.unsupportedEntitlements rather
-// than Irisin's MachOFailure, the type is public, and Irisin's `roothide` list,
-// which nothing here read, is gone.
 
 import Foundation
 
-/// A program's entitlements as `ldid -M -S<file>` treats them: read from
-/// the XML the old signature carries, plus any keys given to merge(_:), and written
-/// back as the XML and DER blobs of the new signature.
-///
-/// ldid reads and writes that XML with libplist, whose dictionary keeps
-/// its keys in the order they arrived and replaces a value where it
-/// stands, and whose reader keeps every byte of a string as it was:
-/// Foundation sorts the keys, and `XMLParser` folds line ends and reads
-/// entities its own way. So both directions are written here, the writer
-/// held to Foundation in everything but the order (`xml()`), as is the
-/// DER, which is ldid's own, and held to the device's ldid by the fixtures.
+/// Order-preserving XML plist and DER entitlements matching `ldid -M -S<file>`
+/// (libplist keeps insertion order and raw bytes; Foundation sorts keys).
 public struct LdidEntitlements: Equatable, Sendable {
     public enum Value: Equatable, Sendable {
         case boolean(Bool)
-        /// Positive: ldid's DER cannot spell zero, and libplist writes a
-        /// negative one differently.
-        case integer(Int64)
+        case integer(Int64) // positive only: ldid's DER cannot encode zero or negative
         case string(String)
         case data(Data)
         case array([Value])
@@ -36,12 +22,8 @@ public struct LdidEntitlements: Equatable, Sendable {
 
     public private(set) var entries: [Entry]
 
-    /// `xml` is what the old signature's entitlements slot holds; empty is
-    /// no entitlements. A binary plist, a date, a real, anything else ldid
-    /// would not carry into DER, and XML libplist would read its own way
-    /// are refused.
     public init(xml: Data) throws {
-        guard !xml.isEmpty else {
+        if xml.isEmpty {
             entries = []
             return
         }
@@ -49,17 +31,12 @@ public struct LdidEntitlements: Equatable, Sendable {
         entries = try reader.read()
     }
 
-    /// Each key set to true, as `plist_dict_set_item` sets it.
     public mutating func merge(_ keys: [String]) {
         for key in keys {
             Self.set(key, .boolean(true), in: &entries)
         }
     }
 
-    /// The executable segment flags ldid derives: the main binary's for a
-    /// program's slice, and one for each entitlement that asks. ldid gives
-    /// can-execute-cdhash the bit of can-load-cdhash (0x100), and so does
-    /// this.
     public func executableSegmentFlags(mainBinary: Bool) -> UInt64 {
         let flags: [(key: String, bit: UInt64)] = [
             ("get-task-allow", 0x10), ("run-unsigned-code", 0x10), ("com.apple.private.cs.debugger", 0x20),
@@ -67,42 +44,23 @@ public struct LdidEntitlements: Equatable, Sendable {
             ("com.apple.private.amfi.can-load-cdhash", 0x100), ("com.apple.private.amfi.can-execute-cdhash", 0x100),
         ]
         return flags.reduce(mainBinary ? 1 : 0) { result, flag in
-            entries.first { $0.key.utf8.elementsEqual(flag.key.utf8) }?.value == .boolean(true)
-                ? result | flag.bit
-                : result
+            entries.first { $0.key.utf8.elementsEqual(flag.key.utf8) }?.value == .boolean(true) ? result | flag.bit : result
         }
     }
 
-    /// As libplist's `plist_to_xml` writes it, which is Foundation's XML to
-    /// the byte but in one thing: libplist keeps a dictionary's keys in the
-    /// order they arrived, and Foundation sorts them, so Foundation cannot
-    /// write it. The writer here is held to Foundation on every call: the
-    /// same list with its keys in Foundation's order must come out as
-    /// `PropertyListSerialization` writes it, so every byte but the order
-    /// is Foundation's, and a list the two would write differently is
-    /// refused rather than signed.
+    /// Writes libplist-ordered XML, verifying every byte except key order against Foundation.
     public func xml() throws -> Data {
-        let foundation = try? PropertyListSerialization.data(
-            fromPropertyList: Self.foundation(.dictionary(entries)),
-            format: .xml,
-            options: 0,
-        )
-        guard Self.document(.dictionary(entries), sorted: true) == foundation else {
-            throw CodeSignFailure.unsupportedEntitlements
-        }
+        let foundation = try? PropertyListSerialization.data(fromPropertyList: Self.foundation(.dictionary(entries)), format: .xml, options: 0)
+        guard Self.document(.dictionary(entries), sorted: true) == foundation else { throw CodeSignFailure.unsupportedEntitlements }
         return Self.document(.dictionary(entries), sorted: false)
     }
 
-    /// As ldid writes it: the dictionary a SET whose members are sorted as
-    /// encoded byte strings, not by key, and no wrapper around it.
     public var der: Data {
         Data(Self.der(.dictionary(entries)))
     }
 
-    /// Replaces the value where the key stands, or appends the key.
-    /// libplist compares keys as bytes; Swift's `==` would equate two
-    /// spellings of one character.
     private static func set(_ key: String, _ value: Value, in entries: inout [Entry]) {
+        // libplist compares raw UTF-8 bytes rather than Unicode-canonical String equality.
         if let index = entries.firstIndex(where: { $0.key.utf8.elementsEqual(key.utf8) }) {
             entries[index].value = value
         } else {
@@ -110,34 +68,21 @@ public struct LdidEntitlements: Equatable, Sendable {
         }
     }
 
-    /// Tabs, only `<`, `>` and `&` escaped, an empty container closed on
-    /// itself; `sorted` puts keys in the UTF-16 order Foundation writes.
     private static func document(_ value: Value, sorted: Bool) -> Data {
-        var out = Array("""
-        <?xml version="1.0" encoding="UTF-8"?>
-        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-        <plist version="1.0">
-
-        """.utf8)
+        var out = Array("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n".utf8)
         write(value, depth: 0, sorted: sorted, into: &out)
         out += "</plist>\n".utf8
         return Data(out)
     }
 
-    /// The list as Foundation holds it. The keys stay `NSString`s, which
-    /// compare as UTF-16, so two spellings of one character stay two keys.
     private static func foundation(_ value: Value) -> Any {
         switch value {
-        case let .boolean(value): NSNumber(value: value)
-        case let .integer(value): NSNumber(value: value)
-        case let .string(value): NSString(string: value)
-        case let .data(value): NSData(data: value)
-        case let .array(values): NSArray(array: values.map(foundation))
-        case let .dictionary(entries):
-            NSDictionary(
-                objects: entries.map { foundation($0.value) },
-                forKeys: entries.map { NSString(string: $0.key) },
-            )
+        case let .boolean(v): NSNumber(value: v)
+        case let .integer(v): NSNumber(value: v)
+        case let .string(v): NSString(string: v)
+        case let .data(v): NSData(data: v)
+        case let .array(v): NSArray(array: v.map(foundation))
+        case let .dictionary(e): NSDictionary(objects: e.map { foundation($0.value) }, forKeys: e.map { NSString(string: $0.key) })
         }
     }
 
@@ -157,38 +102,26 @@ public struct LdidEntitlements: Equatable, Sendable {
             out += "</\(tag)>\n".utf8
         }
         switch value {
-        case let .boolean(value):
-            out += (value ? "<true/>\n" : "<false/>\n").utf8
-        case let .integer(value):
-            out += "<integer>\(value)</integer>\n".utf8
-        case let .string(value):
-            text("string", value)
-        case let .data(value):
+        case let .boolean(v): out += (v ? "<true/>\n" : "<false/>\n").utf8
+        case let .integer(v): out += "<integer>\(v)</integer>\n".utf8
+        case let .string(v): text("string", v)
+        case let .data(v):
             out += "<data>\n".utf8
-            // lines no wider than 76 columns counting a tab as 8, whole
-            // groups of three bytes each, at most eight tabs in
             let lineIndent = [UInt8](repeating: 0x09, count: min(depth, 8))
             let perLine = (76 - lineIndent.count * 8) / 4 * 3
-            for start in stride(from: 0, to: value.count, by: perLine) {
-                let line = value.dropFirst(start).prefix(perLine)
-                out += lineIndent + Data(line).base64EncodedString().utf8 + [0x0A]
+            for start in stride(from: 0, to: v.count, by: perLine) {
+                out += lineIndent + Data(v.dropFirst(start).prefix(perLine)).base64EncodedString().utf8 + [0x0A]
             }
             out += indent + "</data>\n".utf8
         case let .array(values):
-            guard !values.isEmpty else {
-                out += "<array/>\n".utf8
-                return
-            }
+            guard !values.isEmpty else { out += "<array/>\n".utf8; return }
             out += "<array>\n".utf8
-            for value in values {
-                write(value, depth: depth + 1, sorted: sorted, into: &out)
+            for item in values {
+                write(item, depth: depth + 1, sorted: sorted, into: &out)
             }
             out += indent + "</array>\n".utf8
         case let .dictionary(entries):
-            guard !entries.isEmpty else {
-                out += "<dict/>\n".utf8
-                return
-            }
+            guard !entries.isEmpty else { out += "<dict/>\n".utf8; return }
             out += "<dict>\n".utf8
             for entry in sorted ? entries.sorted(by: { $0.key.utf16.lexicographicallyPrecedes($1.key.utf16) }) : entries {
                 out += indent + [0x09]
@@ -201,23 +134,13 @@ public struct LdidEntitlements: Equatable, Sendable {
 
     private static func der(_ value: Value) -> [UInt8] {
         switch value {
-        case let .boolean(value):
-            [0x01, 0x01, value ? 1 : 0]
-        case let .integer(value):
-            tagged(0x02, bigEndian(UInt64(value)))
-        case let .string(value):
-            tagged(0x0C, Array(value.utf8))
-        case let .data(value):
-            tagged(0x04, Array(value))
-        case let .array(values):
-            tagged(0x30, values.flatMap(der))
-        case let .dictionary(entries):
-            tagged(
-                0x31,
-                entries.map { tagged(0x30, tagged(0x0C, Array($0.key.utf8)) + der($0.value)) }
-                    .sorted { $0.lexicographicallyPrecedes($1) }
-                    .flatMap(\.self),
-            )
+        case let .boolean(v): [0x01, 0x01, v ? 1 : 0]
+        case let .integer(v): tagged(0x02, bigEndian(UInt64(v)))
+        case let .string(v): tagged(0x0C, Array(v.utf8))
+        case let .data(v): tagged(0x04, Array(v))
+        case let .array(v): tagged(0x30, v.flatMap(der))
+        case let .dictionary(e):
+            tagged(0x31, e.map { tagged(0x30, tagged(0x0C, Array($0.key.utf8)) + der($0.value)) }.sorted { $0.lexicographicallyPrecedes($1) }.flatMap(\.self))
         }
     }
 
@@ -227,33 +150,20 @@ public struct LdidEntitlements: Equatable, Sendable {
         return [tag, 0x80 | UInt8(length.count)] + length + content
     }
 
-    /// The fewest bytes that hold `value`, most significant first.
     private static func bigEndian(_ value: UInt64) -> [UInt8] {
         Array(withUnsafeBytes(of: value.bigEndian, Array.init).drop { $0 == 0 })
     }
 }
 
-extension LdidEntitlements {
-    /// The XML read as libplist's `plist_from_xml` reads it, for what an
-    /// entitlements file holds. What libplist reads its own way is refused
-    /// rather than guessed at: an entity it matches by the first letters, text
-    /// split by a comment or CDATA, a second key in a row, a key left without a
-    /// value, a byte that ends its C strings early, and elements after an empty
-    /// root, which it reads into that root. The rest it reads as written here:
-    /// every byte of a string kept (a CR too), the document read up to the
-    /// end of its root and no further.
-    private struct Reader {
-        /// A container being read.
+private extension LdidEntitlements {
+    struct Reader {
         private struct Frame {
             let isDictionary: Bool
-            /// The key read for the next value of a dictionary.
             var key: String?
             var entries: [LdidEntitlements.Entry] = []
-            /// Where each key of `entries` stands, by its bytes.
             var index: [[UInt8]: Int] = [:]
             var values: [LdidEntitlements.Value] = []
 
-            /// As `plist_dict_set_item`: the value replaced where the key stands.
             mutating func set(_ key: String, _ value: LdidEntitlements.Value) {
                 if let at = index[Array(key.utf8)] {
                     entries[at].value = value
@@ -264,27 +174,22 @@ extension LdidEntitlements {
             }
         }
 
-        /// Deeper than any entitlements go, and shallow enough for the writers'
-        /// recursion on a small stack.
         private static let depth = 64
-
+        private static let bad = CodeSignFailure.unsupportedEntitlements
         private let bytes: [UInt8]
         private var at = 0
         private var stack: [Frame] = []
-        /// An empty root, which libplist reads past.
         private var root: [LdidEntitlements.Entry]?
 
         init(_ data: Data) {
             bytes = Array(data)
         }
 
-        /// The root dictionary's entries. Anything refused throws
-        /// `CodeSignFailure.unsupportedEntitlements`.
         mutating func read() throws -> [LdidEntitlements.Entry] {
             let entries = try document()
-            // libplist turns a lone CF$UID into a UID, which ldid refuses
+            // libplist turns a lone CF$UID dict into a UID, which ldid refuses.
             if entries.count == 1, entries[0].key.utf8.elementsEqual("CF$UID".utf8), case .integer = entries[0].value {
-                throw CodeSignFailure.unsupportedEntitlements
+                throw Self.bad
             }
             return entries
         }
@@ -301,17 +206,13 @@ extension LdidEntitlements {
                 let (name, empty) = try tag()
                 switch name {
                 case "plist":
-                    guard !empty, !inPlist, stack.isEmpty, root == nil else {
-                        throw CodeSignFailure.unsupportedEntitlements
-                    }
+                    guard !empty, !inPlist, stack.isEmpty, root == nil else { throw Self.bad }
                     inPlist = true
                 case "/plist":
-                    // reached only past an empty root: libplist stops at the end
-                    // of any other
-                    guard !empty, inPlist, root != nil else { throw CodeSignFailure.unsupportedEntitlements }
+                    guard !empty, inPlist, root != nil else { throw Self.bad }
                     inPlist = false
                 case _ where root != nil:
-                    throw CodeSignFailure.unsupportedEntitlements
+                    throw Self.bad
                 case "dict", "array":
                     if empty {
                         try add(name == "dict" ? .dictionary([]) : .array([]))
@@ -319,78 +220,50 @@ extension LdidEntitlements {
                         try open(dictionary: name == "dict")
                     }
                 case "/dict", "/array":
-                    guard !empty, let frame = stack.popLast(), frame.isDictionary == (name == "/dict"), frame.key == nil else {
-                        throw CodeSignFailure.unsupportedEntitlements
-                    }
-                    guard !stack.isEmpty else {
-                        // the root, a dictionary (`open`): libplist reads no further
-                        return frame.entries
-                    }
+                    guard !empty, let frame = stack.popLast(), frame.isDictionary == (name == "/dict"), frame.key == nil else { throw Self.bad }
+                    guard !stack.isEmpty else { return frame.entries }
                     try add(frame.isDictionary ? .dictionary(frame.entries) : .array(frame.values))
                 case "key":
-                    guard !empty, let top = stack.indices.last, stack[top].isDictionary, stack[top].key == nil else {
-                        throw CodeSignFailure.unsupportedEntitlements
-                    }
-                    let key = try Self.string(text(closing: name, skippingSpace: false))
-                    stack[top].key = key
+                    guard !empty, let top = stack.indices.last, stack[top].isDictionary, stack[top].key == nil else { throw Self.bad }
+                    stack[top].key = try Self.string(text(closing: name, skippingSpace: false))
                 case "string":
-                    let string = try empty ? "" : Self.string(text(closing: name, skippingSpace: false))
-                    try add(.string(string))
+                    try add(.string(empty ? "" : Self.string(text(closing: name, skippingSpace: false))))
                 case "integer":
-                    // libplist reads it with strtoull in any base, and ldid's DER
-                    // cannot spell zero or a negative one: plain decimal only
-                    guard !empty else { throw CodeSignFailure.unsupportedEntitlements }
-                    let text = try text(closing: name, skippingSpace: true)
-                    let digits = text.prefix { (0x30 ... 0x39).contains($0) }
-                    guard digits.first.map({ $0 != 0x30 }) == true, text.dropFirst(digits.count).allSatisfy(Self.isSpace),
+                    guard !empty else { throw Self.bad }
+                    let raw = try text(closing: name, skippingSpace: true)
+                    let digits = raw.prefix { (0x30 ... 0x39).contains($0) }
+                    guard digits.first.map({ $0 != 0x30 }) == true, raw.dropFirst(digits.count).allSatisfy(Self.isSpace),
                           let value = Int64(String(decoding: digits, as: UTF8.self))
-                    else { throw CodeSignFailure.unsupportedEntitlements }
+                    else { throw Self.bad }
                     try add(.integer(value))
                 case "data":
-                    // libplist's decoder skips what it does not know; base64 that
-                    // reads back the same is what the two agree on
-                    let encoded = try empty ? "" : String(
-                        decoding: text(closing: name, skippingSpace: true).filter { !Self.isSpace($0) },
-                        as: UTF8.self,
-                    )
-                    guard let value = Data(base64Encoded: encoded), value.base64EncodedString() == encoded else {
-                        throw CodeSignFailure.unsupportedEntitlements
-                    }
+                    let encoded = try empty ? "" : String(decoding: text(closing: name, skippingSpace: true).filter { !Self.isSpace($0) }, as: UTF8.self)
+                    guard let value = Data(base64Encoded: encoded), value.base64EncodedString() == encoded else { throw Self.bad }
                     try add(.data(value))
                 case "true", "false":
-                    // libplist reads past any text in them; there is none here
-                    guard try empty || text(closing: name, skippingSpace: true).isEmpty else {
-                        throw CodeSignFailure.unsupportedEntitlements
-                    }
+                    guard try empty || text(closing: name, skippingSpace: true).isEmpty else { throw Self.bad }
                     try add(.boolean(name == "true"))
                 default:
-                    // a real, a date and anything that is no plist element
-                    throw CodeSignFailure.unsupportedEntitlements
+                    throw Self.bad
                 }
             }
-            // the end of the document, fine only after an empty root
-            guard stack.isEmpty, !inPlist, let root else { throw CodeSignFailure.unsupportedEntitlements }
+            guard stack.isEmpty, !inPlist, let root else { throw Self.bad }
             return root
         }
 
         private mutating func open(dictionary: Bool) throws {
-            // a value in a dictionary needs its key, and the root is a dictionary
-            guard stack.count < Self.depth, stack.last.map({ !$0.isDictionary || $0.key != nil }) ?? dictionary else {
-                throw CodeSignFailure.unsupportedEntitlements
-            }
+            guard stack.count < Self.depth, stack.last.map({ !$0.isDictionary || $0.key != nil }) ?? dictionary else { throw Self.bad }
             stack.append(Frame(isDictionary: dictionary))
         }
 
         private mutating func add(_ value: LdidEntitlements.Value) throws {
             guard let top = stack.indices.last else {
-                // a root that is not a container ends libplist's read, and one
-                // that is empty does not; only an empty dictionary is a dictionary
-                guard value == .dictionary([]) else { throw CodeSignFailure.unsupportedEntitlements }
+                guard value == .dictionary([]) else { throw Self.bad }
                 root = []
                 return
             }
             if stack[top].isDictionary {
-                guard let key = stack[top].key else { throw CodeSignFailure.unsupportedEntitlements }
+                guard let key = stack[top].key else { throw Self.bad }
                 stack[top].key = nil
                 stack[top].set(key, value)
             } else {
@@ -398,9 +271,6 @@ extension LdidEntitlements {
             }
         }
 
-        /// A tag's name, read past its `<` as libplist reads it, and whether it
-        /// closes itself. Only `<plist>` may carry attributes, their
-        /// double-quoted values skipped whole as libplist skips them.
         private mutating func tag() throws -> (name: String, empty: Bool) {
             let start = at
             while at < bytes.count, !" \t\r\n<>".utf8.contains(bytes[at]) {
@@ -408,7 +278,7 @@ extension LdidEntitlements {
             }
             var name = bytes[start ..< at]
             if at < bytes.count, bytes[at] != UInt8(ascii: ">") {
-                guard name.elementsEqual("plist".utf8) else { throw CodeSignFailure.unsupportedEntitlements }
+                guard name.elementsEqual("plist".utf8) else { throw Self.bad }
                 while at < bytes.count, bytes[at] != UInt8(ascii: "<"), bytes[at] != UInt8(ascii: ">") {
                     if bytes[at] == UInt8(ascii: "\"") {
                         at = try closingQuote()
@@ -424,26 +294,19 @@ extension LdidEntitlements {
             return (String(decoding: name, as: UTF8.self), empty)
         }
 
-        /// An element's text up to its closing tag, which must be what follows
-        /// it: libplist splits a text at a comment or CDATA and joins the parts
-        /// its own way.
         private mutating func text(closing name: String, skippingSpace: Bool) throws -> ArraySlice<UInt8> {
             if skippingSpace {
                 skipSpace()
             }
-            guard let end = bytes[at...].firstIndex(of: UInt8(ascii: "<")) else {
-                throw CodeSignFailure.unsupportedEntitlements
-            }
-            let text = bytes[at ..< end]
+            guard let end = bytes[at...].firstIndex(of: UInt8(ascii: "<")) else { throw Self.bad }
+            let raw = bytes[at ..< end]
             at = end + 1
             try expect("/" + name)
             skipSpace()
             try expect(">")
-            return text
+            return raw
         }
 
-        /// Skips what libplist skips between elements, past the `<`: `<?…?>`, a
-        /// comment, and a `<!DOCTYPE>` without an internal subset.
         private mutating func skipMarkup() throws -> Bool {
             if bytes[at...].starts(with: "?".utf8) {
                 try skip(past: "?>", quotes: true)
@@ -453,19 +316,16 @@ extension LdidEntitlements {
             } else if bytes[at...].starts(with: "!DOCTYPE".utf8) {
                 at += 8
                 while true {
-                    guard at < bytes.count, bytes[at] != UInt8(ascii: "[") else {
-                        throw CodeSignFailure.unsupportedEntitlements
-                    }
+                    guard at < bytes.count, bytes[at] != UInt8(ascii: "[") else { throw Self.bad }
                     if bytes[at] == UInt8(ascii: "\"") {
                         at = try closingQuote()
                     } else if bytes[at] == UInt8(ascii: ">") {
-                        at += 1
-                        break
+                        at += 1; break
                     }
                     at += 1
                 }
             } else if bytes[at...].starts(with: "!".utf8) {
-                throw CodeSignFailure.unsupportedEntitlements
+                throw Self.bad
             } else {
                 return false
             }
@@ -475,27 +335,23 @@ extension LdidEntitlements {
         private mutating func skip(past terminator: String, quotes: Bool) throws {
             while at < bytes.count {
                 if bytes[at...].starts(with: terminator.utf8) {
-                    at += terminator.utf8.count
-                    return
+                    at += terminator.utf8.count; return
                 }
                 if quotes, bytes[at] == UInt8(ascii: "\"") {
                     at = try closingQuote()
                 }
                 at += 1
             }
-            throw CodeSignFailure.unsupportedEntitlements
+            throw Self.bad
         }
 
-        /// Where the double quote opened at `at` closes.
         private func closingQuote() throws -> Int {
-            guard let close = bytes[(at + 1)...].firstIndex(of: UInt8(ascii: "\"")) else {
-                throw CodeSignFailure.unsupportedEntitlements
-            }
+            guard let close = bytes[(at + 1)...].firstIndex(of: UInt8(ascii: "\"")) else { throw Self.bad }
             return close
         }
 
         private mutating func expect(_ literal: String) throws {
-            guard bytes[at...].starts(with: literal.utf8) else { throw CodeSignFailure.unsupportedEntitlements }
+            guard bytes[at...].starts(with: literal.utf8) else { throw Self.bad }
             at += literal.utf8.count
         }
 
@@ -505,33 +361,23 @@ extension LdidEntitlements {
             }
         }
 
-        /// What libplist skips as space: these four and nothing else.
         private static func isSpace(_ byte: UInt8) -> Bool {
             [0x20, 0x09, 0x0A, 0x0D].contains(byte)
         }
 
-        /// A key's or a string's text: the five named entities and a numeric
-        /// reference of up to eight characters, as libplist takes them, and
-        /// UTF-8 with no NUL, which would end libplist's string.
         private static func string(_ text: ArraySlice<UInt8>) throws -> String {
-            var bytes: [UInt8] = []
+            var out: [UInt8] = []
             var at = text.startIndex
             while at < text.endIndex {
-                guard text[at] == UInt8(ascii: "&") else {
-                    bytes.append(text[at])
-                    at += 1
-                    continue
-                }
-                guard let end = text[at...].firstIndex(of: UInt8(ascii: ";")) else {
-                    throw CodeSignFailure.unsupportedEntitlements
-                }
+                guard text[at] == UInt8(ascii: "&") else { out.append(text[at]); at += 1; continue }
+                guard let end = text[at...].firstIndex(of: UInt8(ascii: ";")) else { throw Self.bad }
                 let name = text[(at + 1) ..< end]
                 switch String(decoding: name, as: UTF8.self) {
-                case "amp": bytes.append(UInt8(ascii: "&"))
-                case "lt": bytes.append(UInt8(ascii: "<"))
-                case "gt": bytes.append(UInt8(ascii: ">"))
-                case "quot": bytes.append(UInt8(ascii: "\""))
-                case "apos": bytes.append(UInt8(ascii: "'"))
+                case "amp": out.append(UInt8(ascii: "&"))
+                case "lt": out.append(UInt8(ascii: "<"))
+                case "gt": out.append(UInt8(ascii: ">"))
+                case "quot": out.append(UInt8(ascii: "\""))
+                case "apos": out.append(UInt8(ascii: "'"))
                 default:
                     let hex = name.dropFirst().first.map { $0 | 0x20 == UInt8(ascii: "x") } == true
                     let digits = name.dropFirst(hex ? 2 : 1)
@@ -539,16 +385,14 @@ extension LdidEntitlements {
                           digits.allSatisfy({ (0x30 ... 0x39).contains($0) || hex && (0x61 ... 0x66).contains($0 | 0x20) }),
                           let value = UInt32(String(decoding: digits, as: UTF8.self), radix: hex ? 16 : 10), value != 0,
                           let scalar = Unicode.Scalar(value)
-                    else { throw CodeSignFailure.unsupportedEntitlements }
-                    bytes += Array(String(scalar).utf8)
+                    else { throw Self.bad }
+                    out += Array(String(scalar).utf8)
                 }
                 at = end + 1
             }
-            let string = String(decoding: bytes, as: UTF8.self)
-            guard !bytes.contains(0), string.utf8.elementsEqual(bytes) else {
-                throw CodeSignFailure.unsupportedEntitlements
-            }
-            return string
+            let decoded = String(decoding: out, as: UTF8.self)
+            guard !out.contains(0), decoded.utf8.elementsEqual(out) else { throw Self.bad }
+            return decoded
         }
     }
 }

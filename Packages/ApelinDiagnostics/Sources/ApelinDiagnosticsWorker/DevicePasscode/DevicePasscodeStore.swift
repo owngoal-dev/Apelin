@@ -2,15 +2,10 @@ import ApelinProtocol
 import Foundation
 import Security
 
-/// The saved passcode, and how far its last use got.
 struct SavedPasscode: Codable, Equatable, Sendable {
     enum Stage: String, Codable, Sendable {
-        /// Its test passed, and no attempt with it is under way: usable.
         case verified
-        /// Written before each attempt and taken back after one that
-        /// unlocked or was not made. Found on a read, it means an attempt
-        /// whose end nobody saw (a crash, a kill): the passcode is dropped,
-        /// as if that attempt had failed.
+        /// Written before each unlock attempt; finding it on read means an unfinished attempt (crash/kill), so it is dropped.
         case attempting
     }
 
@@ -18,22 +13,13 @@ struct SavedPasscode: Codable, Equatable, Sendable {
     var stage: Stage
 }
 
-/// Where apelin-diagnostics keeps the device passcode. A read or a write
-/// that fails throws `ApelinError` (`unavailable`), and nothing is tried
-/// with a passcode whose stage could not be written first.
 protocol DevicePasscodeStore: Sendable {
     func read() throws -> SavedPasscode?
     func write(_ saved: SavedPasscode) throws
-    /// None saved is no error.
     func remove() throws
 }
 
-/// The keychain: one generic-password item, service and access group
-/// `wiki.qaq.apelin.device-passcode`, which only apelin-diagnostics carries
-/// (Packaging/Workers/apelin-diagnostics.entitlements), account `device`,
-/// data the JSON `{"passcode", "stage"}`. Readable after the first unlock,
-/// so an unlock reads it while the device is locked; this device only,
-/// never synchronised.
+/// Keychain storage scoped to apelin-diagnostics's access group, AfterFirstUnlockThisDeviceOnly, never synced.
 struct KeychainDevicePasscodeStore: DevicePasscodeStore {
     static let service = "wiki.qaq.apelin.device-passcode"
     static let accessGroup = "wiki.qaq.apelin.device-passcode"
@@ -75,9 +61,6 @@ struct KeychainDevicePasscodeStore: DevicePasscodeStore {
         guard status == errSecSuccess || status == errSecItemNotFound else { throw Self.failure(status) }
     }
 
-    /// Names the service, the group and the account, and refuses
-    /// synchronised items; on macOS it asks for the data-protection
-    /// keychain, so the iOS semantics hold there too.
     private static func query() -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
