@@ -40,9 +40,28 @@ struct DeepSeekProviderTests {
     }
 
     @Test
-    func `unknown IDs, text models and unrelated endpoints are not granted vision`() async throws {
+    func `text models keep text-only input, and unknown IDs or unrelated endpoints do not inherit DeepSeek catalog capabilities`() async throws {
+        // Known text-only DeepSeek model keeps its catalog text-only input
+        // even though generic openai-compatible endpoints default to vision.
+        let proSource = DeliveredCredentialSource([CredentialProviderID.openAICompatible:
+                OAuthCredentials(access: "key", refresh: "", expires: .max, extras: ["baseUrl": .string("https://api.deepseek.com")])])
+        let pro = try await ProviderResolver.resolve(.openAICompatible(model: "deepseek-v4-pro"), credentials: proSource)
+        #expect(pro.model.input == [.text])
+        #expect(pro.model.compat?.thinkingFormat == "deepseek")
+        #expect(pro.model.baseURL == "https://api.deepseek.com")
+
+        // Unknown model IDs on the DeepSeek store keep the plain text-only fallback.
+        let unknownDeepSeek = DeliveredCredentialSource([CredentialProviderID.deepSeek:
+                OAuthCredentials(access: "key", refresh: "", expires: .max)])
+        let unknown = try await ProviderResolver.resolve(.stored(storeID: CredentialProviderID.deepSeek, model: "unknown-model"), credentials: unknownDeepSeek)
+        #expect(unknown.model.input == [.text])
+        #expect(!unknown.model.reasoning)
+        #expect(unknown.model.compat == nil)
+        #expect(unknown.model.thinkingLevelMap == nil)
+
+        // Unknown IDs and unrelated endpoints do not receive DeepSeek's catalog
+        // overlay; they keep kwwk's openai-compatible defaults (including opt-out).
         for (base, id) in [
-            ("https://api.deepseek.com", "deepseek-v4-pro"),
             ("https://api.deepseek.com", "unknown-model"),
             ("https://api.deepseek.com.example.org/v1", "deepseek-flash"),
             ("https://example.org/v1", "deepseek-flash"),
@@ -50,8 +69,23 @@ struct DeepSeekProviderTests {
             let source = DeliveredCredentialSource([CredentialProviderID.openAICompatible:
                     OAuthCredentials(access: "key", refresh: "", expires: .max, extras: ["baseUrl": .string(base)])])
             let resolved = try await ProviderResolver.resolve(.openAICompatible(model: id), credentials: source)
-            #expect(resolved.model.input == [.text])
+            #expect(resolved.model.input == [.text, .image])
+            #expect(!resolved.model.reasoning)
+            #expect(resolved.model.compat?.thinkingFormat == nil)
+            #expect(resolved.model.thinkingLevelMap == nil)
             #expect(resolved.model.baseURL == base)
+
+            let textOnlySource = DeliveredCredentialSource([CredentialProviderID.openAICompatible:
+                    OAuthCredentials(access: "key", refresh: "", expires: .max, extras: [
+                        "baseUrl": .string(base),
+                        "imageInput": .bool(false),
+                    ])])
+            let textOnly = try await ProviderResolver.resolve(.openAICompatible(model: id), credentials: textOnlySource)
+            #expect(textOnly.model.input == [.text])
+            #expect(!textOnly.model.reasoning)
+            #expect(textOnly.model.compat?.thinkingFormat == nil)
+            #expect(textOnly.model.thinkingLevelMap == nil)
+            #expect(textOnly.model.baseURL == base)
         }
     }
 

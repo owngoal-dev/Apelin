@@ -20,13 +20,14 @@ let package = Package(
         .library(name: "ApelinAgentWorker", targets: ["ApelinAgentWorker"]),
     ],
     dependencies: [
-        // yellowplushq/kwwk v0.1.139 (69e6e0bf): removes AirRelay/Antigravity
-        // CLI (`agy`) from the shared SDK and introduces runtime provider
-        // registration hooks. Pinned to the exact release tag (and its commit
-        // in Package.resolved); bump deliberately (#73, #88).
+        // yellowplushq/kwwk v0.1.161 (4cf50641): adds ToolExecutionPolicy,
+        // cache-aware compaction & circuit breaker, multi-account auth pool,
+        // Task cancellation in HTTPClient, and model catalog refreshes. Pinned
+        // to the exact release tag (and its commit in Package.resolved); bump
+        // deliberately (#73, #88).
         .package(
             url: "https://github.com/yellowplushq/kwwk.git",
-            exact: "0.1.139",
+            exact: "0.1.161",
         ),
         // kwwk's swift-nio, held below 2.104.0. That release made
         // ByteToMessageHandler's decoder `~Copyable`, and an iOS runtime
