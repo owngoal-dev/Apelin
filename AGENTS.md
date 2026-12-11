@@ -238,7 +238,7 @@ the same executable in session mode; the workers are its children.
   checkout that no longer states exactly one where the rule says fails the
   build). The app shows a linked package's version only from this list
   (`LinkedPackage`): Model Providers' footer ends "Currently using kwwk
-  0.1.139." (owner, 2026-11-14), which is the kwwk the workers of the same
+  0.1.161." (owner, 2026-11-14), which is the kwwk the workers of the same
   build link, with no number kept by hand.
 - **No absolute build path in a shipped binary.** `#file` is concise
   (`SWIFT_UPCOMING_FEATURE_CONCISE_MAGIC_FILE`, prefix maps in `Base.xcconfig`);
@@ -2068,7 +2068,7 @@ What `CHECKLIST.md` asked to be written down, and where the answer lives.
   the conversation before any request that finds it past 75 % of the
   model's window, as it measures it (`AgentContextCompactor.currentUsage`:
   the system prompt, the tools and the messages, pending ones included);
-  the session passes the 75 % to `AgentAutoCompactOptions` itself
+  the session passes the 75 % to `AgentCompactionOptions` itself
   (`AgentContextBudget.automaticCompaction`) rather than leave it to kwwk's
   default, and the window is the user's when they set one (Agent sign-in ▸
   Model limits). The agent can compact sooner, at a stopping point of its

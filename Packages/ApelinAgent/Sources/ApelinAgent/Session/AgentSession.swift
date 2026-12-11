@@ -226,7 +226,7 @@ public actor AgentSession {
             maxTurns: configuration.maxTurns,
             // Before any request past three quarters of the window, said
             // here rather than left to kwwk's default (owner, 2026-11-21)
-            autoCompact: AgentAutoCompactOptions(
+            compaction: AgentCompactionOptions(
                 threshold: AgentContextBudget.automaticCompaction,
                 config: journal.observingCompaction(NativeCompactionFallback.configuration),
             ),
@@ -743,9 +743,9 @@ public actor AgentSession {
             return try await agent.withMaintenance { cancellation in
                 await AgentContextCompactor.compactAgent(
                     agent: agent,
-                    backgroundManager: agent.autoCompact?.backgroundManager,
+                    backgroundManager: agent.compaction?.backgroundManager,
                     sessionId: sessionID,
-                    config: agent.autoCompact?.config ?? NativeCompactionFallback.configuration,
+                    config: agent.compaction?.config ?? NativeCompactionFallback.configuration,
                     // the maintenance window is what keeps a run out
                     ignoreStreaming: true,
                     cancellation: cancellation,
@@ -848,9 +848,9 @@ public actor AgentSession {
         let outcome: AgentContextCompactionOutcome = if agent.state.messages == context.messages {
             await AgentContextCompactor.compactAgent(
                 agent: agent,
-                backgroundManager: agent.autoCompact?.backgroundManager,
+                backgroundManager: agent.compaction?.backgroundManager,
                 sessionId: id,
-                config: agent.autoCompact?.config ?? NativeCompactionFallback.configuration,
+                config: agent.compaction?.config ?? NativeCompactionFallback.configuration,
                 // the run is this step's, and waits for it
                 ignoreStreaming: true,
                 cancellation: cancellation,
@@ -906,7 +906,7 @@ public actor AgentSession {
     /// The share of the window past which the conversation is compacted
     /// before a request.
     var automaticCompactionThreshold: Double? {
-        agent.autoCompact?.threshold
+        agent.compaction?.threshold
     }
 
     /// How full the context is as kwwk measures it before a request: the
