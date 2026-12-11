@@ -10,35 +10,6 @@ final class WelcomeProvidersPage: WelcomeListPage {
         (String(localized: "Cursor"), .cursor),
         (String(localized: "GitHub Copilot"), .githubCopilot),
     ]
-    private enum Item: Hashable { case introduction, provider(AgentProvider) }
-    private enum Row: Equatable {
-        case introduction
-        case provider(AgentProvider, name: String, connected: Bool)
-        var id: Item {
-            switch self {
-            case .introduction: .introduction
-            case let .provider(provider, _, _): .provider(provider)
-            }
-        }
-    }
-
-    private lazy var dataSource = TableDataSource<Int, Item, Row>(
-        tableView: tableView,
-        identifier: { $0.id },
-    ) { [weak self] _, _, row in
-        self?.cell(for: row)
-    }
-
-    @objc private dynamic func updateRows() {
-        dataSource.update([(0, [.introduction]), (1, entries.map { entry in
-            Row.provider(
-                entry.1,
-                name: entry.0,
-                connected: accounts.contains { $0.provider == entry.1 && $0.signedIn },
-            )
-        })])
-    }
-
     private var accounts: [AgentAccount] = []
     private var loader: Task<Void, Never>?
     deinit { loader?.cancel() }
@@ -52,56 +23,33 @@ final class WelcomeProvidersPage: WelcomeListPage {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        load()
+        reloadAccounts()
     }
 
-    private func cell(for row: Row) -> UITableViewCell {
-        guard case let .provider(provider, name, connected) = row else {
-            let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-            var content = UIListContentConfiguration.cell()
-            content.text = String(localized: "Sign in to the account the agent uses to write, build and install your tweaks.")
-            content.textProperties.font = .preferredFont(forTextStyle: .body)
-            content.textProperties.numberOfLines = 0
-            cell.contentConfiguration = content
-            cell.selectionStyle = .none
-            return cell
+    @objc private dynamic func updateRows() {
+        let rows = entries.map { name, provider in
+            let connected = accounts.contains { $0.provider == provider && $0.signedIn }
+            return FormRow.value(
+                provider.rawValue, title: name, style: .plain,
+                image: provider.icon.map { .rendered($0, id: provider.rawValue) }, imageMaxSize: 40,
+                accessory: connected ? .checkmark : .disclosureIndicator,
+                a11y: FormAccessibility(label: name, value: connected ? String(localized: "Connected") : nil, isElement: true),
+                onSelect: { [weak self] in self?.signIn(provider) },
+            )
         }
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        var content = cell.defaultContentConfiguration()
-        content.text = name
-        content.image = provider.icon
-        content.imageProperties.maximumSize = CGSize(width: 40, height: 40)
-        cell.contentConfiguration = content
-        // a signed-in account is ticked; tapping it still picks its models
-        cell.accessoryType = connected ? .checkmark : .disclosureIndicator
-        cell.isAccessibilityElement = true
-        cell.accessibilityLabel = name
-        cell.accessibilityValue = connected
-            ? String(localized: "Connected") : nil
-        return cell
+        apply([
+            Self.introSection(String(localized: "Sign in to the account the agent uses to write, build and install your tweaks.")),
+            FormSection("providers", footer: String(localized: "You can add more providers later in Settings."), rows: rows),
+        ])
     }
 
-    @objc dynamic func tableView(_: UITableView, viewForFooterInSection section: Int) -> UIView? {
-        guard dataSource.sectionIdentifier(for: section) == 1 else { return nil }
-        return text(.groupedFooter(), String(localized: "You can add more providers later in Settings."))
-    }
-
-    @objc dynamic func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        guard case let .provider(provider, _, _)? = dataSource.value(at: indexPath) else { return }
-        signIn(provider)
-    }
-
-    @objc(apelin_load) private dynamic func load() {
+    @objc private dynamic func reloadAccounts() {
         loader?.cancel()
-        dataSource.beginLoad()
+        formList.dataSource.beginLoad()
         loader = Task { [weak self] in
-            do {
-                let response = try await ApelinService.app.agentAccountList()
-                guard !Task.isCancelled, let self else { return }
-                accounts = response.accounts
-                updateRows()
-            } catch {}
+            guard let response = try? await ApelinService.app.agentAccountList(), !Task.isCancelled, let self else { return }
+            accounts = response.accounts
+            updateRows()
         }
     }
 
@@ -111,17 +59,14 @@ final class WelcomeProvidersPage: WelcomeListPage {
             do {
                 let accounts = try await ApelinService.app.agentAccountList().accounts
                 guard let account = accounts.first(where: { $0.provider == provider }) else {
-                    throw ApelinError(
-                        .unimplemented,
-                        String(localized: "This provider is not available. You can add another provider in Settings."),
-                    )
+                    throw ApelinError(.unimplemented, String(localized: "This provider is not available. You can add another provider in Settings."))
                 }
                 guard presentedViewController == nil, view.window != nil else { return }
                 if account.signedIn {
                     presentPageAsFormSheet(ModelActivationController(account: account))
                 } else {
                     let page = ProviderLoginController(account: account)
-                    page.onFinish = { [weak self] in self?.load() }
+                    page.onFinish = { [weak self] in self?.reloadAccounts() }
                     presentPageAsFormSheet(page)
                 }
             } catch { presentNotice(title: "Provider Unavailable", message: error.readableMessage) }

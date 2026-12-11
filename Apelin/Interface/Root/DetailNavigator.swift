@@ -1,49 +1,67 @@
+import SnapKit
+import Then
 import UIKit
 
-/// The detail column. The page the sidebar picks is the stack's root, so
-/// there is nothing under it to go back to: no back button, no swipe, and
-/// a page that pops itself stops there. `NothingSelectedController` until
-/// there is a page.
 final class DetailNavigator: UINavigationController {
     override func viewDidLoad() {
         super.viewDidLoad()
         viewControllers = [NothingSelectedController()]
-        // the detail side never grows a large title, whatever a page asks for
         navigationBar.prefersLargeTitles = false
     }
 
-    /// Puts `page` at the root of the column.
     @objc dynamic func show(_ page: UIViewController) {
         guard topViewController !== page else { return }
-        // one step: a pop followed by a push lands on a stack two screens
-        // deep only after the next touch
-        let transitionFromPlaceholder = viewControllers.first is NothingSelectedController
-            && !(page is NothingSelectedController)
+        let fadePlaceholder = viewControllers.first is NothingSelectedController && !(page is NothingSelectedController)
         parent?.view.layoutIfNeeded()
         view.layoutIfNeeded()
-        let placeholder = transitionFromPlaceholder && view.window != nil && !UIAccessibility.isReduceMotionEnabled
+        let placeholder = fadePlaceholder && view.window != nil && !UIAccessibility.isReduceMotionEnabled
             ? view.snapshotView(afterScreenUpdates: false) : nil
 
-        // Settle the incoming page outside the fade. Its keyboard guide,
-        // safe area and initial transcript position need the final column
-        // bounds before any of its pixels become visible.
         UIView.performWithoutAnimation {
             setViewControllers([page], animated: false)
             view.setNeedsLayout()
             view.layoutIfNeeded()
             page.view.layoutIfNeeded()
         }
-        if let placeholder {
-            placeholder.frame = view.bounds
-            placeholder.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            placeholder.isUserInteractionEnabled = false
-            placeholder.accessibilityElementsHidden = true
-            view.addSubview(placeholder)
-            UIView.animate(withDuration: 0.2, animations: {
-                placeholder.alpha = 0
-            }, completion: { _ in
-                placeholder.removeFromSuperview()
-            })
+        guard let placeholder else { return }
+        placeholder.frame = view.bounds
+        placeholder.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        placeholder.isUserInteractionEnabled = false
+        placeholder.accessibilityElementsHidden = true
+        view.addSubview(placeholder)
+        UIView.animate(withDuration: 0.2, animations: { placeholder.alpha = 0 }, completion: { _ in placeholder.removeFromSuperview() })
+    }
+}
+
+final class NothingSelectedController: UIViewController {
+    private static let iconSide: CGFloat = 88
+    private static let iconRadius = iconSide * 0.2237
+    private let icon = UIView()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .pageBackground
+        icon.layer.shadowColor = UIColor.black.cgColor
+        icon.layer.shadowOpacity = 0.06
+        icon.layer.shadowRadius = 4
+        icon.layer.shadowOffset = CGSize(width: 0, height: 1)
+        icon.isAccessibilityElement = true
+        icon.accessibilityLabel = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+        icon.accessibilityTraits = .image
+        let image = UIImageView(image: UIImage(named: "AppIconMark")).then {
+            $0.contentMode = .scaleAspectFill
+            $0.layer.cornerRadius = Self.iconRadius
+            $0.layer.cornerCurve = .continuous
+            $0.clipsToBounds = true
         }
+        icon.addSubview(image)
+        view.addSubview(icon)
+        image.snp.makeConstraints { $0.edges.equalToSuperview() }
+        icon.snp.makeConstraints { $0.center.equalTo(view.safeAreaLayoutGuide); $0.size.equalTo(Self.iconSide) }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        icon.layer.shadowPath = UIBezierPath(roundedRect: icon.bounds, cornerRadius: Self.iconRadius).cgPath
     }
 }

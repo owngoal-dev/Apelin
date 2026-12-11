@@ -2,21 +2,22 @@ import ListViewKit
 import Litext
 import UIKit
 
-/// An error in the transcript (`ChatFailure`): what went wrong in one line,
-/// in red, and under it what to do or what the provider said. Plain,
-/// selectable text at the reading width, so it never reads as a reply.
+@MainActor
+private func transcriptRowHeight(width: CGFloat, measure: (CGFloat) -> CGFloat) -> CGFloat {
+    let insets = ChatMessageRow.insets(for: width)
+    return insets.top + ceil(measure(max(1, width - insets.left - insets.right))) + insets.bottom
+}
+
+/// Selectable error row displaying a `ChatFailure`'s title and detail at the reading width.
 final class ChatFailureRow: ListRowView {
     private let label = TextLabelView()
     private static let sizing = TextLabelView()
-    /// Between the title and the line under it.
-    private static let lineSpacing: CGFloat = 2
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        // Selection handles extend beyond a transcript row.
         clipsToBounds = false
         label.isSelectable = true
-        label.delegate = self
+        label.delegate = ChatSelectionMenu.delegate
         label.isAccessibilityElement = true
         addSubview(label)
     }
@@ -47,39 +48,88 @@ final class ChatFailureRow: ListRowView {
 
     static func height(for message: ChatMessage, width: CGFloat) -> CGFloat {
         guard let failure = message.failure else { return 0 }
-        let insets = ChatMessageRow.insets(for: width)
-        sizing.attributedText = text(of: failure)
-        let size = sizing.sizeThatFits(CGSize(width: max(1, width - insets.left - insets.right), height: 0))
-        return insets.top + ceil(size.height) + insets.bottom
+        return transcriptRowHeight(width: width) {
+            sizing.attributedText = text(of: failure)
+            return sizing.sizeThatFits(CGSize(width: $0, height: 0)).height
+        }
     }
 
-    /// The title, semibold and red, over the detail in the secondary colour.
     private static func text(of failure: ChatFailure) -> NSAttributedString {
         let body = UIFont.preferredFont(forTextStyle: .body)
         let paragraph = NSMutableParagraphStyle()
-        paragraph.paragraphSpacing = lineSpacing
+        paragraph.paragraphSpacing = 2
         let text = NSMutableAttributedString(string: failure.title, attributes: [
-            .font: UIFont.systemFont(ofSize: body.pointSize, weight: .semibold),
-            .foregroundColor: UIColor.systemRed,
-            .paragraphStyle: paragraph,
+            .font: UIFont.systemFont(ofSize: body.pointSize, weight: .semibold), .foregroundColor: UIColor.systemRed, .paragraphStyle: paragraph,
         ])
         if !failure.detail.isEmpty {
             text.append(NSAttributedString(string: "\n" + failure.detail, attributes: [
-                .font: body,
-                .foregroundColor: UIColor.secondaryLabel,
-                .paragraphStyle: paragraph,
+                .font: body, .foregroundColor: UIColor.secondaryLabel, .paragraphStyle: paragraph,
             ]))
         }
         return text
     }
 }
 
-extension ChatFailureRow: TextLabelViewDelegate {
-    @objc dynamic func textLabelView(
-        _ label: TextLabelView,
-        editMenuForSelection selection: NSRange,
-        suggestedActions: [UIMenuElement],
-    ) -> UIMenu? {
-        ChatSelectionMenu.menu(for: label, selection: selection, suggestedActions: suggestedActions)
+/// Compacted-context divider row that opens the compaction summary when available.
+final class ChatCompactionRow: ListRowView {
+    @objc dynamic var onOpen: (() -> Void)?
+    private let label = UILabel()
+    @objc private dynamic var opensSummary = false
+    private static let title = String(localized: "Compacted")
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        label.font = .preferredFont(forTextStyle: .body)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = .label.withAlphaComponent(0.5)
+        label.numberOfLines = 0
+        label.text = Self.title
+        addSubview(label)
+        isAccessibilityElement = true
+        accessibilityLabel = Self.title
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(open)))
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("Use init(frame:)")
+    }
+
+    func show(_ message: ChatMessage) {
+        opensSummary = !message.text.isEmpty
+        accessibilityTraits = opensSummary ? .button : .staticText
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        onOpen = nil
+        opensSummary = false
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        label.frame = bounds.inset(by: ChatMessageRow.insets(for: bounds.width))
+    }
+
+    override func accessibilityActivate() -> Bool {
+        guard opensSummary else { return false }
+        open()
+        return true
+    }
+
+    @objc private dynamic func open() {
+        if opensSummary {
+            onOpen?()
+        }
+    }
+
+    static func height(for _: ChatMessage, width: CGFloat) -> CGFloat {
+        transcriptRowHeight(width: width) {
+            (title as NSString).boundingRect(
+                with: CGSize(width: $0, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: UIFont.preferredFont(forTextStyle: .body)], context: nil,
+            ).height
+        }
     }
 }
