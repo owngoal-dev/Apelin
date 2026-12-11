@@ -1,74 +1,39 @@
 import ApelinProtocol
 import Foundation
 
-/// Structured diagnostics out of what clang, swiftc and the linker print:
-/// `file:line:column: severity: message`, `ld: warning: …`, `clang: error: …`,
-/// `Undefined symbols for architecture arm64:`. A file under the project
-/// comes back relative to it; anything else keeps its own path.
-public enum ToolDiagnostics {
-    private static let located = try! NSRegularExpression(
-        pattern: #"^(.+?):(\d+):(?:(\d+):)? (fatal error|error|warning|note|remark): (.*)$"#,
-    )
-    private static let unlocated = try! NSRegularExpression(
-        pattern: #"^(ld|clang|swiftc|swift-frontend|lipo|strip|dsymutil|error|warning)(?:\([^)]*\))?: (?:(fatal error|error|warning|note)\s*: )?(.*)$"#,
-    )
+/// Structured diagnostics out of clang, swiftc and linker output; paths under `projectRoot` come back relative.
+enum ToolDiagnostics {
+    private static let located = try! NSRegularExpression(pattern: #"^(.+?):(\d+):(?:(\d+):)? (fatal error|error|warning|note|remark): (.*)$"#)
+    private static let unlocated = try! NSRegularExpression(pattern: #"^(ld|clang|swiftc|swift-frontend|lipo|strip|dsymutil|error|warning)(?:\([^)]*\))?: (?:(fatal error|error|warning|note)\s*: )?(.*)$"#)
 
-    public static func parse(_ output: String, tool: String, projectRoot: String) -> [ProjectDiagnostic] {
-        var out: [ProjectDiagnostic] = []
-        for line in output.split(separator: "\n", omittingEmptySubsequences: true).map(String.init) {
-            if let diagnostic = parseLine(line, tool: tool, projectRoot: projectRoot) {
-                out.append(diagnostic)
-            }
-        }
-        return out
+    static func parse(_ output: String, tool: String, projectRoot: String) -> [ProjectDiagnostic] {
+        output.split(separator: "\n", omittingEmptySubsequences: true).compactMap { parseLine(String($0), tool: tool, projectRoot: projectRoot) }
     }
 
-    public static func parseLine(_ line: String, tool: String, projectRoot: String) -> ProjectDiagnostic? {
+    static func parseLine(_ line: String, tool: String, projectRoot: String) -> ProjectDiagnostic? {
         let range = NSRange(line.startIndex..., in: line)
+        let group: (NSTextCheckingResult, Int) -> String? = { Range($0.range(at: $1), in: line).map { String(line[$0]) } }
         if let match = located.firstMatch(in: line, range: range) {
-            func group(_ index: Int) -> String? {
-                Range(match.range(at: index), in: line).map { String(line[$0]) }
-            }
-            let file = relative(group(1) ?? "", to: projectRoot)
-            return ProjectDiagnostic(
-                code: "\(tool).\(severityName(group(4) ?? ""))",
-                severity: severity(group(4) ?? ""),
-                message: group(5) ?? line,
-                file: file,
-                line: group(2).flatMap { Int($0) },
-                column: group(3).flatMap { Int($0) },
-            )
+            let sev = severity(group(match, 4) ?? "")
+            return ProjectDiagnostic(code: "\(tool).\(sev.rawValue)", severity: sev, message: group(match, 5) ?? line, file: relative(group(match, 1) ?? "", to: projectRoot), line: group(match, 2).flatMap(Int.init), column: group(match, 3).flatMap(Int.init))
         }
         if let match = unlocated.firstMatch(in: line, range: range) {
-            func group(_ index: Int) -> String? {
-                Range(match.range(at: index), in: line).map { String(line[$0]) }
-            }
-            let source = group(1) ?? tool
-            var kind = group(2)
-            var message = group(3) ?? line
-            if kind == nil {
-                // `ld: warning: x` reads as source ld, message `warning: x`
-                for candidate in ["error", "warning", "note"] where message.hasPrefix(candidate + ": ") {
-                    kind = candidate
-                    message = String(message.dropFirst(candidate.count + 2))
-                }
+            let source = group(match, 1) ?? tool
+            var kind = group(match, 2)
+            var message = group(match, 3) ?? line
+            if kind == nil, let candidate = ["error", "warning", "note"].first(where: { message.hasPrefix($0 + ": ") }) {
+                kind = candidate
+                message = String(message.dropFirst(candidate.count + 2))
             }
             if source == "error" || source == "warning" {
                 kind = source
             }
-            // `ld: library 'x' not found`: a tool that names no severity is
-            // telling why it stopped
-            let kindName = kind ?? "error"
-            return ProjectDiagnostic(
-                code: "\(tool).\(severityName(kindName))",
-                severity: severity(kindName),
-                message: message,
-            )
+            // `ld: library 'x' not found`: a tool that names no severity is telling why it stopped.
+            let sev = severity(kind ?? "error")
+            return ProjectDiagnostic(code: "\(tool).\(sev.rawValue)", severity: sev, message: message)
         }
-        if line.hasPrefix("Undefined symbols for architecture") {
-            return ProjectDiagnostic(code: "\(tool).error", severity: .error, message: line)
-        }
-        return nil
+        guard line.hasPrefix("Undefined symbols for architecture") else { return nil }
+        return ProjectDiagnostic(code: "\(tool).error", severity: .error, message: line)
     }
 
     private static func severity(_ text: String) -> DiagnosticSeverity {
@@ -79,18 +44,11 @@ public enum ToolDiagnostics {
         }
     }
 
-    private static func severityName(_ text: String) -> String {
-        severity(text).rawValue
-    }
-
     private static func relative(_ path: String, to root: String) -> String {
         let prefix = root.hasSuffix("/") ? root : root + "/"
         if path.hasPrefix(prefix) {
             return String(path.dropFirst(prefix.count))
         }
-        if path.hasPrefix("./") {
-            return String(path.dropFirst(2))
-        }
-        return path
+        return path.hasPrefix("./") ? String(path.dropFirst(2)) : path
     }
 }

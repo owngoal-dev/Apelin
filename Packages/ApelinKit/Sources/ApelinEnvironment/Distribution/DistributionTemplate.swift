@@ -1,28 +1,13 @@
 import Foundation
 
-/// The files a package repository starts with, after owngoal-dev/owngoal-packages
-/// (OwnGoal's own source) trimmed to what one person's repository needs: the
-/// packages committed in `debs/`, indexed by GitHub Actions into `Packages`,
-/// `Packages.xz` and `Release` with apt-ftparchive and published to GitHub
-/// Pages on every push to the repository's branch. `__REPOSITORY__`,
-/// `__SOURCE_URL__` and `__BRANCH__` are the repository's `owner/name`, its
-/// Pages address and the branch its packages are pushed to.
+/// Template files for a user's GitHub Pages APT repository.
 enum DistributionTemplate {
-    /// What a repository must have for Apelin to call it one; a link adds
-    /// whatever of the template it lacks.
     static let workflowPath = ".github/workflows/update-repository.yml"
 
-    /// The files Apelin keeps up to date and Update Repository… replaces;
-    /// every other template file is the user's once it exists.
-    static let maintained: Set<String> = [
-        workflowPath, "scripts/update-repository.sh", "index.html", "README.md", "CydiaIcon.png",
-    ]
+    /// Files updated by `Update Repository…`; all others stay user-owned once created.
+    static let maintained: Set<String> = [workflowPath, "scripts/update-repository.sh", "index.html", "README.md", "CydiaIcon.png"]
 
-    static func files(
-        repository: String,
-        sourceURL: String,
-        branch: String,
-    ) -> [(path: String, contents: Data, executable: Bool)] {
+    static func files(repository: String, sourceURL: String, branch: String) -> [(path: String, contents: Data, executable: Bool)] {
         let fill = { (text: String) in
             Data(
                 text.replacingOccurrences(of: "__REPOSITORY__", with: repository)

@@ -1,29 +1,23 @@
 import Darwin
 import Foundation
 
-/// A file descriptor this process owns and closes once, when the last
-/// reference goes or `take()` hands it on.
 public final class OwnedDescriptor: @unchecked Sendable {
     @objc private dynamic var descriptor: Int32
     private let lock = PthreadLock()
 
-    /// Takes ownership of `descriptor`.
     public init(adopting descriptor: Int32) {
         self.descriptor = descriptor
     }
 
-    /// Duplicates `descriptor`; the caller keeps its own.
     public static func duplicating(_ descriptor: Int32) -> OwnedDescriptor? {
         let copy = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
         return copy >= 0 ? OwnedDescriptor(adopting: copy) : nil
     }
 
-    /// The descriptor, still owned here; -1 once taken or closed.
     @objc public dynamic var rawValue: Int32 {
         lock.withLock { descriptor }
     }
 
-    /// Hands the descriptor on: the caller closes it from now on.
     @objc public dynamic func take() -> Int32 {
         lock.withLock {
             let value = descriptor
@@ -46,7 +40,6 @@ public final class OwnedDescriptor: @unchecked Sendable {
     }
 }
 
-/// A pthread mutex on its own allocation, so its address never moves.
 public final class PthreadLock: @unchecked Sendable {
     private let mutex: UnsafeMutablePointer<pthread_mutex_t>
 

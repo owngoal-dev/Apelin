@@ -1,9 +1,6 @@
 import ApelinCore
 import Foundation
 
-/// A long piece of work the session host owns: an environment task, a build,
-/// an install, an agent session, a log stream. It outlives the app; the app
-/// (or a worker) attaches to it and reads its events.
 public struct TaskID: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
     public var rawValue: String
     public init(rawValue: String) {
@@ -32,8 +29,6 @@ public struct TaskID: RawRepresentable, Codable, Hashable, Sendable, CustomStrin
     }
 }
 
-/// A task's events are numbered from 1 with no gaps. Attaching with
-/// `afterSeq: n` replays every event after `n`; 0 replays them all.
 public struct EventSeq: RawRepresentable, Codable, Hashable, Comparable, Sendable, CustomStringConvertible {
     public var rawValue: UInt64
     public init(rawValue: UInt64) {
@@ -68,15 +63,7 @@ public struct EventSeq: RawRepresentable, Codable, Hashable, Comparable, Sendabl
 }
 
 public enum TaskState: String, Codable, Sendable {
-    case queued
-    case running
-    /// Suspended until the app answers `agentApprove`; never approves itself.
-    case waitingForApproval
-    case succeeded
-    case failed
-    case cancelled
-    /// The host stopped (crash, reboot) while it ran and could not resume it.
-    case interrupted
+    case queued, running, waitingForApproval, succeeded, failed, cancelled, interrupted
 
     public var isTerminal: Bool {
         switch self {
@@ -86,25 +73,9 @@ public enum TaskState: String, Codable, Sendable {
     }
 }
 
-/// What kind of work a task is; names the attach operation that reads it.
 public enum TaskKind: String, Codable, Sendable {
-    case environment
-    case build
-    case install
-    case agent
-    case terminal
-    case logStream
-    /// A load check: listen for the marker, maybe respring, answer in the
-    /// final `state`. The host owns it so a respring that takes the app
-    /// down does not lose the answer.
-    case confirmLoaded
-    /// A provider sign-in in apelin-agent's `credential-import` instance:
-    /// what the user must see or open, then a final `state`. Read with
-    /// `agentAttach`; never resumed, since the flow's secrets were the
-    /// stopped process's alone.
-    case signIn
+    case environment, build, install, agent, terminal, logStream, confirmLoaded, signIn
 
-    /// The operation that attaches to this kind of task.
     public var attachOperation: AppOperation {
         switch self {
         case .environment: .environmentAttach
@@ -117,45 +88,30 @@ public enum TaskKind: String, Codable, Sendable {
     }
 }
 
-/// One event of a task. `kind` is a dotted name the domain chooses
-/// (`stage`, `progress`, `diagnostic`, `artifact`, `log`, `approvalRequested`,
-/// `state`); `payload` is its data.
 public struct TaskEvent: Codable, Sendable, Equatable {
     public var seq: EventSeq
     public var kind: String
     public var time: Date
     public var payload: JSONValue?
+    public static let stateKind = "state"
 
     public init(seq: EventSeq, kind: String, time: Date = Date(), payload: JSONValue? = nil) {
-        self.seq = seq
-        self.kind = kind
-        self.time = time
-        self.payload = payload
+        self.seq = seq; self.kind = kind; self.time = time; self.payload = payload
     }
-
-    /// The event every task ends with: `state` with `{"state": …}`.
-    public static let stateKind = "state"
 }
 
-/// What an operation that starts a task answers.
 public struct TaskHandle: Codable, Sendable, Equatable {
     public var taskID: TaskID
     public var kind: TaskKind
-
-    public init(taskID: TaskID, kind: TaskKind) {
-        self.taskID = taskID
-        self.kind = kind
-    }
-
     public var attachOperation: AppOperation {
         kind.attachOperation
     }
+
+    public init(taskID: TaskID, kind: TaskKind) {
+        self.taskID = taskID; self.kind = kind
+    }
 }
 
-/// What every attach answers: the events after `afterSeq` (possibly none,
-/// when the wait ran out), the task's state now, and the last sequence number
-/// to pass as the next `afterSeq`. `finished` is true once the state is
-/// terminal and every event has been delivered.
 public struct TaskEventBatch: Codable, Sendable, Equatable {
     public var taskID: TaskID
     public var events: [TaskEvent]
@@ -164,17 +120,10 @@ public struct TaskEventBatch: Codable, Sendable, Equatable {
     public var finished: Bool
 
     public init(taskID: TaskID, events: [TaskEvent], state: TaskState, lastSeq: EventSeq, finished: Bool) {
-        self.taskID = taskID
-        self.events = events
-        self.state = state
-        self.lastSeq = lastSeq
-        self.finished = finished
+        self.taskID = taskID; self.events = events; self.state = state; self.lastSeq = lastSeq; self.finished = finished
     }
 }
 
-/// An attach is a long poll: it answers as soon as there is an event after
-/// `afterSeq`, or when `waitMilliseconds` runs out with none, or at once when
-/// the task has finished. Replay is just `afterSeq` lower than `lastSeq`.
 public protocol TaskAttachRequest: OperationRequest where Response == TaskEventBatch {
     var taskID: TaskID { get }
     var afterSeq: EventSeq { get }
@@ -188,7 +137,35 @@ public extension TaskAttachRequest {
     }
 }
 
-/// The request shape of every cancel.
 public protocol TaskCancelRequest: OperationRequest where Response == Acknowledged {
     var taskID: TaskID { get }
+}
+
+public protocol TaskOperationTag: Sendable {
+    static var operation: AppOperation { get }
+}
+
+public struct TaskAttach<Tag: TaskOperationTag>: TaskAttachRequest, Equatable {
+    public static var operation: AppOperation {
+        Tag.operation
+    }
+
+    public var taskID: TaskID
+    public var afterSeq: EventSeq
+    public var waitMilliseconds: Int
+
+    public init(taskID: TaskID, afterSeq: EventSeq = .start, waitMilliseconds: Int = Self.defaultWaitMilliseconds) {
+        self.taskID = taskID; self.afterSeq = afterSeq; self.waitMilliseconds = waitMilliseconds
+    }
+}
+
+public struct TaskCancel<Tag: TaskOperationTag>: TaskCancelRequest, Equatable {
+    public static var operation: AppOperation {
+        Tag.operation
+    }
+
+    public var taskID: TaskID
+    public init(taskID: TaskID) {
+        self.taskID = taskID
+    }
 }

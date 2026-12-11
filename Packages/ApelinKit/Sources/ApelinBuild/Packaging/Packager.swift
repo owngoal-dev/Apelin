@@ -5,98 +5,68 @@ import ApelinProject
 import ApelinProtocol
 import Foundation
 
-/// The record of one build's package, written beside the other builds'
-/// at `~/Documents/wiki.qaq.apelin/Builds/artifacts/<artifactID>.json`.
-/// `installPackage{artifactID, digest}` resolves it there; the session host
-/// copies `path` to its private staging and checks `digest` before anything
-/// is installed, so a record or deb changed after the build is refused.
-public struct ArtifactRecord: Codable, Sendable, Equatable {
-    public static let version = 1
+/// Persisted build artifact record at `~/Documents/wiki.qaq.apelin/Builds/artifacts/<artifactID>.json`.
+struct ArtifactRecord: Codable, Sendable, Equatable {
+    static let version = 1
 
-    public var version: Int
-    public var artifactID: String
-    public var buildID: String
-    public var projectID: String
-    public var configuration: String
-    public var bootstrap: String
-    /// The deb.
-    public var path: String
-    /// `sha256:` of the deb's bytes.
-    public var digest: String
-    public var byteCount: Int64
-    public var packageID: String
-    public var packageVersion: String
-    public var architecture: String
-    /// Both description digests as they were when this was built. A
-    /// workspace's build has no build description; its packaging digest is
-    /// cut from the package it made (`ExternalBuild`).
-    public var buildDigest: String?
-    public var packagingDigest: String
-    /// `external` for a workspace's own build; nil for apelin-build's.
-    public var buildSystem: BuildSystemKind?
-    /// The project's binding and template; nil for a workspace's build.
-    public var toolchain: ProjectDocument.Binding?
-    public var sdk: ProjectDocument.Binding?
-    public var template: ProjectDocument.TemplateSource?
-    public var products: [BuildProducts.Product]
-    public var dsyms: [BuildProducts.DSYM]
-    public var log: String
-    public var loadCheck: BuildLoadCheck?
-    public var createdAt: Date
-    /// What the deb installs (`BuildArtifact.packageFiles`); nil in a
-    /// record written before it was kept.
-    public var packageFiles: [String]?
+    var version: Int = ArtifactRecord.version
+    var artifactID: String
+    var buildID: String
+    var projectID: String
+    var configuration: String
+    var bootstrap: String
+    var path: String
+    var digest: String
+    var byteCount: Int64
+    var packageID: String
+    var packageVersion: String
+    var architecture: String
+    var buildDigest: String?
+    var packagingDigest: String
+    var buildSystem: BuildSystemKind?
+    var toolchain: ProjectDocument.Binding?
+    var sdk: ProjectDocument.Binding?
+    var template: ProjectDocument.TemplateSource?
+    var products: [BuildProducts.Product] = []
+    var dsyms: [BuildProducts.DSYM] = []
+    var log: String
+    var loadCheck: BuildLoadCheck?
+    var createdAt: Date
+    var packageFiles: [String]?
 
-    public var wireArtifact: BuildArtifact {
-        BuildArtifact(
-            artifactID: artifactID,
-            digest: digest,
-            packageID: packageID,
-            version: packageVersion,
-            dsymUUIDs: dsyms.flatMap { $0.uuids.sorted { $0.key < $1.key }.map(\.value) },
-            buildID: buildID,
-            bootstrap: bootstrap,
-            packagingDigest: packagingDigest,
-            path: path,
-            projectID: projectID,
-            packageFiles: packageFiles,
-        )
+    var wireArtifact: BuildArtifact {
+        BuildArtifact(artifactID: artifactID, digest: digest, packageID: packageID, version: packageVersion, dsymUUIDs: dsyms.flatMap { $0.uuids.sorted { $0.key < $1.key }.map(\.value) }, buildID: buildID, bootstrap: bootstrap, packagingDigest: packagingDigest, path: path, projectID: projectID, packageFiles: packageFiles)
     }
 
-    /// The regular files and links a package installs, as dpkg lists them:
-    /// fewest components first, so a capped list keeps an app's executable
-    /// and a tweak's dylib before the resources under them.
+    /// Non-directory entries sorted shallowest first, so a capped list keeps executables before nested resources.
     static func packageFiles(of contents: DebArchiveReader.Contents) -> [String] {
-        let files = contents.entries.filter { $0.kind != .directory }.map(\.path)
-        let sorted = files.map { (depth: $0.split(separator: "/").count, path: $0) }
-            .sorted { ($0.depth, $0.path) < ($1.depth, $1.path) }
-        return sorted.prefix(BuildArtifact.maximumPackageFiles).map(\.path)
+        contents.entries.filter { $0.kind != .directory }.map { (depth: $0.path.split(separator: "/").count, path: $0.path) }
+            .sorted { ($0.depth, $0.path) < ($1.depth, $1.path) }.prefix(BuildArtifact.maximumPackageFiles).map(\.path)
     }
 }
 
-public struct ArtifactStore: Sendable {
-    public let directory: URL
+struct ArtifactStore: Sendable {
+    let directory: URL
 
-    public init(store: ProjectStore) {
+    init(store: ProjectStore) {
         directory = store.buildsDirectory.appendingPathComponent("artifacts", isDirectory: true)
     }
 
-    public func url(of artifactID: String) -> URL {
+    func url(of artifactID: String) -> URL {
         directory.appendingPathComponent("\(artifactID).json")
     }
 
-    public func save(_ record: ArtifactRecord) throws {
+    func save(_ record: ArtifactRecord) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try JSONCoding.encoder(pretty: true).encode(record).write(to: url(of: record.artifactID), options: .atomic)
     }
 
-    /// Every record that reads, in no particular order.
-    public func all() -> [ArtifactRecord] {
+    func all() -> [ArtifactRecord] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         return names.filter { $0.hasSuffix(".json") }.compactMap { try? load(String($0.dropLast(5))) }
     }
 
-    public func load(_ artifactID: String) throws -> ArtifactRecord {
+    func load(_ artifactID: String) throws -> ArtifactRecord {
         guard !artifactID.contains("/"), !artifactID.hasPrefix("."), !artifactID.isEmpty else {
             throw ApelinError(.badRequest, "not an artifact ID")
         }
@@ -107,81 +77,51 @@ public struct ArtifactStore: Sendable {
     }
 }
 
-/// The deb (Milestone 1 §8 打包): the project's logical layout mapped to the
-/// bootstrap's package paths with `PackageLayout`, the control file from
-/// `package`, the tweak filter beside its dylib, maintainer scripts with
-/// `@PREFIX@` and `@ROOTFS@` filled and `sh -n` passing, written by
-/// `DebPackageWriter`. No dpkg-deb.
-public struct Packager: Sendable {
-    public var inputs: BuildInputs
-    public var products: BuildProducts
-    /// The `sh` that checks maintainer scripts; nil skips nothing — a
-    /// project with maintainer scripts and no shell to check them fails.
-    public var shell: String?
+extension BuildLoadCheck {
+    static func make(buildID: String, packageID: String, installRoot: String, dylibLogicalPath: String, filterLogicalPath: String, bundles: [String]?, executables: [String]?, classes: [String]?) -> BuildLoadCheck {
+        let root = BuildService.rootPrefix(installRoot)
+        return BuildLoadCheck(buildID: buildID, marker: marker(buildID: buildID), markerSubsystem: packageID, dylibLogicalPath: dylibLogicalPath, dylibInstalledPath: root + dylibLogicalPath, filterPlistLogicalPath: filterLogicalPath, filterPlistInstalledPath: root + filterLogicalPath, bundles: bundles ?? [], executables: executables ?? [], classes: classes ?? [])
+    }
+}
 
-    public init(inputs: BuildInputs, products: BuildProducts, shell: String? = nil) {
+/// Writes a `.deb` via `DebPackageWriter`: logical layout mapped via `PackageLayout`, control file, tweak filter,
+/// and maintainer scripts checked with `sh -n`.
+struct Packager: Sendable {
+    var inputs: BuildInputs
+    var products: BuildProducts
+    var shell: String?
+
+    init(inputs: BuildInputs, products: BuildProducts, shell: String? = nil) {
         self.inputs = inputs
         self.products = products
-        self.shell = shell ?? Self.findShell(installRoot: inputs.installRoot)
+        self.shell = shell ?? BuildService.bootstrapExecutable("sh", installRoot: inputs.installRoot, fallbackSystemBin: true)
     }
 
-    static func findShell(installRoot: String) -> String? {
-        let base = installRoot == "/" ? "" : installRoot
-        return [base + "/bin/sh", base + "/usr/bin/sh", "/bin/sh"].first { access($0, X_OK) == 0 }
-    }
-
-    private var project: ProjectDocument {
-        inputs.project
-    }
-
-    var layout: PackageLayout {
-        inputs.bootstrap == .rootless ? .rootless : .roothide
-    }
-
-    public func control() throws -> DebianControlFile {
-        let package = project.package
-        let description = ([package.description] + (package.longDescription ?? []).map { $0.isEmpty ? "." : $0 })
-            .joined(separator: "\n")
-        var control = DebianControlFile(
-            package: package.id,
-            version: package.version,
-            architecture: layout.architecture,
-            description: description,
-        )
-        control["Name"] = package.name
-        control["Icon"] = package.icon
-        control["Depiction"] = package.depiction
-        control["SileoDepiction"] = package.sileoDepiction
-        control["Author"] = package.author
-        control["Maintainer"] = package.maintainer ?? package.author
-        control["Section"] = package.section
-        let depends = ["firmware (>= \(project.deploymentTarget))"]
-            + (package.depends ?? [])
-            + (package.dependsByBootstrap?[inputs.bootstrap] ?? [])
+    func control() throws -> DebianControlFile {
+        let package = inputs.project.package
+        let description = ([package.description] + (package.longDescription ?? []).map { $0.isEmpty ? "." : $0 }).joined(separator: "\n")
+        var control = DebianControlFile(package: package.id, version: package.version, architecture: inputs.bootstrap.layout.architecture, description: description)
+        let fields: [(String, String?)] = [
+            ("Name", package.name), ("Icon", package.icon), ("Depiction", package.depiction), ("SileoDepiction", package.sileoDepiction),
+            ("Author", package.author), ("Maintainer", package.maintainer ?? package.author), ("Section", package.section),
+        ]
+        for (field, value) in fields {
+            control[field] = value
+        }
+        let depends = ["firmware (>= \(inputs.project.deploymentTarget))"] + (package.depends ?? []) + (package.dependsByBootstrap?[inputs.bootstrap] ?? [])
         control["Depends"] = depends.joined(separator: ", ")
         for (field, relations) in [
-            ("Recommends", package.recommends),
-            ("Suggests", package.suggests),
-            ("Conflicts", package.conflicts),
-            ("Breaks", package.breaks),
-            ("Replaces", package.replaces),
-            ("Provides", package.provides),
-        ] {
-            if let relations, !relations.isEmpty {
-                control[field] = relations.joined(separator: ", ")
-            }
+            ("Recommends", package.recommends), ("Suggests", package.suggests), ("Conflicts", package.conflicts),
+            ("Breaks", package.breaks), ("Replaces", package.replaces), ("Provides", package.provides),
+        ] where !(relations ?? []).isEmpty {
+            control[field] = (relations ?? []).joined(separator: ", ")
         }
         return control
     }
 
-    public struct Output: Sendable {
-        public var path: String
-        public var digest: String
-        public var byteCount: Int64
-        public var loadCheck: BuildLoadCheck?
-    }
-
-    public func write() throws -> Output {
+    func write() throws -> (path: String, digest: String, byteCount: Int64, loadCheck: BuildLoadCheck?) {
+        let project = inputs.project
+        let layout = inputs.bootstrap.layout
         var writer = try DebPackageWriter(control: control())
         writer.modificationTime = inputs.timestamp
         // the session host reads control.tar before it installs; gzip it can open
@@ -191,31 +131,26 @@ public struct Packager: Sendable {
         for entry in project.package.layout {
             let packagePath = try layout.packagePath(for: entry.path)
             if let id = entry.product {
-                guard let built = products.product(id) else {
-                    throw BuildFailure("the layout installs \(id), which was not built")
-                }
+                guard let built = products.product(id) else { throw BuildFailure("the layout installs \(id), which was not built") }
                 if entry.product == project.package.tweakFilter?.dylib {
                     dylibLayoutPath = entry.path
                 }
                 if built.type == .app || built.type == .bundle {
+                    let execPath = packagePath + "/" + (built.executable as NSString).lastPathComponent
                     entries += try DebEntry.tree(fromDirectory: built.path, at: packagePath).map { item in
                         var item = item
-                        if item.path == packagePath + "/" + (built.executable as NSString).lastPathComponent {
+                        if item.path == execPath {
                             item.mode = 0o755
                         }
                         return item
                     }
                 } else {
-                    entries.append(
-                        .file(packagePath, copying: built.executable, mode: mode(entry.mode, default: 0o755)),
-                    )
+                    entries.append(.file(packagePath, copying: built.executable, mode: mode(entry.mode, default: 0o755)))
                 }
             } else if let file = entry.file {
                 var data = try inputs.readChecked(file)
                 if entry.substitutePrefix == true {
-                    guard let text = String(data: data, encoding: .utf8) else {
-                        throw BuildFailure("\(file) is not UTF-8 text; it cannot have its prefix substituted")
-                    }
+                    guard let text = String(data: data, encoding: .utf8) else { throw BuildFailure("\(file) is not UTF-8 text; it cannot have its prefix substituted") }
                     data = Data(layout.substitutingPlaceholders(in: text).utf8)
                 }
                 entries.append(.file(packagePath, contents: data, mode: mode(entry.mode, default: 0o644)))
@@ -224,65 +159,27 @@ public struct Packager: Sendable {
 
         var loadCheck: BuildLoadCheck?
         if let filter = project.package.tweakFilter {
-            guard let dylibPath = dylibLayoutPath else {
-                throw BuildFailure("the tweak filter's dylib is not in the layout")
-            }
-            let directory = (dylibPath as NSString).deletingLastPathComponent
-            let base = ((dylibPath as NSString).lastPathComponent as NSString).deletingPathExtension
-            let filterPath = directory + "/" + base + ".plist"
-            var inner: [String: Any] = [:]
-            if let bundles = filter.bundles {
-                inner["Bundles"] = bundles
-            }
-            if let executables = filter.executables {
-                inner["Executables"] = executables
-            }
-            if let classes = filter.classes {
-                inner["Classes"] = classes
-            }
-            let plist = try PropertyListSerialization.data(
-                fromPropertyList: ["Filter": inner],
-                format: .xml,
-                options: 0,
-            )
+            guard let dylibPath = dylibLayoutPath else { throw BuildFailure("the tweak filter's dylib is not in the layout") }
+            let filterPath = (dylibPath as NSString).deletingLastPathComponent + "/" + ((dylibPath as NSString).lastPathComponent as NSString).deletingPathExtension + ".plist"
+            let inner: [String: [String]] = ["Bundles": filter.bundles, "Executables": filter.executables, "Classes": filter.classes].compactMapValues { $0 }
+            let plist = try PropertyListSerialization.data(fromPropertyList: ["Filter": inner], format: .xml, options: 0)
             try entries.append(.file(layout.packagePath(for: filterPath), contents: plist, mode: 0o644))
-            let root = inputs.installRoot == "/" ? "" : inputs.installRoot
-            loadCheck = BuildLoadCheck(
-                buildID: inputs.buildID,
-                marker: BuildLoadCheck.marker(buildID: inputs.buildID),
-                markerSubsystem: project.package.id,
-                dylibLogicalPath: dylibPath,
-                dylibInstalledPath: root + dylibPath,
-                filterPlistLogicalPath: filterPath,
-                filterPlistInstalledPath: root + filterPath,
-                bundles: filter.bundles ?? [],
-                executables: filter.executables ?? [],
-                classes: filter.classes ?? [],
-            )
+            loadCheck = BuildLoadCheck.make(buildID: inputs.buildID, packageID: project.package.id, installRoot: inputs.installRoot, dylibLogicalPath: dylibPath, filterLogicalPath: filterPath, bundles: filter.bundles, executables: filter.executables, classes: filter.classes)
         }
         writer.entries = entries
 
         for (name, path) in project.package.maintainerScripts?.all ?? [] {
             guard let script = MaintainerScript(rawValue: name) else { continue }
-            guard let text = try String(data: inputs.readChecked(path), encoding: .utf8) else {
-                throw BuildFailure("\(path) is not UTF-8 text")
-            }
+            guard let text = try String(data: inputs.readChecked(path), encoding: .utf8) else { throw BuildFailure("\(path) is not UTF-8 text") }
             let substituted = layout.substitutingPlaceholders(in: text)
             try checkShellSyntax(substituted, name: path)
             writer.maintainerScripts[script] = Data(substituted.utf8)
         }
 
-        let destination = inputs.workDirectory
-            .appendingPathComponent("\(project.package.id)_\(project.package.version)_\(layout.architecture).deb")
-            .path
+        let destination = inputs.workDirectory.appendingPathComponent("\(project.package.id)_\(project.package.version)_\(layout.architecture).deb").path
         try writer.write(toPath: destination)
         let data = try Data(contentsOf: URL(fileURLWithPath: destination))
-        return Output(
-            path: destination,
-            digest: CanonicalJSON.sha256Tag(data),
-            byteCount: Int64(data.count),
-            loadCheck: loadCheck,
-        )
+        return (destination, CanonicalJSON.sha256Tag(data), Int64(data.count), loadCheck)
     }
 
     private func mode(_ text: String?, default fallback: UInt16) -> UInt16 {
@@ -294,27 +191,10 @@ public struct Packager: Sendable {
         let scratch = inputs.workDirectory.appendingPathComponent("tmp/\(UUID().uuidString).sh")
         try Data(text.utf8).write(to: scratch)
         defer { try? FileManager.default.removeItem(at: scratch) }
-        let result = try ToolRunner.run(
-            ToolInvocation(
-                executable: shell,
-                arguments: ["-n", scratch.path],
-                workingDirectory: inputs.workDirectory.path,
-                environment: ["PATH": "/usr/bin:/bin"],
-            ),
-            cancellation: BuildCancellation(),
-        )
-        guard result.succeeded else {
-            throw BuildFailure(
-                "\(name) does not parse: \(result.output.replacingOccurrences(of: scratch.path, with: name))",
-                diagnostics: [
-                    ProjectDiagnostic(
-                        code: "package.script.syntax",
-                        severity: .error,
-                        message: result.output.replacingOccurrences(of: scratch.path, with: name),
-                        file: name,
-                    ),
-                ],
-            )
+        let result = try ToolRunner.run(ToolInvocation(executable: shell, arguments: ["-n", scratch.path], workingDirectory: inputs.workDirectory.path, environment: ["PATH": "/usr/bin:/bin"]), cancellation: BuildCancellation())
+        guard result.status == 0 else {
+            let message = result.output.replacingOccurrences(of: scratch.path, with: name)
+            throw BuildFailure("\(name) does not parse: \(message)", diagnostics: [ProjectDiagnostic(code: "package.script.syntax", severity: .error, message: message, file: name)])
         }
     }
 }

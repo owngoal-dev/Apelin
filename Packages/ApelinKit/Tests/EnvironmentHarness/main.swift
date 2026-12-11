@@ -6,95 +6,54 @@ import CryptoKit
 import Darwin
 import Foundation
 
-// apelin-environment-harness: the real EnvironmentWorker with a fake
-// toolchain backend, for the session host's end-to-end toolchain test
-// (Tests/SessionHost/main.swift ▸ Toolchain setup end to end, run by
-// `make harness`). Never shipped.
-//
-//   apelin-environment-harness worker
-//       Serves the environment role over descriptor 3, the way
-//       Workers/Environment does through WorkerMain — assignment, ready,
-//       requests, cancels — minus the drop to mobile, which a Mac user
-//       cannot make. Toolchain setup installs through the host's bridge
-//       (HostPackageInstaller over ChannelTransport), like the device.
-//   apelin-environment-harness unpack <deb> <root> [<prefix>]
-//       What the fake irisind does with a package: every data member
-//       written under <root>, <prefix> (rootless's /var/jb) taken off;
-//       prints the paths it wrote, one per line.
+// Test harness (`make harness`): runs EnvironmentWorker with HarnessBackend over fd 3,
+// or unpacks a `.deb` into a root directory like irisind. Never shipped.
 
 let arguments = CommandLine.arguments
 switch arguments.dropFirst().first {
-case "worker":
-    serveWorker()
+case "worker": serveWorker()
 case "unpack" where arguments.count >= 4:
-    do {
-        try unpack(arguments[2], into: arguments[3], stripping: arguments.count > 4 ? arguments[4] : "")
-        exit(0)
-    } catch {
-        fputs("unpack: \(error)\n", stderr)
-        exit(1)
-    }
+    do { try unpack(arguments[2], into: arguments[3], stripping: arguments.count > 4 ? arguments[4] : ""); exit(0) }
+    catch { fputs("unpack: \(error)\n", stderr); exit(1) }
 default:
     fputs("usage: apelin-environment-harness worker | unpack <deb> <root> [<prefix>]\n", stderr)
     exit(EX_USAGE)
 }
 
-// MARK: - The worker
-
 func serveWorker() -> Never {
     signal(SIGPIPE, SIG_IGN)
-    let channel = WorkerChannel(adopting: 3)
-    let box = Box()
+    let channel = WorkerChannel(adopting: 3), worker = Locked<EnvironmentWorker?>(nil)
     channel.onClose { exit(0) }
     channel.onControl { frame in
         switch frame.header.name {
         case WorkerControl.assign?:
             guard let assignment = try? JSONCoding.decode(WorkerAssignment.self, from: frame.body), assignment.role == .environment else { exit(EX_PROTOCOL) }
             setenv("HOME", assignment.home, 1)
-            box.worker = EnvironmentWorker(
-                layout: EnvironmentLayout(assignment: assignment),
-                backend: HarnessBackend(),
+            worker.value = EnvironmentWorker(
+                layout: EnvironmentLayout(assignment: assignment), backend: HarnessBackend(),
                 installer: HostPackageInstaller(host: ApelinService(transport: ChannelTransport(channel: channel))),
-                emit: { taskID, kind, payload in try? channel.sendEvent(taskID: taskID, kind: kind, payload: payload) },
+                emit: { try? channel.sendEvent(taskID: $0, kind: $1, payload: $2) },
             )
             try? channel.sendControl(WorkerControl.ready)
         case WorkerControl.cancel?:
             if let taskID = frame.header.taskID {
-                box.worker?.cancel(taskID)
+                worker.value?.cancel(taskID)
             }
-        default:
-            break
+        default: break
         }
     }
     channel.onRequest { request in
-        guard let worker = box.worker else { return (.failure(request.request.requestID, ApelinError(.unavailable, "no assignment yet")), []) }
-        return await worker.handle(request)
+        guard let active = worker.value else { return (.failure(request.request.requestID, ApelinError(.unavailable, "no assignment yet")), []) }
+        return await active.handle(request)
     }
     channel.start()
     dispatchMain()
 }
 
-final class Box: @unchecked Sendable {
-    private let lock = PthreadLock()
-    private var stored: EnvironmentWorker?
-    var worker: EnvironmentWorker? {
-        get { lock.withLock { stored } }
-        set { lock.withLock { stored = newValue } }
-    }
-}
-
-/// Holds to Packages/ApelinToolchain's contract on a tree small enough for
-/// a test: a "retargeted" tree with a manifest of per-file SHA-256s; install
-/// only when the installed bytes do not match, verify them after, then
-/// self-test the installed copy — its `clang` run from the install root,
-/// the SDK required canonical and registered. `Environment/harness-fail-
-/// self-test` in the data folder makes the C case fail.
+/// Minimal `ToolchainBackend` for end-to-end host tests; touching
+/// `Environment/harness-fail-self-test` makes the C self-test fail.
 struct HarnessBackend: ToolchainBackend {
     static let id = "a1b2c3d4e5f60718293a4b5c"
-
-    var isAvailable: Bool {
-        true
-    }
 
     func catalog() async throws -> [ToolchainProduct] {
         [ToolchainProduct(productID: "099-00027", version: "27.0", url: "https://example.invalid/CLTools_Executables.pkg", size: 4, upstreamDigest: "0", upstreamDigestAlgorithm: "xar-toc-sha1")]
@@ -110,16 +69,12 @@ struct HarnessBackend: ToolchainBackend {
             for folder in ["usr/bin", "usr/lib/clang/27/include"] {
                 try manager.createDirectory(at: output.appendingPathComponent(folder), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             }
-            let clang = output.appendingPathComponent("usr/bin/clang")
-            try Data("#!/bin/sh\necho apelin-ok\n".utf8).write(to: clang)
-            chmod(clang.path, 0o700)
-            let header = output.appendingPathComponent("usr/lib/clang/27/include/stddef.h")
-            try Data("typedef unsigned long size_t;\n".utf8).write(to: header)
-            chmod(header.path, 0o600)
+            let clang = output.appendingPathComponent("usr/bin/clang"), header = output.appendingPathComponent("usr/lib/clang/27/include/stddef.h")
+            try Data("#!/bin/sh\necho apelin-ok\n".utf8).write(to: clang); chmod(clang.path, 0o700)
+            try Data("typedef unsigned long size_t;\n".utf8).write(to: header); chmod(header.path, 0o600)
             try manager.createSymbolicLink(atPath: output.appendingPathComponent("usr/bin/cc").path, withDestinationPath: "clang")
             let files = try Dictionary(uniqueKeysWithValues: ["usr/bin/clang", "usr/lib/clang/27/include/stddef.h"].map { try ($0, sha256(output.appendingPathComponent($0))) })
-            let manifest = try JSONSerialization.data(withJSONObject: ["id": Self.id, "files": files], options: [.sortedKeys])
-            try manifest.write(to: output.appendingPathComponent("manifest.json"))
+            try JSONSerialization.data(withJSONObject: ["id": Self.id, "files": files], options: [.sortedKeys]).write(to: output.appendingPathComponent("manifest.json"))
         }
         progress(ToolchainBackendProgress(stage: "packaging"))
         let manifest = try Data(contentsOf: output.appendingPathComponent("manifest.json"))
@@ -144,23 +99,19 @@ struct HarnessBackend: ToolchainBackend {
 
         progress(ToolchainBackendProgress(stage: "validating"))
         let failing = FileManager.default.fileExists(atPath: (ProcessInfo.processInfo.environment["HOME"] ?? "") + "/Documents/wiki.qaq.apelin/Environment/harness-fail-self-test")
-        let output = try run(destination.appendingPathComponent("usr/bin/clang"))
-        let passed = output.contains("apelin-ok")
+        let passed = try run(destination.appendingPathComponent("usr/bin/clang")).contains("apelin-ok")
         return ["C", "C++", "ObjC"].map { language in
             ToolchainSelfTestResult(language: language, architecture: "arm64", passed: passed && !(failing && language == "C"), detail: "ran \(destination.path)/usr/bin/clang against \(sdk.path)")
         }
     }
 
-    /// Every manifest file under `root`, with its digest, and nothing in the
-    /// tree writable by anyone but its owner.
     func verify(_ prepared: PreparedToolchain, at root: URL) throws {
+        let canonicalRoot = CanonicalPath.resolve(root.path) ?? root.path
         for (relative, digest) in prepared.files {
             let file = root.appendingPathComponent(relative)
-            guard let resolved = CanonicalPath.resolve(file.path), CanonicalPath.isCanonical(resolved, inside: CanonicalPath.resolve(root.path) ?? root.path),
+            guard let resolved = CanonicalPath.resolve(file.path), CanonicalPath.isCanonical(resolved, inside: canonicalRoot),
                   try sha256(file) == digest
-            else {
-                throw ApelinError(.internal, "toolchain content digest mismatch: \(relative)")
-            }
+            else { throw ApelinError(.internal, "toolchain content digest mismatch: \(relative)") }
             var metadata = stat()
             guard stat(file.path, &metadata) == 0, metadata.st_mode & 0o022 == 0, metadata.st_mode & 0o044 == 0o044 else {
                 throw ApelinError(.internal, "\(relative) is not installed readable by all and writable by its owner alone")
@@ -169,10 +120,8 @@ struct HarnessBackend: ToolchainBackend {
     }
 
     func run(_ executable: URL) throws -> String {
-        let process = Process()
-        process.executableURL = executable
-        let pipe = Pipe()
-        process.standardOutput = pipe
+        let process = Process(), pipe = Pipe()
+        process.executableURL = executable; process.standardOutput = pipe
         try process.run()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
@@ -183,8 +132,6 @@ struct HarnessBackend: ToolchainBackend {
 func sha256(_ url: URL) throws -> String {
     try SHA256.hash(data: Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined()
 }
-
-// MARK: - Unpacking, as irisind would
 
 func unpack(_ deb: String, into root: String, stripping prefix: String) throws {
     let contents = try DebArchiveReader.contents(of: .path(deb), contentsLimit: 64 << 20)
@@ -212,8 +159,7 @@ func unpack(_ deb: String, into root: String, stripping prefix: String) throws {
             try? manager.removeItem(atPath: target)
             try manager.createSymbolicLink(atPath: target, withDestinationPath: destination)
             written.append(target)
-        default:
-            throw ApelinError(.badRequest, "\(entry.path): not a file, folder or link")
+        default: throw ApelinError(.badRequest, "\(entry.path): not a file, folder or link")
         }
     }
     print(written.joined(separator: "\n"))

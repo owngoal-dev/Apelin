@@ -1,6 +1,5 @@
 import Foundation
 
-/// A template parameter's type, as the placeholder rules see it.
 public struct ParameterType: Sendable, Equatable {
     public var type: String
     public var values: [String]?
@@ -8,10 +7,7 @@ public struct ParameterType: Sendable, Equatable {
     public var defaultValue: JSONDocument?
 
     public init(type: String, values: [String]? = nil, maxLength: Int? = nil, defaultValue: JSONDocument? = nil) {
-        self.type = type
-        self.values = values
-        self.maxLength = maxLength
-        self.defaultValue = defaultValue
+        self.type = type; self.values = values; self.maxLength = maxLength; self.defaultValue = defaultValue
     }
 }
 
@@ -22,27 +18,13 @@ public struct TemplateError: Error, CustomStringConvertible, Equatable, Sendable
     }
 }
 
-/// Placeholders, their types and where each may appear, typed values and
-/// how each file format escapes them (Documents/Schemas/README.md ▸
-/// Placeholders). Ported from the reference implementation: the same
-/// tables, the same checks, the same escaping, the same messages.
 public enum TemplateParameters {
-    /// Built-in parameters the IDE always supplies; not redeclarable.
     public static let builtin: [String: String] = [
-        "projectName": "projectName",
-        "projectID": "uuid",
-        "bundleID": "bundleID",
-        "packageID": "packageID",
-        "deploymentTarget": "deploymentTarget",
-        "architectures": "architectureMap",
-        "templateExtensionID": "packageID",
-        "templateID": "identifierDashed",
-        "templateVersion": "version",
-        "templateDigest": "digest",
-        "toolchainID": "registrationID",
-        "toolchainDigest": "digest",
-        "sdkID": "registrationID",
-        "sdkDigest": "digest",
+        "projectName": "projectName", "projectID": "uuid", "bundleID": "bundleID", "packageID": "packageID",
+        "deploymentTarget": "deploymentTarget", "architectures": "architectureMap",
+        "templateExtensionID": "packageID", "templateID": "identifierDashed",
+        "templateVersion": "version", "templateDigest": "digest",
+        "toolchainID": "registrationID", "toolchainDigest": "digest", "sdkID": "registrationID", "sdkDigest": "digest",
     ]
 
     static let typePatterns: [String: String] = [
@@ -63,93 +45,65 @@ public enum TemplateParameters {
         "bundleIDList": typePatterns["bundleID"]!,
         "executableList": #"^[A-Za-z0-9_][A-Za-z0-9_.+ -]{0,63}$"#,
     ]
-
     static let safeTypes: Set<String> = [
-        "identifier", "identifierDashed", "bundleID", "packageID", "version", "deploymentTarget", "uuid", "digest",
-        "registrationID", "enum",
+        "identifier", "identifierDashed", "bundleID", "packageID", "version", "deploymentTarget", "uuid", "digest", "registrationID", "enum",
     ]
     static let pathTypes: Set<String> = ["identifier", "identifierDashed", "bundleID", "packageID", "version"]
     static let textTypes: Set<String> = ["projectName", "string"]
     static let structuredTypes: Set<String> = ["bundleIDList", "executableList", "architectureMap", "bool"]
-
     static let token = try! NSRegularExpression(pattern: #"\{\{([a-z][A-Za-z0-9]*)\}\}"#)
 
-    /// Every parameter a template's files may name: the built-ins, then its own.
     public static func types(for template: ExtensionManifest.Template) -> [String: ParameterType] {
         var types = builtin.mapValues { ParameterType(type: $0) }
-        for parameter in template.parameters {
-            types[parameter.name] = ParameterType(
-                type: parameter.type,
-                values: parameter.values,
-                maxLength: parameter.maxLength,
-                defaultValue: parameter.default?.value,
-            )
+        for p in template.parameters {
+            types[p.name] = ParameterType(type: p.type, values: p.values, maxLength: p.maxLength, defaultValue: p.default?.value)
         }
         return types
     }
 
-    struct Token {
-        var name: String
-        var range: Range<String.Index>
-    }
+    struct Token { var name: String; var range: Range<String.Index> }
 
     static func tokens(in text: String) -> [Token] {
         token.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
-            guard let whole = Range(match.range, in: text),
-                  let name = Range(match.range(at: 1), in: text) else { return nil }
+            guard let whole = Range(match.range, in: text), let name = Range(match.range(at: 1), in: text) else { return nil }
             return Token(name: String(text[name]), range: whole)
         }
     }
 
     static func matches(_ pattern: String, _ text: String) -> Bool {
-        guard let expression = try? NSRegularExpression(pattern: pattern) else { return false }
-        return expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        (try? NSRegularExpression(pattern: pattern))?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
-    /// Whether an odd number of unescaped quotes precede the token on its line.
     static func insideString(_ linePrefix: Substring) -> Bool {
-        var count = 0
-        var escaped = false
-        for character in linePrefix.unicodeScalars {
+        var count = 0, escaped = false
+        for ch in linePrefix.unicodeScalars {
             if escaped {
                 escaped = false
-            } else if character == "\\" {
+            } else if ch == "\\" {
                 escaped = true
-            } else if character == "\"" {
+            } else if ch == "\"" {
                 count += 1
             }
         }
         return count % 2 == 1
     }
 
-    /// True when the token sits in character data, not inside a tag.
     static func plistTextContext(_ text: String, _ start: String.Index) -> Bool {
         let before = text[..<start]
-        let open = before.lastIndex(of: "<")
-        let close = before.lastIndex(of: ">")
-        switch (open, close) {
-        case (nil, _): return true
-        case (_?, nil): return false
-        case let (o?, c?): return o <= c
+        return switch (before.lastIndex(of: "<"), before.lastIndex(of: ">")) {
+        case (nil, _): true
+        case (_?, nil): false
+        case let (o?, c?): o <= c
         }
     }
 
-    public static func checkText(
-        _ text: String,
-        format: String,
-        types: [String: ParameterType],
-        where location: String,
-    ) -> [String] {
+    public static func checkText(_ text: String, format: String, types: [String: ParameterType], where location: String) -> [String] {
         var errors: [String] = []
         guard format != "copy" else { return errors }
         for match in tokens(in: text) {
             let name = match.name
-            guard let kind = types[name]?.type else {
-                errors.append("\(location): {{\(name)}} names no parameter")
-                continue
-            }
-            let lineStart = text[..<match.range.lowerBound].lastIndex(of: "\n")
-                .map { text.index(after: $0) } ?? text.startIndex
+            guard let kind = types[name]?.type else { errors.append("\(location): {{\(name)}} names no parameter"); continue }
+            let lineStart = text[..<match.range.lowerBound].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
             let inString = insideString(text[lineStart ..< match.range.lowerBound])
             switch format {
             case "c", "objc", "swift":
@@ -183,8 +137,7 @@ public enum TemplateParameters {
                 if structuredTypes.subtracting(["bool"]).contains(kind) {
                     errors.append("\(location): {{\(name)}} (\(kind)) cannot appear in text")
                 }
-            default:
-                break
+            default: break
             }
         }
         return errors
@@ -193,9 +146,7 @@ public enum TemplateParameters {
     public static func checkPath(_ path: String, types: [String: ParameterType], where location: String) -> [String] {
         tokens(in: path).compactMap { match in
             guard let kind = types[match.name]?.type else { return "\(location): {{\(match.name)}} names no parameter" }
-            return pathTypes.contains(kind)
-                ? nil
-                : "\(location): {{\(match.name)}} (\(kind)) cannot appear in a file name"
+            return pathTypes.contains(kind) ? nil : "\(location): {{\(match.name)}} (\(kind)) cannot appear in a file name"
         }
     }
 
@@ -206,9 +157,7 @@ public enum TemplateParameters {
             return
         }
         if kind == "architectureMap" {
-            guard case let .object(map) = value, !map.isEmpty,
-                  map.keys.allSatisfy({ $0 == "rootless" || $0 == "roothide" })
-            else {
+            guard case let .object(map) = value, !map.isEmpty, map.keys.allSatisfy({ $0 == "rootless" || $0 == "roothide" }) else {
                 throw TemplateError("\(name): expected an object keyed by rootless and/or roothide")
             }
             for (_, archs) in map.entries {
@@ -219,26 +168,18 @@ public enum TemplateParameters {
             return
         }
         if let itemPattern = listItemPatterns[kind] {
-            guard case let .array(items) = value, !items.isEmpty, items.count <= 32 else {
-                throw TemplateError("\(name): expected a list of 1 to 32 items")
-            }
+            guard case let .array(items) = value, !items.isEmpty, items.count <= 32 else { throw TemplateError("\(name): expected a list of 1 to 32 items") }
             for item in items {
-                guard case let .string(text) = item, matches(itemPattern, text) else {
-                    throw TemplateError("\(name): \(item) is not valid")
-                }
+                guard case let .string(text) = item, matches(itemPattern, text) else { throw TemplateError("\(name): \(item) is not valid") }
             }
             return
         }
         guard case let .string(text) = value else { throw TemplateError("\(name): expected a string") }
         if kind == "enum" {
-            guard (parameter.values ?? []).contains(text) else {
-                throw TemplateError("\(name): \(CanonicalJSON.quote(text)) is not one of \(parameter.values ?? [])")
-            }
+            guard (parameter.values ?? []).contains(text) else { throw TemplateError("\(name): \(CanonicalJSON.quote(text)) is not one of \(parameter.values ?? [])") }
             return
         }
-        guard let pattern = typePatterns[kind], matches(pattern, text) else {
-            throw TemplateError("\(name): \(CanonicalJSON.quote(text)) is not a valid \(kind)")
-        }
+        guard let pattern = typePatterns[kind], matches(pattern, text) else { throw TemplateError("\(name): \(CanonicalJSON.quote(text)) is not a valid \(kind)") }
         let limit = parameter.maxLength ?? 200
         if text.unicodeScalars.count > limit {
             throw TemplateError("\(name): longer than \(limit)")
@@ -259,8 +200,7 @@ public enum TemplateParameters {
         }
         if kind == "architectureMap" {
             let map = value.objectValue ?? JSONObject()
-            let ordered = JSONObject(["rootless", "roothide"].compactMap { key in map[key].map { (key, $0) } })
-            return JSONWriter.python(.object(ordered))
+            return JSONWriter.python(.object(JSONObject(["rootless", "roothide"].compactMap { key in map[key].map { (key, $0) } })))
         }
         if listItemPatterns[kind] != nil {
             if format == "json" {
@@ -286,22 +226,17 @@ public enum TemplateParameters {
                 }
             }
             return out
-        case "json":
-            return String(CanonicalJSON.quote(text).dropFirst().dropLast())
-        case "plist-xml":
-            return xml(text)
+        case "json": return String(CanonicalJSON.quote(text).dropFirst().dropLast())
+        case "plist-xml": return xml(text)
         case "deb-control", "text":
             if text.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
                 throw TemplateError("a control-file or text value must be a single line")
             }
             return text
         case "shell":
-            guard matches(#"^[A-Za-z0-9._+:-]+$"#, text), !text.contains("\n") else {
-                throw TemplateError("\(CanonicalJSON.quote(text)) is not shell-safe")
-            }
+            guard matches(#"^[A-Za-z0-9._+:-]+$"#, text), !text.contains("\n") else { throw TemplateError("\(CanonicalJSON.quote(text)) is not shell-safe") }
             return text
-        default:
-            throw TemplateError("no substitution in \(format)")
+        default: throw TemplateError("no substitution in \(format)")
         }
     }
 
@@ -313,65 +248,42 @@ public enum TemplateParameters {
             .replacingOccurrences(of: "'", with: "&apos;")
     }
 
-    public static func substitute(
-        _ text: String,
-        format: String,
-        types: [String: ParameterType],
-        values: [String: JSONDocument],
-    ) throws -> String {
-        var out = ""
-        var cursor = text.startIndex
+    private static func replacingTokens(in text: String, with resolve: (String) throws -> String) throws -> String {
+        var out = "", cursor = text.startIndex
         for match in tokens(in: text) {
             out += text[cursor ..< match.range.lowerBound]
-            guard let value = values[match.name], let kind = types[match.name]?.type else {
-                throw TemplateError("{{\(match.name)}}: no value")
-            }
-            out += try escape(value, kind: kind, format: format)
+            out += try resolve(match.name)
             cursor = match.range.upperBound
         }
-        out += text[cursor...]
-        return out
+        return out + text[cursor...]
     }
 
-    /// A path's tokens replaced by their raw values (path types only).
-    static func substitutePath(_ path: String, values: [String: JSONDocument]) throws -> String {
-        var out = ""
-        var cursor = path.startIndex
-        for match in tokens(in: path) {
-            out += path[cursor ..< match.range.lowerBound]
-            guard let value = values[match.name]?.stringValue else {
-                throw TemplateError("{{\(match.name)}}: no value")
-            }
-            out += value
-            cursor = match.range.upperBound
+    public static func substitute(_ text: String, format: String, types: [String: ParameterType], values: [String: JSONDocument]) throws -> String {
+        try replacingTokens(in: text) { name in
+            guard let value = values[name], let kind = types[name]?.type else { throw TemplateError("{{\(name)}}: no value") }
+            return try escape(value, kind: kind, format: format)
         }
-        out += path[cursor...]
-        return out
+    }
+
+    static func substitutePath(_ path: String, values: [String: JSONDocument]) throws -> String {
+        try replacingTokens(in: path) { name in
+            guard let value = values[name]?.stringValue else { throw TemplateError("{{\(name)}}: no value") }
+            return value
+        }
     }
 }
 
-/// The template digest (README ▸ Template digest): SHA-256 over JCS of the
-/// file list, taken over the files before substitution.
 public enum TemplateDigest {
     public static func compute(templateRoot: URL, files: [ExtensionManifest.TemplateFile]) throws -> String {
         let sorted = files.sorted { Array($0.path.utf8).lexicographicallyPrecedes(Array($1.path.utf8)) }
-        var entries: [JSONDocument] = []
-        for file in sorted {
+        let entries: [JSONDocument] = try sorted.map { file in
             let data = try ProjectFiles.read(file.path, in: templateRoot)
-            var item = JSONObject([
-                ("path", .string(file.path)),
-                ("format", .string(file.format)),
-                ("sha256", .string(CanonicalJSON.sha256Hex(data))),
-            ])
+            var item = JSONObject([("path", .string(file.path)), ("format", .string(file.format)), ("sha256", .string(CanonicalJSON.sha256Hex(data)))])
             if let mode = file.mode {
                 item["mode"] = .string(mode)
             }
-            entries.append(.object(item))
+            return .object(item)
         }
-        return CanonicalJSON.digest(.object(JSONObject([
-            ("description", .string("apelin.template")),
-            ("version", .integer(1)),
-            ("files", .array(entries)),
-        ])))
+        return CanonicalJSON.digest(.object(JSONObject([("description", .string("apelin.template")), ("version", .integer(1)), ("files", .array(entries))])))
     }
 }

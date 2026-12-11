@@ -2,7 +2,6 @@ import ApelinCore
 import ApelinProtocol
 import Foundation
 
-/// Set once, read from anywhere: whether a task was asked to stop.
 public final class CancellationFlag: @unchecked Sendable {
     private let lock = PthreadLock()
     @objc private dynamic var cancelled = false
@@ -18,22 +17,15 @@ public final class CancellationFlag: @unchecked Sendable {
     }
 }
 
-/// How a running environment task reports: events go to the host (or to a
-/// test's closure), and cancellation is asked here and through Swift's own
-/// task cancellation, which the toolchain package checks.
+/// Event emitter and cancellation bridge for a running environment task.
 public struct TaskReporter: Sendable {
     private let emitter: @Sendable (String, JSONValue?) -> Void
     public let cancellation: CancellationFlag
 
-    public init(
-        cancellation: CancellationFlag = CancellationFlag(),
-        emit: @escaping @Sendable (String, JSONValue?) -> Void,
-    ) {
-        emitter = emit
-        self.cancellation = cancellation
+    public init(cancellation: CancellationFlag = CancellationFlag(), emit: @escaping @Sendable (String, JSONValue?) -> Void) {
+        emitter = emit; self.cancellation = cancellation
     }
 
-    /// A reporter that drops everything; for calls made outside a task.
     public static let silent = TaskReporter { _, _ in }
 
     public var isCancelled: Bool {
@@ -58,6 +50,10 @@ public struct TaskReporter: Sendable {
         emit("stage", .object(["stage": .string(stage)]))
     }
 
+    public func warning(_ message: String) {
+        emit("warning", .object(["message": .string(message)]))
+    }
+
     public func progress(_ stage: String, completed: Int64, total: Int64? = nil, detail: String? = nil) {
         var payload: [String: JSONValue] = ["stage": .string(stage), "completed": .number(Double(completed))]
         if let total {
@@ -68,13 +64,8 @@ public struct TaskReporter: Sendable {
         }
         emit("progress", .object(payload))
     }
-
-    public func warning(_ message: String) {
-        emit("warning", .object(["message": .string(message)]))
-    }
 }
 
-/// Throttles progress events to a few a second, plus the last one.
 final class ProgressThrottle: @unchecked Sendable {
     private let lock = PthreadLock()
     @objc private dynamic var last = Date.distantPast

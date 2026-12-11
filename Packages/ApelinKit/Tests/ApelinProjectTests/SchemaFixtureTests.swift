@@ -2,80 +2,10 @@
 import Foundation
 import XCTest
 
-/// The Swift side against `Documents/Schemas/Fixtures`, the same fixtures
-/// `Tools/check-fixtures.py` runs the reference implementation on.
 final class SchemaFixtureTests: XCTestCase {
-    func testEmbeddedSchemasAreTheFiles() throws {
-        let project = try String(contentsOf: Repository.schemas.appendingPathComponent("apelin-project.schema.json"), encoding: .utf8)
-        let manifest = try String(contentsOf: Repository.schemas.appendingPathComponent("extension-manifest.schema.json"), encoding: .utf8)
-        XCTAssertEqual(EmbeddedSchemas.project + "\n", project, "run Packages/ApelinKit/Scripts/embed-schemas.py")
-        XCTAssertEqual(EmbeddedSchemas.manifest + "\n", manifest, "run Packages/ApelinKit/Scripts/embed-schemas.py")
+    private var digestCase: URL {
+        Repository.fixtures.appendingPathComponent("digest/cli-with-script")
     }
-
-    func testProjectFixtures() throws {
-        try checkDocuments("project", ProjectValidation.errors)
-    }
-
-    func testExtensionFixtures() throws {
-        try checkDocuments("extension", ManifestValidation.errors)
-    }
-
-    private func checkDocuments(_ kind: String, _ validate: (JSONDocument) -> [String]) throws {
-        let valid = Repository.fixtures.appendingPathComponent("\(kind)/valid")
-        let names = try FileManager.default.contentsOfDirectory(atPath: valid.path).filter { $0.hasSuffix(".json") }.sorted()
-        XCTAssertFalse(names.isEmpty)
-        for name in names {
-            let errors = try validate(StrictJSON.parse(contentsOf: valid.appendingPathComponent(name)))
-            XCTAssertEqual(errors, [], "\(kind)/valid/\(name)")
-        }
-        let invalid = Repository.fixtures.appendingPathComponent("\(kind)/invalid")
-        guard case let .object(expectations) = try StrictJSON.parse(contentsOf: invalid.appendingPathComponent("expectations.json")) else {
-            return XCTFail("expectations")
-        }
-        let files = try FileManager.default.contentsOfDirectory(atPath: invalid.path).filter { $0.hasSuffix(".json") && $0 != "expectations.json" }.sorted()
-        XCTAssertEqual(Set(files), Set(expectations.keys))
-        for name in files {
-            let expected = expectations[name]?.stringValue ?? "?"
-            var errors: [String]
-            do {
-                errors = try validate(StrictJSON.parse(contentsOf: invalid.appendingPathComponent(name)))
-            } catch {
-                errors = [String(describing: error)]
-            }
-            XCTAssertTrue(errors.contains { $0.contains(expected) }, "\(kind)/invalid/\(name): expected '\(expected)', got \(errors)")
-        }
-    }
-
-    func testCanonicalJSONVectors() throws {
-        guard case let .array(vectors) = try StrictJSON.parse(contentsOf: Repository.fixtures.appendingPathComponent("canonical-json.json")) else {
-            return XCTFail("vectors")
-        }
-        XCTAssertFalse(vectors.isEmpty)
-        for vector in vectors {
-            XCTAssertEqual(try CanonicalJSON.string(XCTUnwrap(vector["input"])), vector["canonical"]?.stringValue, vector["name"]?.stringValue ?? "")
-        }
-    }
-
-    func testStrictReaderRefusals() {
-        let refused: [String: String] = [
-            "\u{FEFF}{}": "byte order mark",
-            #"{"a": 1, "a": 2}"#: "duplicate member",
-            #"{"a": 1.0}"#: "non-integer",
-            #"{"a": 1e3}"#: "non-integer",
-            #"{"a": 9007199254740992}"#: "outside",
-            #"{"a": "\ud800"}"#: "lone surrogate",
-            "{\"a\": \"\u{1}\"}": "control character",
-            #"{"a": NaN}"#: "unexpected",
-        ]
-        for (text, expected) in refused {
-            XCTAssertThrowsError(try StrictJSON.parse(Data(text.utf8)), text) { error in
-                XCTAssertTrue(String(describing: error).contains(expected), "\(text): \(error)")
-            }
-        }
-        XCTAssertEqual(try StrictJSON.parse(Data(#"{"é": "é", "n": -0}"#.utf8))["n"], .integer(0))
-    }
-
-    // MARK: Placeholders and escaping, the check-fixtures.py tables
 
     private var placeholderTypes: [String: ParameterType] {
         var types = TemplateParameters.builtin.mapValues { ParameterType(type: $0) }
@@ -86,46 +16,78 @@ final class SchemaFixtureTests: XCTestCase {
         return types
     }
 
-    func testPlaceholderRules() {
+    func testEmbeddedSchemasAndDocumentFixtures() throws {
+        for (file, embedded) in [("apelin-project.schema.json", EmbeddedSchemas.project), ("extension-manifest.schema.json", EmbeddedSchemas.manifest)] {
+            let expected = try String(decoding: JSONWriter.compact(StrictJSON.parse(contentsOf: Repository.schemas.appendingPathComponent(file))), as: UTF8.self)
+            XCTAssertEqual(embedded, expected, "run Packages/ApelinKit/Scripts/embed-schemas.py")
+        }
+        try checkDocuments("project", ProjectValidation.errors)
+        try checkDocuments("extension", ManifestValidation.errors)
+    }
+
+    private func checkDocuments(_ kind: String, _ validate: (JSONDocument) -> [String]) throws {
+        let valid = Repository.fixtures.appendingPathComponent("\(kind)/valid")
+        let names = try FileManager.default.contentsOfDirectory(atPath: valid.path).filter { $0.hasSuffix(".json") }.sorted()
+        XCTAssertFalse(names.isEmpty)
+        for name in names {
+            XCTAssertEqual(try validate(StrictJSON.parse(contentsOf: valid.appendingPathComponent(name))), [], "\(kind)/valid/\(name)")
+        }
+        let invalid = Repository.fixtures.appendingPathComponent("\(kind)/invalid")
+        guard case let .object(expectations) = try StrictJSON.parse(contentsOf: invalid.appendingPathComponent("expectations.json")) else {
+            return XCTFail("expectations")
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: invalid.path).filter { $0.hasSuffix(".json") && $0 != "expectations.json" }.sorted()
+        XCTAssertEqual(Set(files), Set(expectations.keys))
+        for name in files {
+            let expected = expectations[name]?.stringValue ?? "?"
+            let errors: [String]
+            do { errors = try validate(StrictJSON.parse(contentsOf: invalid.appendingPathComponent(name))) }
+            catch { errors = [String(describing: error)] }
+            XCTAssertTrue(errors.contains { $0.contains(expected) }, "\(kind)/invalid/\(name): expected '\(expected)', got \(errors)")
+        }
+    }
+
+    func testCanonicalJSONAndStrictReader() throws {
+        guard case let .array(vectors) = try StrictJSON.parse(contentsOf: Repository.fixtures.appendingPathComponent("canonical-json.json")) else {
+            return XCTFail("vectors")
+        }
+        XCTAssertFalse(vectors.isEmpty)
+        for v in vectors {
+            XCTAssertEqual(try CanonicalJSON.string(XCTUnwrap(v["input"])), v["canonical"]?.stringValue, v["name"]?.stringValue ?? "")
+        }
+        let refused: [String: String] = [
+            "\u{FEFF}{}": "byte order mark", #"{"a": 1, "a": 2}"#: "duplicate member", #"{"a": 1.0}"#: "non-integer",
+            #"{"a": 1e3}"#: "non-integer", #"{"a": 9007199254740992}"#: "outside", #"{"a": "\ud800"}"#: "lone surrogate",
+            "{\"a\": \"\u{1}\"}": "control character", #"{"a": NaN}"#: "unexpected",
+        ]
+        for (text, expected) in refused {
+            XCTAssertThrowsError(try StrictJSON.parse(Data(text.utf8)), text) { XCTAssertTrue(String(describing: $0).contains(expected), "\(text): \($0)") }
+        }
+        XCTAssertEqual(try StrictJSON.parse(Data(#"{"é": "é", "n": -0}"#.utf8))["n"], .integer(0))
+    }
+
+    func testPlaceholderRulesAndEscaping() throws {
         let rules: [(String, String, Bool)] = [
-            ("objc", #"self.title = @"{{displayName}}";"#, true),
-            ("objc", "NSString *title = {{displayName}};", false),
-            ("objc", "@interface {{productName}}Controller : NSObject", true),
-            ("objc", "static int on = {{enabled}};", true),
-            ("objc", "NSArray *b = {{bundles}};", false),
-            ("swift", #"let title = "{{displayName}}""#, true),
-            ("json", #""name": "{{displayName}}""#, true),
-            ("json", #""name": {{displayName}}"#, false),
-            ("json", #""bundles": {{bundles}}"#, true),
-            ("json", #""bundles": "{{bundles}}""#, false),
-            ("json", #""architectures": {{architectures}}"#, true),
-            ("plist-xml", "<string>{{displayName}}</string>", true),
-            ("plist-xml", #"<string attr="{{displayName}}">x</string>"#, false),
-            ("plist-xml", "<array>{{bundles}}</array>", true),
-            ("shell", "echo {{packageID}}", true),
-            ("shell", "echo {{displayName}}", false),
-            ("shell", "echo {{projectName}}", false),
-            ("deb-control", "Name: {{displayName}}", true),
-            ("text", "{{unknownName}}", false),
-            ("copy", "{{anything}}", true),
+            ("objc", #"self.title = @"{{displayName}}";"#, true), ("objc", "NSString *title = {{displayName}};", false),
+            ("objc", "@interface {{productName}}Controller : NSObject", true), ("objc", "static int on = {{enabled}};", true),
+            ("objc", "NSArray *b = {{bundles}};", false), ("swift", #"let title = "{{displayName}}""#, true),
+            ("json", #""name": "{{displayName}}""#, true), ("json", #""name": {{displayName}}"#, false),
+            ("json", #""bundles": {{bundles}}"#, true), ("json", #""bundles": "{{bundles}}""#, false),
+            ("json", #""architectures": {{architectures}}"#, true), ("plist-xml", "<string>{{displayName}}</string>", true),
+            ("plist-xml", #"<string attr="{{displayName}}">x</string>"#, false), ("plist-xml", "<array>{{bundles}}</array>", true),
+            ("shell", "echo {{packageID}}", true), ("shell", "echo {{displayName}}", false), ("shell", "echo {{projectName}}", false),
+            ("deb-control", "Name: {{displayName}}", true), ("text", "{{unknownName}}", false), ("copy", "{{anything}}", true),
         ]
         for (format, text, allowed) in rules {
-            let errors = TemplateParameters.checkText(text, format: format, types: placeholderTypes, where: "rule")
-            XCTAssertEqual(errors.isEmpty, allowed, "\(format): \(text) \(errors)")
+            XCTAssertEqual(TemplateParameters.checkText(text, format: format, types: placeholderTypes, where: "rule").isEmpty, allowed, "\(format): \(text)")
         }
         for (path, allowed) in [("{{productName}}.m", true), ("{{displayName}}.m", false), ("{{projectName}}/x", false)] {
             XCTAssertEqual(TemplateParameters.checkPath(path, types: placeholderTypes, where: "path").isEmpty, allowed, path)
         }
-    }
-
-    func testEscaping() throws {
-        let escapes: [(String, String, String)] = [
-            ("objc", "a\"b\\c\nd", #"a\"b\\c\nd"#),
-            ("swift", #"say \(x) "hi""#, #"say \\(x) \"hi\""#),
-            ("json", "a\"b\\c\u{1}", #"a\"b\\c\u0001"#),
-            ("plist-xml", "<Tom & 'Jerry'>", "&lt;Tom &amp; &apos;Jerry&apos;&gt;"),
-        ]
-        for (format, value, expected) in escapes {
+        for (format, value, expected) in [
+            ("objc", "a\"b\\c\nd", #"a\"b\\c\nd"#), ("swift", #"say \(x) "hi""#, #"say \\(x) \"hi\""#),
+            ("json", "a\"b\\c\u{1}", #"a\"b\\c\u0001"#), ("plist-xml", "<Tom & 'Jerry'>", "&lt;Tom &amp; &apos;Jerry&apos;&gt;"),
+        ] {
             XCTAssertEqual(try TemplateParameters.substitute("{{displayName}}", format: format, types: placeholderTypes, values: ["displayName": .string(value)]), expected, format)
         }
         for (format, value) in [("deb-control", "two\nlines"), ("shell", "a b")] {
@@ -139,121 +101,82 @@ final class SchemaFixtureTests: XCTestCase {
         ]), #"{"rootless": ["arm64", "arm64e"], "roothide": ["arm64e"]}"#)
     }
 
-    // MARK: Digests
-
-    private var digestCase: URL {
-        Repository.fixtures.appendingPathComponent("digest/cli-with-script")
-    }
-
-    func testDigestFixture() throws {
-        let digests = try ApprovalDigests.compute(projectAt: digestCase.appendingPathComponent("project"))
-        let expected = try StrictJSON.parse(contentsOf: digestCase.appendingPathComponent("expected.json"))
-        XCTAssertEqual(digests.build.canonical, expected["build"]?["canonical"]?.stringValue)
-        XCTAssertEqual(digests.build.digest, expected["build"]?["digest"]?.stringValue)
-        XCTAssertEqual(digests.packaging.canonical, expected["packaging"]?["canonical"]?.stringValue)
-        XCTAssertEqual(digests.packaging.digest, expected["packaging"]?["digest"]?.stringValue)
-    }
-
-    /// check-fixtures.py's edit table: each edit moves exactly the digests
-    /// README ▸ Approval digests says it moves.
-    func testDigestEditTable() throws {
+    func testDigestFixtureEditTableAndSymlinkRefusal() throws {
         let base = try ApprovalDigests.compute(projectAt: digestCase.appendingPathComponent("project"))
+        let expected = try StrictJSON.parse(contentsOf: digestCase.appendingPathComponent("expected.json"))
+        XCTAssertEqual(base.build.canonical, expected["build"]?["canonical"]?.stringValue)
+        XCTAssertEqual(base.build.digest, expected["build"]?["digest"]?.stringValue)
+        XCTAssertEqual(base.packaging.canonical, expected["packaging"]?["canonical"]?.stringValue)
+        XCTAssertEqual(base.packaging.digest, expected["packaging"]?["digest"]?.stringValue)
+
         typealias Edit = (URL) throws -> Void
         func append(_ path: String, _ text: String) -> Edit {
             { root in
-                let handle = try FileHandle(forWritingTo: root.appendingPathComponent(path))
-                handle.seekToEndOfFile()
-                handle.write(Data(text.utf8))
-                try handle.close()
+                let h = try FileHandle(forWritingTo: root.appendingPathComponent(path))
+                h.seekToEndOfFile(); h.write(Data(text.utf8)); try h.close()
+            }
+        }
+        func set(_ obj: inout JSONObject, _ path: [String], _ value: JSONDocument) {
+            guard let head = path.first else { return }
+            if path.count == 1 {
+                obj[head] = value; return
+            }
+            if let i = Int(path[1]), case var .array(items)? = obj[head], case var .object(inner) = items[i], path.count > 2 {
+                set(&inner, Array(path.dropFirst(2)), value); items[i] = .object(inner); obj[head] = .array(items)
+            } else if case var .object(inner)? = obj[head] {
+                set(&inner, Array(path.dropFirst()), value); obj[head] = .object(inner)
             }
         }
         func editJSON(_ change: @escaping (inout JSONObject) -> Void) -> Edit {
             { root in
                 let url = root.appendingPathComponent("apelin-project.json")
-                guard case var .object(document) = try StrictJSON.parse(contentsOf: url) else { return }
-                change(&document)
-                // Reordered and reindented on every write, as json.dumps(sort_keys) does.
-                try JSONWriter.compact(.object(JSONObject(document.entries.reversed()))).write(to: url)
+                guard case var .object(doc) = try StrictJSON.parse(contentsOf: url) else { return }
+                change(&doc)
+                try JSONWriter.compact(.object(JSONObject(doc.entries.reversed()))).write(to: url)
             }
         }
         let writeOneLine: Edit = { root in
             let url = root.appendingPathComponent("apelin-project.json")
             let oneLine = try JSONWriter.compact(StrictJSON.parse(contentsOf: url)) + Data("\n".utf8)
-            // Afresh, in its folder's group, which formatting keeps.
-            try FileManager.default.removeItem(at: url)
-            try oneLine.write(to: url)
-        }
-        func set(_ object: inout JSONObject, _ path: [String], _ value: JSONDocument) {
-            guard let head = path.first else { return }
-            if path.count == 1 {
-                object[head] = value; return
-            }
-            if let index = Int(path[1]), case var .array(items)? = object[head], case var .object(inner) = items[index] {
-                if path.count == 2 {
-                    return
-                }
-                set(&inner, Array(path.dropFirst(2)), value)
-                items[index] = .object(inner)
-                object[head] = .array(items)
-            } else if case var .object(inner)? = object[head] {
-                set(&inner, Array(path.dropFirst()), value)
-                object[head] = .object(inner)
-            }
+            try FileManager.default.removeItem(at: url); try oneLine.write(to: url)
         }
         let edits: [(String, Edit, Bool, Bool)] = [
-            ("source code edited", append("Sources/main.c", "/* edited */\n"), false, false),
-            ("new source file", { try Data("int extra;\n".utf8).write(to: $0.appendingPathComponent("Sources/extra.c")) }, false, false),
-            ("package version bumped", editJSON { set(&$0, ["package", "version"], .string("9.9.9")) }, false, false),
-            ("members reordered", editJSON { _ in }, false, false),
-            ("written on one line", writeOneLine, false, false),
-            ("formatted from one line", { try writeOneLine($0); XCTAssertTrue(try ProjectManifestFormat.formatFile(in: $0)) }, false, false),
+            ("source edited", append("Sources/main.c", "/* edited */\n"), false, false),
+            ("new source", { try Data("int extra;\n".utf8).write(to: $0.appendingPathComponent("Sources/extra.c")) }, false, false),
+            ("version bumped", editJSON { set(&$0, ["package", "version"], .string("9.9.9")) }, false, false),
+            ("reordered", editJSON { _ in }, false, false),
+            ("one line", writeOneLine, false, false),
+            ("formatted", { try writeOneLine($0); XCTAssertTrue(try ProjectManifestFormat.formatFile(in: $0)) }, false, false),
             ("toolchain rebound", editJSON { set(&$0, ["environment", "toolchain", "id"], .string("clt-28.0")) }, false, false),
-            ("compile flag added", editJSON { set(&$0, ["build", "steps", "1", "flags"], .array([.string("-DEXTRA=1")])) }, true, false),
-            ("build script edited", append("Scripts/generate-version.sh", "# edited\n"), true, false),
-            ("entitlements edited", append("Packaging/Tool.entitlements", "\n"), true, false),
-            ("deployment target raised", editJSON { set(&$0, ["deploymentTarget"], .string("17.0")) }, true, false),
-            ("postinst edited", append("Packaging/postinst", "# edited\n"), false, true),
-            ("installed data file edited", append("Packaging/apelinhello.conf", "x=1\n"), false, true),
-            ("dependency added", editJSON { set(&$0, ["package", "depends"], .array([.string("coreutils")])) }, false, true),
-            ("icon set", editJSON { set(&$0, ["package", "icon"], .string("https://example.com/icon.png")) }, false, true),
-            (
-                "depiction set",
-                editJSON { set(&$0, ["package", "depiction"], .string("https://example.com/depictions/apelinhello/")) },
-                false,
-                true,
-            ),
-            (
-                "native depiction set",
-                editJSON {
-                    set(&$0, ["package", "sileoDepiction"], .string("https://example.com/depictions/apelinhello/depiction.json"))
-                },
-                false,
-                true,
-            ),
-            ("install path changed", editJSON { set(&$0, ["package", "layout", "0", "path"], .string("/usr/local/bin/apelinhello")) }, false, true),
+            ("compile flag", editJSON { set(&$0, ["build", "steps", "1", "flags"], .array([.string("-DEXTRA=1")])) }, true, false),
+            ("build script", append("Scripts/generate-version.sh", "# edited\n"), true, false),
+            ("entitlements", append("Packaging/Tool.entitlements", "\n"), true, false),
+            ("deployment target", editJSON { set(&$0, ["deploymentTarget"], .string("17.0")) }, true, false),
+            ("postinst", append("Packaging/postinst", "# edited\n"), false, true),
+            ("data file", append("Packaging/apelinhello.conf", "x=1\n"), false, true),
+            ("dependency", editJSON { set(&$0, ["package", "depends"], .array([.string("coreutils")])) }, false, true),
+            ("icon", editJSON { set(&$0, ["package", "icon"], .string("https://example.com/icon.png")) }, false, true),
+            ("depiction", editJSON { set(&$0, ["package", "depiction"], .string("https://example.com/depictions/apelinhello/")) }, false, true),
+            ("native depiction", editJSON { set(&$0, ["package", "sileoDepiction"], .string("https://example.com/depictions/apelinhello/depiction.json")) }, false, true),
+            ("install path", editJSON { set(&$0, ["package", "layout", "0", "path"], .string("/usr/local/bin/apelinhello")) }, false, true),
         ]
         for (name, edit, buildMoves, packagingMoves) in edits {
-            let scratch = try scratchDirectory()
-            defer { try? FileManager.default.removeItem(at: scratch) }
+            try withScratch { scratch in
+                let root = scratch.appendingPathComponent("project")
+                try FileManager.default.copyItem(at: digestCase.appendingPathComponent("project"), to: root)
+                try edit(root)
+                let after = try ApprovalDigests.compute(projectAt: root)
+                XCTAssertEqual(after.build.digest != base.build.digest, buildMoves, "\(name): build")
+                XCTAssertEqual(after.packaging.digest != base.packaging.digest, packagingMoves, "\(name): packaging")
+            }
+        }
+        try withScratch { scratch in
             let root = scratch.appendingPathComponent("project")
             try FileManager.default.copyItem(at: digestCase.appendingPathComponent("project"), to: root)
-            try edit(root)
-            let after = try ApprovalDigests.compute(projectAt: root)
-            XCTAssertEqual(after.build.digest != base.build.digest, buildMoves, "\(name): build")
-            XCTAssertEqual(after.packaging.digest != base.packaging.digest, packagingMoves, "\(name): packaging")
+            let entitlements = root.appendingPathComponent("Packaging/Tool.entitlements")
+            try FileManager.default.removeItem(at: entitlements)
+            try FileManager.default.createSymbolicLink(atPath: entitlements.path, withDestinationPath: "/etc/hosts")
+            XCTAssertThrowsError(try ApprovalDigests.compute(projectAt: root))
         }
-    }
-
-    /// A referenced file that escapes the project makes the description
-    /// uncomputable.
-    func testEscapingReferenceIsUncomputable() throws {
-        let scratch = try scratchDirectory()
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        let root = scratch.appendingPathComponent("project")
-        try FileManager.default.copyItem(at: digestCase.appendingPathComponent("project"), to: root)
-        let entitlements = root.appendingPathComponent("Packaging/Tool.entitlements")
-        try FileManager.default.removeItem(at: entitlements)
-        try FileManager.default.createSymbolicLink(atPath: entitlements.path, withDestinationPath: "/etc/hosts")
-        XCTAssertThrowsError(try ApprovalDigests.compute(projectAt: root))
     }
 }
