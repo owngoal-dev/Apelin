@@ -1,50 +1,31 @@
 import UIKit
 
-/// Both message roles share the same album and document cards, aligned by the
-/// row: to the trailing edge for the reader's messages, the leading one for
-/// the agent's, each mirrored right to left.
+/// Image album and document cards shared by user and assistant message rows.
 final class MessageAttachmentsView: UIView {
     var onPreview: ((ComposerAttachment) -> Void)?
     var onPreviewImages: (([ComposerAttachment], UUID) -> Void)?
     @objc dynamic var onSizeChange: (() -> Void)?
-    @objc dynamic var documentWidthLimit: CGFloat = 350 {
-        didSet {
-            if documentWidthLimit != oldValue {
-                setNeedsLayout()
-            }
-        }
-    }
 
-    @objc dynamic var previewHeightLimit: CGFloat = 0 {
-        didSet {
-            if previewHeightLimit != oldValue {
-                setNeedsLayout()
-            }
-        }
-    }
-
-    /// The screen's, as `height(for:…)` was given it.
-    @objc dynamic var displayScale: CGFloat = 0 {
-        didSet {
-            if displayScale != oldValue {
-                setNeedsLayout()
-            }
-        }
-    }
-
-    private let grid = MessageImageGrid()
-    @objc dynamic private var cards: [MessageDocumentCard] = []
+    private let albumView = MessageAccentGradientView()
+    private let albumContent = UIView()
+    @objc private dynamic var tiles: [UIButton] = []
+    @objc private dynamic var cards: [MessageDocumentCard] = []
     private var attachments: [ComposerAttachment] = []
-    @objc dynamic private var requested: Set<UUID> = []
-    @objc dynamic private var trailing = false
+    @objc private dynamic var requested: Set<UUID> = []
+    @objc private dynamic var trailing = false
+    @objc private dynamic var documentWidth: CGFloat = 350
+    @objc private dynamic var previewHeight: CGFloat = 0
+    @objc private dynamic var displayScale: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        addSubview(grid)
-        grid.onPreview = { [weak self] item in
-            guard let self else { return }
-            onPreviewImages?(Self.images(in: attachments), item.id)
+        for view in [albumView, albumContent] {
+            view.layer.cornerCurve = .continuous
+            view.clipsToBounds = true
         }
+        albumView.isHidden = true
+        albumView.addSubview(albumContent)
+        addSubview(albumView)
     }
 
     @available(*, unavailable)
@@ -52,8 +33,12 @@ final class MessageAttachmentsView: UIView {
         fatalError("Use init(frame:)")
     }
 
-    /// `animated` is the row's to say: a message gaining attachments
-    /// cross-fades, a row taking another message out of the pool does not.
+    @objc dynamic func setLimits(documentWidth: CGFloat, previewHeight: CGFloat, displayScale: CGFloat) {
+        guard self.documentWidth != documentWidth || self.previewHeight != previewHeight || self.displayScale != displayScale else { return }
+        (self.documentWidth, self.previewHeight, self.displayScale) = (documentWidth, previewHeight, displayScale)
+        setNeedsLayout()
+    }
+
     func show(_ attachments: [ComposerAttachment], trailing: Bool, animated: Bool) {
         guard self.attachments != attachments || self.trailing != trailing else { return }
         if self.attachments.map(\.id) != attachments.map(\.id) {
@@ -71,25 +56,39 @@ final class MessageAttachmentsView: UIView {
         }
     }
 
-    @objc dynamic private func refresh(animated: Bool) {
-        if animated, window != nil, !UIAccessibility.isReduceMotionEnabled {
-            UIView.transition(with: self, duration: 0.18, options: [.transitionCrossDissolve, .allowAnimatedContent]) {
-                // Only the cross-fade: new tiles and cards start at their
-                // places rather than growing out of the corner.
-                UIView.performWithoutAnimation {
-                    self.updateContent()
-                    self.layoutIfNeeded()
-                }
+    @objc private dynamic func refresh(animated: Bool) {
+        guard animated, window != nil, !UIAccessibility.isReduceMotionEnabled else {
+            return UIView.performWithoutAnimation(updateContent)
+        }
+        UIView.transition(with: self, duration: 0.18, options: [.transitionCrossDissolve, .allowAnimatedContent]) {
+            UIView.performWithoutAnimation {
+                self.updateContent()
+                self.layoutIfNeeded()
             }
-        } else {
-            UIView.performWithoutAnimation(updateContent)
         }
     }
 
-    @objc dynamic private func updateContent() {
-        grid.show(Self.images(in: attachments))
+    @objc private dynamic func updateContent() {
+        let images = attachments.filter { MessageAttachmentPreviews.shared.image(for: $0) != nil }
+        tiles.forEach { $0.removeFromSuperview() }
+        tiles = images.map { attachment in
+            let tile = UIButton(type: .custom)
+            let imageView = UIImageView(image: MessageAttachmentPreviews.shared.image(for: attachment))
+            imageView.contentMode = .scaleAspectFill
+            imageView.clipsToBounds = true
+            imageView.isUserInteractionEnabled = false
+            imageView.frame = tile.bounds
+            imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            tile.addSubview(imageView)
+            tile.accessibilityLabel = attachment.name
+            tile.accessibilityHint = String(localized: "Opens the attachment preview.")
+            tile.addAction(UIAction { [weak self] _ in self?.onPreviewImages?(images, attachment.id) }, for: .touchUpInside)
+            albumContent.addSubview(tile)
+            return tile
+        }
+        albumView.isHidden = images.isEmpty
         cards.forEach { $0.removeFromSuperview() }
-        cards = Self.files(in: attachments).map { item in
+        cards = attachments.filter { MessageAttachmentPreviews.shared.image(for: $0) == nil }.map { item in
             let card = MessageDocumentCard(item: item)
             card.addAction(UIAction { [weak self] _ in self?.onPreview?(item) }, for: .touchUpInside)
             addSubview(card)
@@ -100,61 +99,53 @@ final class MessageAttachmentsView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let images = Self.images(in: attachments)
-        grid.maximumSize = CGSize(width: bounds.width, height: previewHeightLimit)
-        grid.displayScale = displayScale
-        let size = MessageImageGrid.size(
-            for: images,
-            width: bounds.width,
-            maximumHeight: previewHeightLimit,
-            displayScale: displayScale,
-        )
-        grid.frame = directionalFrame(
-            CGRect(x: trailing ? bounds.width - size.width : 0, y: 0, width: size.width, height: size.height),
-        )
+        let (size, frames) = Self.albumLayout(for: attachments, width: bounds.width, maxHeight: previewHeight, scale: displayScale)
+        albumView.frame = directionalFrame(CGRect(x: trailing ? bounds.width - size.width : 0, y: 0, width: size.width, height: size.height))
+        let radius = min(12, min(size.width, size.height) / 4)
+        albumView.layer.cornerRadius = radius
+        albumContent.layer.cornerRadius = max(0, radius - 1)
+        albumContent.frame = albumView.bounds.insetBy(dx: 1, dy: 1)
+        for (tile, frame) in zip(tiles, frames) {
+            tile.frame = albumContent.directionalFrame(frame)
+        }
         var y = size.height
         for card in cards {
             if y > 0 {
                 y += ChatMarkdownView.blockSpacing
             }
-            let width = MessageDocumentCard.width(for: card.item, maximum: min(bounds.width, documentWidthLimit))
-            let height = min(previewHeightLimit, MessageDocumentCard.height(for: card.item, width: width))
-            card.frame = directionalFrame(
-                CGRect(x: trailing ? bounds.width - width : 0, y: y, width: width, height: height),
-            )
-            y += height
+            let cardSize = MessageDocumentCard.size(for: card.item, maxWidth: min(bounds.width, documentWidth), maxHeight: previewHeight)
+            card.frame = directionalFrame(CGRect(x: trailing ? bounds.width - cardSize.width : 0, y: y, width: cardSize.width, height: cardSize.height))
+            y += cardSize.height
         }
     }
 
     static func height(
-        for attachments: [ComposerAttachment],
-        width: CGFloat,
-        documentWidthLimit: CGFloat,
-        maximumPreviewHeight: CGFloat,
-        displayScale: CGFloat,
+        for attachments: [ComposerAttachment], width: CGFloat,
+        documentWidth: CGFloat, previewHeight: CGFloat, displayScale: CGFloat,
     ) -> CGFloat {
-        var height = MessageImageGrid.size(
-            for: images(in: attachments),
-            width: width,
-            maximumHeight: maximumPreviewHeight,
-            displayScale: displayScale,
-        ).height
-        for item in files(in: attachments) {
+        var height = albumLayout(for: attachments, width: width, maxHeight: previewHeight, scale: displayScale).size.height
+        for item in attachments where MessageAttachmentPreviews.shared.image(for: item) == nil {
             if height > 0 {
                 height += ChatMarkdownView.blockSpacing
             }
-            let cardWidth = MessageDocumentCard.width(for: item, maximum: min(width, documentWidthLimit))
-            height += min(maximumPreviewHeight, MessageDocumentCard.height(for: item, width: cardWidth))
+            height += MessageDocumentCard.size(for: item, maxWidth: min(width, documentWidth), maxHeight: previewHeight).height
         }
         return height
     }
 
-    private static func images(in items: [ComposerAttachment]) -> [ComposerAttachment] {
-        items.filter { MessageAttachmentPreviews.shared.image(for: $0) != nil }
-    }
-
-    private static func files(in items: [ComposerAttachment]) -> [ComposerAttachment] {
-        items.filter { MessageAttachmentPreviews.shared.image(for: $0) == nil }
+    private static func albumLayout(
+        for attachments: [ComposerAttachment], width: CGFloat, maxHeight: CGFloat, scale: CGFloat,
+    ) -> (size: CGSize, frames: [CGRect]) {
+        let previews = MessageAttachmentPreviews.shared
+        let images = attachments.filter { previews.image(for: $0) != nil }
+        let ratios = images.map { previews.image(for: $0).map { $0.size.width / max($0.size.height, 1) } ?? 1 }
+        let naturalSizes = images.map { scale > 0 ? previews.pixelSize(for: $0).map { CGSize(width: $0.width / scale, height: $0.height / scale) } : nil }
+        let frames = MessageImageLayout.frames(
+            aspectRatios: ratios, naturalSizes: naturalSizes,
+            width: max(0, min(540, width) - 2), maximumHeight: max(0, maxHeight - 2),
+        )
+        guard !frames.isEmpty else { return (.zero, []) }
+        return (CGSize(width: (frames.map(\.maxX).max() ?? 0) + 2, height: (frames.map(\.maxY).max() ?? 0) + 2), frames)
     }
 }
 
@@ -163,30 +154,23 @@ private final class MessageDocumentCard: UIControl {
     private let name = UILabel()
     private let excerpt = UILabel()
     private static let padding: CGFloat = 12
-    private static let previewLines = 3
     private static let sizingExcerpt = UILabel()
-    @objc dynamic private static var nameFont: UIFont {
-        UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
-    }
-
-    @objc dynamic private static var excerptFont: UIFont {
-        .preferredFont(forTextStyle: .subheadline)
-    }
 
     init(item: ComposerAttachment) {
         self.item = item
         super.init(frame: .zero)
+        let bodyFont = UIFont.preferredFont(forTextStyle: .subheadline)
         backgroundColor = .secondarySystemGroupedBackground
         layer.cornerRadius = 12
         layer.cornerCurve = .continuous
         clipsToBounds = true
         layer.borderWidth = 1 / max(traitCollection.displayScale, 1)
-        name.font = Self.nameFont
+        name.font = .systemFont(ofSize: bodyFont.pointSize, weight: .semibold)
         name.text = item.name
         name.lineBreakMode = .byTruncatingMiddle
-        excerpt.font = Self.excerptFont
+        excerpt.font = bodyFont
         excerpt.textColor = .secondaryLabel
-        excerpt.numberOfLines = Self.previewLines
+        excerpt.numberOfLines = 3
         excerpt.text = Self.previewText(item)
         for label in [name, excerpt] {
             label.isUserInteractionEnabled = false
@@ -213,42 +197,27 @@ private final class MessageDocumentCard: UIControl {
         let content = bounds.insetBy(dx: Self.padding, dy: Self.padding)
         let headerHeight = ceil(name.font.lineHeight)
         name.frame = CGRect(x: content.minX, y: content.minY, width: content.width, height: headerHeight)
-        excerpt.frame = CGRect(
-            x: content.minX,
-            y: content.minY + headerHeight + 8,
-            width: content.width,
-            height: max(0, content.height - headerHeight - 8),
-        )
+        excerpt.frame = CGRect(x: content.minX, y: content.minY + headerHeight + 8, width: content.width, height: max(0, content.height - headerHeight - 8))
     }
 
-    static func height(for item: ComposerAttachment, width: CGFloat) -> CGFloat {
-        let header = ceil(nameFont.lineHeight)
-        guard let text = previewText(item), !text.isEmpty else { return padding * 2 + header }
-        sizingExcerpt.font = excerptFont
-        sizingExcerpt.numberOfLines = previewLines
-        sizingExcerpt.text = text
-        let size = sizingExcerpt.sizeThatFits(
-            CGSize(width: max(1, width - padding * 2), height: .greatestFiniteMagnitude),
-        )
-        return padding * 2 + header + 8 + ceil(size.height)
-    }
-
-    static func width(for item: ComposerAttachment, maximum: CGFloat) -> CGFloat {
+    static func size(for item: ComposerAttachment, maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {
+        let excerptFont = UIFont.preferredFont(forTextStyle: .subheadline)
+        let nameFont = UIFont.systemFont(ofSize: excerptFont.pointSize, weight: .semibold)
+        let preview = previewText(item)
         let nameWidth = (item.name as NSString).size(withAttributes: [.font: nameFont]).width
-        let textWidth = ((previewText(item) ?? "") as NSString).size(withAttributes: [.font: excerptFont]).width
-        let naturalWidth = ceil(max(nameWidth, textWidth)) + padding * 2
-        return max(1, min(350, maximum, naturalWidth))
+        let textWidth = ((preview ?? "") as NSString).size(withAttributes: [.font: excerptFont]).width
+        let width = max(1, min(350, maxWidth, ceil(max(nameWidth, textWidth)) + padding * 2))
+        let header = ceil(nameFont.lineHeight)
+        guard let preview, !preview.isEmpty else { return CGSize(width: width, height: min(maxHeight, padding * 2 + header)) }
+        sizingExcerpt.font = excerptFont
+        sizingExcerpt.numberOfLines = 3
+        sizingExcerpt.text = preview
+        let textHeight = ceil(sizingExcerpt.sizeThatFits(CGSize(width: max(1, width - padding * 2), height: .greatestFiniteMagnitude)).height)
+        return CGSize(width: width, height: min(maxHeight, padding * 2 + header + 8 + textHeight))
     }
 
     private static func previewText(_ item: ComposerAttachment) -> String? {
-        guard let text = item.text else { return nil }
-        var preview = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(220))
-        // Eight passes collapse even a run spanning the entire 220-character preview.
-        for _ in 0 ..< 8 {
-            guard preview.contains("\n\n") else { break }
-            preview = preview.replacingOccurrences(of: "\n\n", with: "\n")
-        }
-        return preview
+        item.text.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(220)).split(separator: "\n", omittingEmptySubsequences: true).joined(separator: "\n") }
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -261,7 +230,7 @@ private final class MessageDocumentCard: UIControl {
         updateBorder()
     }
 
-    @objc dynamic private func updateBorder() {
+    @objc private dynamic func updateBorder() {
         layer.borderColor = tintColor.resolvedColor(with: traitCollection).withAlphaComponent(0.15).cgColor
     }
 }

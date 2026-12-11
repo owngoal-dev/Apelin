@@ -1,33 +1,17 @@
 import ApelinProtocol
 import Foundation
 
-/// What an error in a conversation says: one short line naming what went
-/// wrong, and under it what to do about it or what the provider said.
-///
-/// The agent names the failures it can tell apart (the reasons of
-/// ApelinProtocol's `AgentFailure.swift`), and each of those is said here,
-/// in the reader's language. Any other comes in the words it was recorded
-/// with.
+/// User-facing title and guidance for an error recorded in a conversation.
 struct ChatFailure: Hashable {
     var title: String
     var detail: String
 
-    /// An `error` event's failure: `message` as it was recorded, `reason`
-    /// when the agent gave one.
     init(message: String, reason: ApelinError.Reason?) {
-        let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         title = reason.flatMap(Self.title(for:)) ?? String(localized: "Something Went Wrong")
-        if let advice = reason.flatMap(Self.advice(for:)) {
-            detail = advice
-        } else if message.isEmpty {
-            detail = reason.flatMap(Self.fallback(for:)) ?? ""
-        } else {
-            detail = message
-        }
+        detail = reason.flatMap(Self.advice(for:)) ?? (trimmed.isEmpty ? reason.flatMap(Self.fallback(for:)) ?? "" : trimmed)
     }
 
-    /// The line a failure the agent named goes by, nil for one this
-    /// version does not know.
     static func title(for reason: ApelinError.Reason) -> String? {
         switch reason {
         case .offline: String(localized: "No Internet Connection")
@@ -43,8 +27,6 @@ struct ChatFailure: Hashable {
         }
     }
 
-    /// What to do about a failure whose cause says it: these replace the
-    /// provider's words, which only repeat the title.
     private static func advice(for reason: ApelinError.Reason) -> String? {
         switch reason {
         case .offline: String(localized: "Connect to the internet, then send your message again.")
@@ -57,7 +39,6 @@ struct ChatFailure: Hashable {
         }
     }
 
-    /// What stands under a failure whose provider said nothing of its own.
     private static func fallback(for reason: ApelinError.Reason) -> String? {
         switch reason {
         case .rateLimit, .server: String(localized: "Wait a moment, then send your message again.")
@@ -65,7 +46,6 @@ struct ChatFailure: Hashable {
         }
     }
 
-    /// Both lines as one, for VoiceOver and the pasteboard.
     var spoken: String {
         [title, detail].filter { !$0.isEmpty }.joined(separator: "\n")
     }

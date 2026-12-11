@@ -1,11 +1,7 @@
-// Lakr233's Inhouse Code, from FlowDown.
-// I CAN DO WHAT THE FUCK I WANT.
-
 import ImageIO
 import QuickLook
 import UniformTypeIdentifiers
 
-/// Quick Look owns the view; this controller owns the temporary preview copy.
 final class ComposerAttachmentPreview: QLPreviewController, QLPreviewControllerDataSource {
     private let directory: URL
     private let files: [URL]
@@ -15,8 +11,7 @@ final class ComposerAttachmentPreview: QLPreviewController, QLPreviewControllerD
     }
 
     init(attachments: [ComposerAttachment], selectedID: UUID) throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         self.directory = directory
         do {
             files = try attachments.enumerated().map { index, attachment in

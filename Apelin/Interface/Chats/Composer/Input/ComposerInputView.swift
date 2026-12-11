@@ -1,178 +1,216 @@
-// Lakr233's Inhouse Code, from FlowDown.
-// I CAN DO WHAT THE FUCK I WANT.
-
-import Combine
 import UIKit
 
-/// The composer's text band: the text view between its icons, laid out one
-/// of three ways. At rest, the camera, the text and More;
-/// focused and empty, the camera goes and the text takes its room; with
-/// text, More gives way to Send. Right to left, the band is mirrored.
-class ComposerInputView: ComposerSectionView {
-    let font = UIFont.preferredFont(forTextStyle: .body)
-    let textHeight: CurrentValueSubject<CGFloat, Never> = .init(0)
-    let maxTextEditorHeight: CGFloat = 200
-
-    let elementClipper = UIView()
-
-    let cameraButton = ComposerIconButton(iconName: "ComposerCamera", label: String(localized: "Camera"))
+class ComposerInputView: ComposerSectionView, UITextViewDelegate {
     let textView = TextEditorView()
-    let placeholderLabel = UILabel()
-    let moreButton = ComposerIconButton(iconName: "ComposerMore", label: String(localized: "More"))
-    let sendButton = ComposerIconButton(iconName: "ComposerSend", label: String(localized: "Send"))
+    private let font = UIFont.preferredFont(forTextStyle: .body)
+    private let maxTextHeight: CGFloat = 200
+    private let spacing: CGFloat = 10
+    private let iconSide: CGFloat = 30
+    private let placeholderLabel = UILabel()
 
-    let inset: UIEdgeInsets = .init(top: 10, left: 10, bottom: 10, right: 10)
-    let iconSpacing: CGFloat = 10
-    let iconSize = CGSize(width: 30, height: 30)
+    @objc private dynamic lazy var cameraButton = ComposerButton.icon("ComposerCamera", label: String(localized: "Camera")) { [weak self] in self?.onImport?(.camera) }
+    @objc private dynamic lazy var moreButton = ComposerButton.icon("ComposerMore", label: String(localized: "More")) { [weak self] in self?.onMore?() }
+    @objc private dynamic lazy var sendButton = ComposerButton.icon("ComposerSend", label: String(localized: "Send")) { [weak self] in self?.onSubmit?() }
 
-    enum LayoutStatus {
-        case standard
-        case preFocusText
-        case editingText
-    }
+    private enum LayoutStatus { case standard, preFocusText, editingText }
 
-    var layoutStatus: LayoutStatus = .standard {
+    private var layoutStatus: LayoutStatus = .standard {
         didSet {
             guard oldValue != layoutStatus else { return }
             setNeedsLayout()
         }
     }
 
-    weak var delegate: Delegate?
+    var onImport: ((ComposerImportAction) -> Void)?
+    @objc dynamic var onMore: (() -> Void)?
+    @objc dynamic var onBeginEditing: (() -> Void)?
+    @objc dynamic var onSubmit: (() -> Void)?
+    @objc dynamic var onTextChanged: ((String) -> Void)?
 
     @objc dynamic var hasAttachments = false {
         didSet {
-            if hasAttachments != oldValue {
-                switchToRequiredStatus()
-            }
+            guard hasAttachments != oldValue else { return }
+            switchToRequiredStatus()
         }
     }
 
-    @objc dynamic func showPanelState(_ open: Bool) {
-        moreButton.change(iconName: open ? "ComposerClose" : "ComposerMore")
-        moreButton.accessibilityLabel = open ? String(localized: "Close") : String(localized: "More")
-    }
+    @objc private dynamic var textHeight: CGFloat = 0
+    @objc private dynamic var lastMeasuredWidth: CGFloat = 0
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-        delegate = nil
-        cancellables.forEach { $0.cancel() }
-        cancellables.removeAll()
-    }
-
-    override func initializeViews() {
+    @objc override dynamic func initializeViews() {
         super.initializeViews()
+        clipsToBounds = true
+        NotificationCenter.default.addObserver(self, selector: #selector(updateReturnKeyType), name: .composerBehaviorChanged, object: nil)
 
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(updateReturnKeyType),
-            name: .composerBehaviorChanged,
-            object: nil,
-        )
-
-        cameraButton.tapAction = { [weak self] in
-            self?.delegate?.onComposerInputCameraButtonTapped()
-        }
-        addSubview(elementClipper)
-        elementClipper.clipsToBounds = true
-        elementClipper.addSubview(cameraButton)
         textView.font = font
         textView.delegate = self
         textView.showsVerticalScrollIndicator = false
         textView.showsHorizontalScrollIndicator = false
-        textView.alwaysBounceVertical = false
-        textView.alwaysBounceHorizontal = false
         textView.textColor = .label
-        textView.textAlignment = .natural
         textView.backgroundColor = .clear
         textView.textContainerInset = .zero
         textView.textContainer.lineBreakMode = .byTruncatingTail
         textView.textContainer.lineFragmentPadding = .zero
-        textView.textContainer.maximumNumberOfLines = 0
         textView.clipsToBounds = false
-        textView.isSelectable = true
-        textView.isScrollEnabled = true
-        textView.isEditable = true
-        textView.onReturnKeyPressed = { [weak self] in
-            guard let self else { return }
-            if ComposerBehavior.useConfirmationOnSend {
-                textView.insertText("\n")
-            } else {
-                sendButton.tapAction()
-            }
-        }
-        textView.onCommandReturnKeyPressed = { [weak self] in
-            self?.sendButton.tapAction()
-        }
-        textView.onImagePasted = { [weak self] image in
-            self?.delegate?.onComposerInputPastingImage(image: image)
-        }
-        elementClipper.addSubview(textView)
+        textView.onSubmit = { [weak self] in self?.onSubmit?() }
+        textView.onImagePasted = { [weak self] in self?.onImport?(.image($0)) }
+        textView.onLargeTextPasted = { [weak self] in self?.onImport?(.text($0)) }
+
         let placeholder = String(localized: "Ask anything")
         placeholderLabel.text = placeholder
         placeholderLabel.font = font
         placeholderLabel.textColor = .placeholderText
-        // the text view is named by it instead; read twice otherwise
         placeholderLabel.isAccessibilityElement = false
         textView.accessibilityLabel = placeholder
-        elementClipper.addSubview(placeholderLabel)
-        moreButton.tapAction = { [weak self] in
-            self?.delegate?.onComposerInputMoreButtonTapped()
-        }
-        elementClipper.addSubview(moreButton)
-        sendButton.tapAction = { [weak self] in
-            self?.delegate?.onComposerInputSubmitButtonTapped()
-        }
-        elementClipper.addSubview(sendButton)
 
-        // the icons and the rest of the band share a height of 30;
-        // the band is max(30, textHeight) plus the insets
-        textHeight.removeDuplicates()
-            .compactMap { [weak self] textHeight -> CGFloat? in
-                guard let self else { return nil }
-                return max(textLayoutHeight(textHeight), iconSize.height)
-                    + inset.top + inset.bottom
-            }
-            .ensureMainThread()
-            .sink { [weak self] height in self?.heightPublisher.send(height) }
-            .store(in: &cancellables)
+        [cameraButton, textView, placeholderLabel, moreButton, sendButton].forEach(addSubview)
         updateReturnKeyType()
-        updateTextHeight()
+        syncTextHeight(animated: false)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let scaleHalf = CGAffineTransform(scaleX: 0.5, y: 0.5)
+        [cameraButton, moreButton, sendButton].forEach { $0.transform = .identity }
 
-        elementClipper.frame = bounds
+        let trailingX = bounds.width - spacing - iconSide
+        let bottomY = bounds.height - iconSide - spacing
+        let isStandard = layoutStatus == .standard
+        let isEditing = layoutStatus == .editingText
+        let sendX = isEditing ? trailingX : bounds.width + spacing + (layoutStatus == .preFocusText ? spacing : 0)
 
-        switch layoutStatus {
-        case .standard:
-            layoutAsStandard()
-        case .preFocusText:
-            layoutAsPreEditingText()
-        case .editingText:
-            layoutAsEditingText()
+        cameraButton.frame = CGRect(x: isStandard ? spacing : -spacing - iconSide, y: spacing, width: iconSide, height: iconSide)
+        cameraButton.alpha = isStandard ? 1 : 0
+        moreButton.frame = CGRect(x: trailingX, y: isEditing ? bottomY : spacing, width: iconSide, height: iconSide)
+        moreButton.alpha = isEditing ? 0 : 1
+        sendButton.frame = CGRect(x: sendX, y: isStandard ? spacing : bottomY, width: iconSide, height: iconSide)
+        sendButton.alpha = isEditing ? 1 : 0
+
+        let textMinX = isStandard ? cameraButton.frame.maxX + spacing : spacing
+        textView.frame = CGRect(x: textMinX, y: (bounds.height - textHeight) / 2, width: max(0, trailingX - textMinX - spacing), height: textHeight)
+        placeholderLabel.frame = textView.frame
+
+        cameraButton.transform = layoutStatus == .preFocusText ? scaleHalf : .identity
+        moreButton.transform = isEditing ? scaleHalf : .identity
+        sendButton.transform = isEditing ? .identity : scaleHalf
+
+        mirrorForLayoutDirection([cameraButton, textView, placeholderLabel, moreButton, sendButton])
+        placeholderLabel.alpha = textView.text.isEmpty ? 1 : 0
+
+        if textView.bounds.width > 0, textView.bounds.width != lastMeasuredWidth {
+            lastMeasuredWidth = textView.bounds.width
+            syncTextHeight(animated: false)
         }
-        // laid out left to right; right to left the camera is on the right
-        // and More and Send on the left, as the placeholder reads
-        elementClipper.mirrorForLayoutDirection([cameraButton, textView, placeholderLabel, moreButton, sendButton])
+    }
 
-        updatePlaceholderAlpha()
+    @objc dynamic func showPanelState(_ open: Bool) {
+        ComposerButton.setIcon(open ? "ComposerClose" : "ComposerMore", on: moreButton)
+        moreButton.accessibilityLabel = open ? String(localized: "Close") : String(localized: "More")
     }
 
     @objc dynamic func set(text: String) {
         textView.text = text
-        updatePlaceholderAlpha()
+        placeholderLabel.alpha = text.isEmpty ? 1 : 0
         switchToRequiredStatus()
-        updateTextHeight()
+        syncTextHeight(animated: true)
     }
 
     @objc dynamic func updateReturnKeyType() {
-        switch ComposerBehavior.useConfirmationOnSend {
-        case true:
-            textView.returnKeyType = .default
-        case false:
-            textView.returnKeyType = .send
+        textView.returnKeyType = ComposerBehavior.useConfirmationOnSend ? .default : .send
+    }
+
+    @objc dynamic func switchToRequiredStatus() {
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(switchToRequiredStatusEx), object: nil)
+        perform(#selector(switchToRequiredStatusEx), with: nil, afterDelay: 0.1)
+    }
+
+    @objc private dynamic func switchToRequiredStatusEx() {
+        let target: LayoutStatus = !textView.text.isEmpty || hasAttachments ? .editingText : textView.isFirstResponder ? .preFocusText : .standard
+        guard target != layoutStatus else { return }
+        doWithAnimation { self.layoutStatus = target }
+    }
+
+    @objc private dynamic func syncTextHeight(animated: Bool) {
+        let width = textView.bounds.width > 0 ? textView.bounds.width : .greatestFiniteMagnitude
+        let height = ceil(min(max(textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height, font.lineHeight), maxTextHeight))
+        guard height != textHeight else { return }
+        let apply = { [self] in
+            textHeight = height
+            preferredHeight = max(height, iconSide) + spacing * 2
+            setNeedsLayout()
+        }
+        animated ? doWithAnimation(apply) : apply()
+    }
+
+    @objc private dynamic func notifyTextChange(_ text: String) {
+        syncTextHeight(animated: true)
+        onTextChanged?(text)
+        switchToRequiredStatus()
+    }
+
+    @objc dynamic func textViewDidBeginEditing(_ textView: UITextView) {
+        onBeginEditing?()
+        notifyTextChange(textView.text)
+    }
+
+    @objc dynamic func textViewDidEndEditing(_ textView: UITextView) {
+        textView.attributedText = NSAttributedString(string: textView.text ?? "", attributes: [.font: font, .foregroundColor: UIColor.label])
+        notifyTextChange(textView.text)
+    }
+
+    @objc dynamic func textViewDidChange(_ textView: UITextView) {
+        placeholderLabel.alpha = textView.text.isEmpty ? 1 : 0
+        notifyTextChange(textView.text)
+    }
+
+    @objc dynamic func textView(_ textView: UITextView, editMenuForTextIn _: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        UIMenu(children: suggestedActions + [
+            UIAction(title: String(localized: "Insert New Line")) { _ in textView.insertText("\n") },
+            UIAction(title: String(localized: "Paste as Attachment"), attributes: UIPasteboard.general.hasStrings ? [] : [.disabled]) { [weak self] _ in self?.onImport?(.paste) },
+            UIAction(title: String(localized: "More")) { [weak self] _ in self?.onMore?() },
+        ])
+    }
+
+    @objc dynamic func textView(_ textView: UITextView, shouldChangeTextIn _: NSRange, replacementText text: String) -> Bool {
+        if text == "\n", !ComposerBehavior.useConfirmationOnSend {
+            textView.resignFirstResponder()
+            onSubmit?()
+            return false
+        }
+        return true
+    }
+
+    class TextEditorView: UITextView {
+        @objc dynamic var onSubmit: () -> Void = {}
+        @objc dynamic var onImagePasted: (UIImage) -> Void = { _ in }
+        @objc dynamic var onLargeTextPasted: (String) -> Void = { _ in }
+
+        override var keyCommands: [UIKeyCommand]? {
+            [UIKeyModifierFlags.alternate, [], .command].map { UIKeyCommand(input: "\r", modifierFlags: $0, action: #selector(handleReturn(_:))) }
+        }
+
+        override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+            action == #selector(paste(_:)) ? true : super.canPerformAction(action, withSender: sender)
+        }
+
+        override func paste(_ sender: Any?) {
+            if let image = UIPasteboard.general.image {
+                onImagePasted(image)
+                return
+            }
+            if ComposerBehavior.pasteLargeTextContentAsFile, let text = UIPasteboard.general.string, text.count > ComposerBehavior.longPasteThreshold {
+                onLargeTextPasted(text)
+                return
+            }
+            super.paste(sender)
+        }
+
+        @objc private dynamic func handleReturn(_ command: UIKeyCommand) {
+            if command.modifierFlags == .alternate || (command.modifierFlags.isEmpty && ComposerBehavior.useConfirmationOnSend) {
+                insertText("\n")
+            } else {
+                onSubmit()
+            }
         }
     }
 }

@@ -1,12 +1,7 @@
 import ApelinCore
 import Foundation
 
-/// A name the user touched is theirs, even when they type the suggestion again.
-/// Until something is typed — or after it is all erased — the project takes
-/// the generated fruit name, which opts into a later, agent-proposed manifest
-/// display name.
 struct ProjectCreationDraft {
-    /// The generated name, used while nothing is typed.
     private(set) var suggestion: String
     private var typed = ""
 
@@ -47,8 +42,7 @@ struct ProjectCreationDraft {
 
     private static func suggestion(avoiding existing: [String]) -> String {
         let occupied = Set(existing.map { $0.lowercased() })
-        let available = fruits.filter { !occupied.contains($0.lowercased()) }
-        if let name = available.randomElement() {
+        if let name = fruits.filter({ !occupied.contains($0.lowercased()) }).randomElement() {
             return name
         }
         let fruit = fruits.randomElement() ?? "Apple"

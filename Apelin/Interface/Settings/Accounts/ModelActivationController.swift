@@ -1,22 +1,20 @@
 import AlertController
 import ApelinProtocol
+import Then
 import UIKit
 
-/// Saves one provider's enabled models only when the user confirms.
-final class ModelActivationController: TableController, UISearchResultsUpdating {
+final class ModelActivationController: FormTableController, UISearchResultsUpdating {
     private let account: AgentAccount
-    @objc private dynamic var selected: Set<String>
-    @objc private dynamic var shown: [String]
+    @objc private dynamic var selected, custom, hidden: Set<String>
     @objc private dynamic var models: [String]
-    @objc private dynamic var custom: Set<String>
-    @objc private dynamic var hidden: Set<String>
-    /// The limits each model has when the user sets none, as apelin-agent
-    /// read them with the list: what an empty field shows.
+    @objc private dynamic var query = ""
     private var automaticLimits: [String: AgentModelLimits] = [:]
     private var loader: Task<Void, Never>?
     @objc private dynamic var saving = false
     private var verification: TaskHandle?
-    private let search = UISearchController(searchResultsController: nil)
+    @objc private dynamic var usesAPIKey: Bool {
+        account.isAPIKeyAccount
+    }
 
     init(account: AgentAccount) {
         self.account = account
@@ -25,150 +23,93 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
         custom = Set(EnabledModels.customIDs(for: account.provider))
         hidden = account.isAPIKeyAccount ? EnabledModels.hiddenIDs(for: account.provider) : []
         selected = account.isAPIKeyAccount ? enabled.subtracting(hidden) : enabled.intersection(available)
-        models = account.isAPIKeyAccount
-            ? Array(Set(available).union(custom).union(selected).subtracting(hidden)).sorted()
-            : available
-        shown = models
-        super.init(style: .insetGrouped)
-    }
-
-    @available(*, unavailable)
-    required init?(coder _: NSCoder) {
-        fatalError("Use init(account:)")
+        models = account.isAPIKeyAccount ? Array(Set(available).union(custom).union(selected).subtracting(hidden)).sorted() : available
+        super.init()
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = String(localized: "Enable Models")
         navigationItem.largeTitleDisplayMode = .never
-        let menu = usesAPIKey
-            ? UIMenu(children: [UIAction(title: String(localized: "Save Without Verification")) { [weak self] _ in
-                self?.save(verify: false)
-            }])
-            : nil
-        let save = UIBarButtonItem(
-            title: String(localized: "Save"),
-            primaryAction: UIAction { [weak self] _ in self?.save() },
-            menu: menu,
-        )
-        if usesAPIKey {
-            let add = UIBarButtonItem(
-                image: UIImage(systemName: "plus"),
-                primaryAction: UIAction { [weak self] _ in self?.addCustomModel() },
-            )
-            add.accessibilityLabel = String(localized: "Add Custom Model")
-            navigationItem.rightBarButtonItems = [save, add]
-        } else {
-            navigationItem.rightBarButtonItem = save
-        }
-        search.searchResultsUpdater = self
-        search.obscuresBackgroundDuringPresentation = false
-        search.searchBar.placeholder = String(localized: "Search Models")
-        search.searchBar.autocapitalizationType = .none
-        navigationItem.searchController = search
-        definesPresentationContext = true
-        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "model")
+        let saveMenu = usesAPIKey ? UIMenu(children: [UIAction(title: String(localized: "Save Without Verification")) { [weak self] _ in self?.save(verify: false) }]) : nil
+        let saveItem = UIBarButtonItem(title: String(localized: "Save"), primaryAction: UIAction { [weak self] _ in self?.save() }, menu: saveMenu)
+        navigationItem.rightBarButtonItems = usesAPIKey
+            ? [saveItem, .icon(systemName: "plus", label: String(localized: "Add Custom Model")) { [weak self] in self?.addCustomModel() }]
+            : [saveItem]
+        installSearch(placeholder: String(localized: "Search Models"), updater: self).searchBar.autocapitalizationType = .none
+        navigationItem.hidesSearchBarWhenScrolling = true
         updateRows()
-    }
-
-    private struct ModelRow: Equatable {
-        let id: String
-        let selected: Bool
-        /// The user set its context window or largest reply.
-        let limited: Bool
-    }
-
-    private lazy var dataSource = TableDataSource<Int, String, ModelRow>(
-        tableView: tableView,
-        identifier: { $0.id },
-    ) { [weak self] table, indexPath, row in
-        self?.cell(in: table, at: indexPath, row: row)
-    }
-
-    @objc private dynamic func updateRows() {
-        dataSource.headerTitle = { [weak self] _ in self.map { $0.account.account ?? $0.account.provider.displayName } }
-        dataSource.footerTitle = { _ in String(localized: "Choose the models to show in the chat model picker. You can change this later in Model Providers.") }
-        dataSource.allowsEditing = usesAPIKey
-        let rows = shown.map { model in
-            ModelRow(
-                id: model,
-                selected: selected.contains(model),
-                limited: usesAPIKey && ModelLimitsStore.limits(for: account.provider, model: model) != nil,
-            )
-        }
-        dataSource.update([(0, rows)], reconfigure: true)
-    }
-
-    @objc private dynamic var usesAPIKey: Bool {
-        account.isAPIKeyAccount
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         guard usesAPIKey, loader == nil else { return }
-        dataSource.beginLoad()
+        formDataSource.beginLoad()
         loader = Task { [weak self] in
             guard let self else { return }
             do {
-                let fetched = try await ProviderProgress.run(title: "Fetching Models", from: self) {
-                    try await ApelinService.app.agentModelList(
-                        provider: self.account.provider,
-                        limitsFor: self.custom.union(self.selected).sorted(),
-                    )
+                let fetched = try await TaskRunner.runProviderProgress(title: "Fetching Models", from: self) {
+                    try await ApelinService.app.agentModelList(provider: self.account.provider, limitsFor: self.custom.union(self.selected).sorted())
                 }
                 automaticLimits = fetched.limits ?? [:]
                 models = Array(Set(fetched.models).union(custom).union(selected).subtracting(hidden)).sorted()
-                updateSearchResults(for: search)
-            } catch {
-                presentNotice(title: "Unable to Fetch Models", message: error.readableMessage)
-            }
+                updateRows()
+            } catch { presentNotice(title: "Unable to Fetch Models", message: error.readableMessage) }
         }
     }
 
     @objc dynamic func updateSearchResults(for searchController: UISearchController) {
-        let query = (searchController.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        shown = models.filter { query.isEmpty || $0.localizedStandardContains(query) }
+        query = (searchController.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         updateRows()
     }
 
-    private func cell(in tableView: UITableView, at indexPath: IndexPath, row: ModelRow) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "model", for: indexPath)
-        let model = row.id
-        var content = cell.defaultContentConfiguration()
-        content.text = model
-        content.textProperties.numberOfLines = 0
-        cell.accessibilityTraits = row.selected ? [.button, .selected] : [.button]
-        guard usesAPIKey else {
-            cell.contentConfiguration = content
-            cell.accessoryType = row.selected ? .checkmark : .none
-            cell.accessoryView = nil
-            cell.accessibilityCustomActions = nil
-            return cell
+    @objc private dynamic func updateRows() {
+        let rows: [FormRow] = models.filter { query.isEmpty || $0.localizedStandardContains(query) }.map { model in
+            let isSelected = selected.contains(model)
+            let onSelect: () -> Void = { [weak self] in
+                guard let self, !saving else { return }
+                if !selected.insert(model).inserted {
+                    selected.remove(model)
+                }
+                updateRows()
+            }
+            guard usesAPIKey else { return .checkmark(model, title: model, selected: isSelected, onSelect: onSelect) }
+            let limited = ModelLimitsStore.limits(for: account.provider, model: model) != nil
+            // Leading checkmark keeps names aligned; trailing button opens token limits (#68).
+            return .value(
+                model, title: model, detail: limited ? String(localized: "Custom token limits") : nil, style: .plain,
+                image: .symbol(systemName: "checkmark", .semibold), tint: isSelected ? .tintColor : .clear, detailColor: .secondaryLabel, textLines: 0,
+                accessoryView: { [weak self] in
+                    UIButton(type: .detailDisclosure, primaryAction: UIAction { [weak self] _ in self?.showLimits(of: model) }).then {
+                        $0.accessibilityLabel = String(localized: "Token Limits")
+                    }
+                },
+                a11y: FormAccessibility(
+                    traits: isSelected ? [.button, .selected] : [.button],
+                    customActions: [FormA11yAction(name: String(localized: "Token Limits")) { [weak self] in self?.showLimits(of: model); return true }],
+                ),
+                swipe: { [weak self] in
+                    guard let self, usesAPIKey, !saving else { return nil }
+                    return .destructive(String(localized: "Delete")) { [weak self] done in
+                        guard let self, !saving else { done(false); return }
+                        selected.remove(model)
+                        custom.remove(model)
+                        hidden.insert(model)
+                        models.removeAll { $0 == model }
+                        done(true)
+                        updateRows()
+                    }
+                },
+                onSelect: onSelect,
+            )
         }
-        // As Wi-Fi's list: the check leads, drawn clear on a row not
-        // picked so every name starts at one edge, and the trailing button
-        // opens the model's limits (#68).
-        content.image = UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(weight: .semibold))
-        content.imageProperties.tintColor = row.selected ? .tintColor : .clear
-        content.secondaryText = row.limited ? String(localized: "Custom token limits") : nil
-        content.secondaryTextProperties.color = .secondaryLabel
-        cell.contentConfiguration = content
-        cell.accessoryType = .none
-        let limits = UIButton(type: .detailDisclosure, primaryAction: UIAction { [weak self] _ in
-            self?.showLimits(of: model)
-        })
-        limits.accessibilityLabel = String(localized: "Token Limits")
-        cell.accessoryView = limits
-        cell.accessibilityCustomActions = [
-            UIAccessibilityCustomAction(name: String(localized: "Token Limits")) { [weak self] _ in
-                self?.showLimits(of: model)
-                return true
-            },
-        ]
-        return cell
+        apply([FormSection(
+            "models", header: account.account ?? account.provider.displayName,
+            footer: String(localized: "Choose the models to show in the chat model picker. You can change this later in Model Providers."),
+            rows: rows,
+        )])
     }
 
-    /// The page that sets `model`'s context window and largest reply.
     @objc private dynamic func showLimits(of model: String) {
         guard !saving else { return }
         let page = ModelLimitsController(provider: account.provider, model: model, automatic: automaticLimits[model])
@@ -176,96 +117,41 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
         navigationController?.pushViewController(page, animated: true)
     }
 
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        guard !saving, let model = dataSource.itemIdentifier(for: indexPath) else { return }
-        if !selected.insert(model).inserted {
-            selected.remove(model)
-        }
-        updateRows()
-    }
-
-    override func tableView(
-        _: UITableView,
-        trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath,
-    ) -> UISwipeActionsConfiguration? {
-        guard usesAPIKey, !saving, let model = dataSource.itemIdentifier(for: indexPath) else { return nil }
-        let delete = UIContextualAction(
-            style: .destructive,
-            title: String(localized: "Delete"),
-        ) { [weak self] _, _, completion in
-            guard let self, !saving, let row = shown.firstIndex(of: model) else { completion(false); return }
-            selected.remove(model)
-            custom.remove(model)
-            hidden.insert(model)
-            models.removeAll { $0 == model }
-            shown.remove(at: row)
-            completion(true)
-            updateRows()
-        }
-        delete.image = UIImage(systemName: "trash")
-        return UISwipeActionsConfiguration(actions: [delete])
-    }
-
     @objc private dynamic func addCustomModel() {
-        let alert = AlertInputViewController(
-            title: "Add Custom Model",
-            message: "Enter the model ID accepted by this provider.",
-            placeholder: "Model ID",
-            text: "",
-            doneButtonText: "Add",
-        ) { [weak self] value in
+        presentTextInput(title: "Add Custom Model", message: "Enter the model ID accepted by this provider.", placeholder: "Model ID", doneTitle: "Add") { [weak self] value in
             guard let self else { return }
             let id = value.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !id.isEmpty, id.count <= 256, !id.contains(where: \.isWhitespace) else {
-                presentNotice(
-                    title: "Invalid Model ID",
-                    message: String(localized: "Enter a model ID without spaces or line breaks."),
-                )
+                presentNotice(title: "Invalid Model ID", message: String(localized: "Enter a model ID without spaces or line breaks."))
                 return
             }
             custom.insert(id)
             hidden.remove(id)
             models = Array(Set(models + [id])).sorted()
             selected.insert(id)
-            updateSearchResults(for: search)
+            updateRows()
         }
-        present(alert, animated: true)
     }
 
     @objc private dynamic func save(verify: Bool = true) {
         guard !saving else { return }
-        guard usesAPIKey && verify || account.provider == .githubCopilot,
-              !selected.isEmpty
-        else { finishSaving(); return }
+        guard usesAPIKey && verify || account.provider == .githubCopilot, !selected.isEmpty else { finishSaving(); return }
         saving = true
-        navigationController?.isModalInPresentation = true
-        navigationItem.leftBarButtonItem?.isEnabled = false
-        navigationItem.rightBarButtonItems?.forEach { $0.isEnabled = false }
+        setNavigationEnabled(false)
         Task { [weak self] in
             guard let self else { return }
-            defer {
-                saving = false
-                verification = nil
-                navigationController?.isModalInPresentation = false
-                navigationItem.leftBarButtonItem?.isEnabled = true
-                navigationItem.rightBarButtonItems?.forEach { $0.isEnabled = true }
-            }
+            defer { saving = false; verification = nil; setNavigationEnabled(true) }
             do {
-                try await ProviderProgress.run(
+                try await TaskRunner.runProviderProgress(
                     title: usesAPIKey ? "Verifying Models" : "Enabling Models",
-                    message: "Waiting for a response from each selected model…",
-                    from: self,
-                    cancel: { [weak self] in
-                        if let handle = self?.verification {
+                    message: "Waiting for a response from each selected model…", from: self,
+                    cancel: {
+                        [weak self] in if let handle = self?.verification {
                             try? await ApelinService.app.agentSignInCancel(taskID: handle.taskID)
                         }
                     },
                 ) {
-                    let handle = try await ApelinService.app.agentModelActivate(
-                        provider: self.account.provider,
-                        models: self.selected.sorted(),
-                    )
+                    let handle = try await ApelinService.app.agentModelActivate(provider: self.account.provider, models: self.selected.sorted())
                     self.verification = handle
                     if Task.isCancelled {
                         try? await ApelinService.app.agentSignInCancel(taskID: handle.taskID)
@@ -273,18 +159,13 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
                     }
                     for try await event in ApelinService.app.events(of: handle) {
                         guard event.kind == TaskEvent.stateKind,
-                              let state = event.payload?["state"]?.stringValue.flatMap(TaskState.init(rawValue:)),
-                              state.isTerminal
+                              let state = event.payload?["state"]?.stringValue.flatMap(TaskState.init(rawValue:)), state.isTerminal
                         else { continue }
                         if state == .cancelled {
                             throw CancellationError()
                         }
                         guard state == .succeeded else {
-                            throw ApelinError(
-                                .unavailable,
-                                event.payload?["message"]?.stringValue
-                                    ?? String(localized: "Model verification failed."),
-                            )
+                            throw ApelinError(.unavailable, event.payload?["message"]?.stringValue ?? String(localized: "Model verification failed."))
                         }
                         return
                     }
@@ -297,6 +178,12 @@ final class ModelActivationController: TableController, UISearchResultsUpdating 
                 }
             }
         }
+    }
+
+    @objc private dynamic func setNavigationEnabled(_ enabled: Bool) {
+        navigationController?.isModalInPresentation = !enabled
+        navigationItem.leftBarButtonItem?.isEnabled = enabled
+        navigationItem.rightBarButtonItems?.forEach { $0.isEnabled = enabled }
     }
 
     @objc private dynamic func finishSaving() {

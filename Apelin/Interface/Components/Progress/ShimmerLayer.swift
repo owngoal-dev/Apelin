@@ -1,19 +1,11 @@
 import UIKit
 
-/// A mask that sweeps a bright band across text that is still loading. Its
-/// resting alpha is half, so text drawn opaque under it reads at the 50% the
-/// finished state uses. Size it to the text, not the view: a band sweeping a
-/// wide, mostly empty view crosses the words for only a moment.
 final class ShimmerLayer: CAGradientLayer {
     override init() {
         super.init()
         startPoint = CGPoint(x: 0, y: 0.5)
         endPoint = CGPoint(x: 1, y: 0.5)
-        colors = [
-            UIColor.white.withAlphaComponent(0.5).cgColor,
-            UIColor.white.cgColor,
-            UIColor.white.withAlphaComponent(0.5).cgColor,
-        ]
+        colors = [UIColor.white.withAlphaComponent(0.5).cgColor, UIColor.white.cgColor, UIColor.white.withAlphaComponent(0.5).cgColor]
         locations = [0, 0, 0]
     }
 
@@ -26,8 +18,6 @@ final class ShimmerLayer: CAGradientLayer {
         fatalError("Use init()")
     }
 
-    /// Starts the sweep again from the leading edge (`fit`'s). The animation
-    /// outlives a trip to the background, which would otherwise remove it.
     @objc dynamic func start() {
         let animation = CABasicAnimation(keyPath: "locations")
         animation.fromValue = [-0.4, -0.2, 0]
@@ -42,18 +32,10 @@ final class ShimmerLayer: CAGradientLayer {
         removeAllAnimations()
     }
 
-    /// Covers the leading `width` points of `bounds`, the right-hand ones
-    /// when `rightToLeft`, and sweeps from that edge, without an implicit
-    /// animation of the frame.
     @objc dynamic func fit(width: CGFloat, in bounds: CGRect, rightToLeft: Bool = false) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let leading = CGRect(
-            x: bounds.minX,
-            y: bounds.minY,
-            width: min(bounds.width, ceil(width)),
-            height: bounds.height,
-        )
+        let leading = CGRect(x: bounds.minX, y: bounds.minY, width: min(bounds.width, ceil(width)), height: bounds.height)
         frame = rightToLeft ? leading.mirrored(across: bounds) : leading
         startPoint = CGPoint(x: rightToLeft ? 1 : 0, y: 0.5)
         endPoint = CGPoint(x: rightToLeft ? 0 : 1, y: 0.5)
