@@ -140,7 +140,10 @@ actor TaskRegistry {
             let token = UUID()
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 waiters[id, default: [:]][token] = continuation
-                Task { try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000); self.timeOut(id, token) }
+                Task {
+                    do { try await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000) } catch { return }
+                    self.timeOut(id, token)
+                }
             }
         }
         let current = records[id] ?? record

@@ -60,21 +60,36 @@ def is_translated(loc):
     return bool(variations) and all(is_translated(c) for v in variations.values() for c in v.values())
 
 
-def strings_keys(path):
+def strings_dict(path):
     res = subprocess.run(["plutil", "-convert", "json", "-o", "-", path], capture_output=True, check=False)
     if res.returncode != 0: raise ValueError(f"{path}: {res.stderr.decode(errors='replace').strip()}")
-    return set(json.loads(res.stdout))
+    return json.loads(res.stdout)
+
+
+def strings_keys(path):
+    return set(strings_dict(path))
 
 
 def check_info_plist(directory):
     english = os.path.join(directory, "en.lproj", "InfoPlist.strings")
-    if not os.path.isfile(english): return []
-    keys, problems = strings_keys(english), []
+    if not os.path.isfile(english): return [], []
+    eng_data = strings_dict(english)
+    keys, problems, dot_hits = set(eng_data), [], []
+    for k, v in eng_data.items():
+        if "\u00b7" in k or "\u00b7" in str(v):
+            dot_hits.append(f"{english}: {k!r} -> {v!r}")
     for lang in LANGUAGES:
         path = os.path.join(directory, f"{lang}.lproj", "InfoPlist.strings")
-        if not os.path.isfile(path): problems.append(f"{path}: missing")
-        elif missing := keys - strings_keys(path): problems.append(f"{path}: has no {', '.join(sorted(missing))}")
-    return problems
+        if not os.path.isfile(path):
+            problems.append(f"{path}: missing")
+        else:
+            data = strings_dict(path)
+            if missing := keys - set(data):
+                problems.append(f"{path}: has no {', '.join(sorted(missing))}")
+            for k, v in data.items():
+                if "\u00b7" in k or "\u00b7" in str(v):
+                    dot_hits.append(f"{path}: {k!r} -> {v!r}")
+    return problems, dot_hits
 
 
 def cmd_check(roots):
@@ -83,7 +98,7 @@ def cmd_check(roots):
     if not catalogs:
         print(f"error: no string catalog under {' '.join(roots)}", file=sys.stderr)
         return 66
-    stale_hits, fmt_hits, untrans_hits = [], [], []
+    stale_hits, fmt_hits, untrans_hits, dot_hits = [], [], [], []
     try:
         for path in catalogs:
             strings = json.loads(Path(path).read_text(encoding="utf-8")).get("strings")
@@ -92,7 +107,13 @@ def cmd_check(roots):
             for key, entry in strings.items():
                 if not isinstance(entry, dict): continue
                 if entry.get("extractionState") == "stale": stale.append(key)
+                if "\u00b7" in key:
+                    dot_hits.append(f"{path}: key {key!r}")
                 locs = entry.get("localizations", {})
+                for lang, loc in locs.items():
+                    for val in loc_values(loc):
+                        if "\u00b7" in val:
+                            dot_hits.append(f"{path}: {lang}: {key!r} -> {val!r}")
                 if expected := format_args(key):
                     for lang, loc in locs.items():
                         for val in loc_values(loc):
@@ -103,7 +124,10 @@ def cmd_check(roots):
                     if missing := [l for l in LANGUAGES if not is_translated(locs.get(l, {}))]:
                         untrans_hits.append(f"{path}: {key!r} has no {', '.join(missing)}")
             if stale: stale_hits.append((path, stale))
-        for folder in res_dirs: untrans_hits += check_info_plist(folder)
+        for folder in res_dirs:
+            info_untrans, info_dots = check_info_plist(folder)
+            untrans_hits += info_untrans
+            dot_hits += info_dots
     except (OSError, ValueError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 66
@@ -115,11 +139,12 @@ def cmd_check(roots):
     for prefix, items, hint in (
         ("format arguments do not match the key", fmt_hits, "a reordered argument needs a position, as in %2$@ … %1$lld"),
         ("untranslated", untrans_hits, f"every string needs {', '.join(LANGUAGES)} besides English"),
+        ("middle dot (\u00b7, U+00B7) in app copy", dot_hits, "never separate phrases with '\u00b7' (U+00B7); join with words or a locale comma instead"),
     ):
         for item in items: print(f"error: {prefix}: {item}", file=sys.stderr)
         if items: print(f"error: {hint}", file=sys.stderr)
-    if stale_hits or fmt_hits or untrans_hits: return 65
-    print(f"ok: {len(catalogs)} string catalog(s) clean (no stale keys, format args valid, {len(LANGUAGES)} languages + InfoPlist.strings)")
+    if stale_hits or fmt_hits or untrans_hits or dot_hits: return 65
+    print(f"ok: {len(catalogs)} string catalog(s) clean (no stale keys, format args valid, no middle dots, {len(LANGUAGES)} languages + InfoPlist.strings)")
     return 0
 
 

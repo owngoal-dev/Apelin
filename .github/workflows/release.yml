@@ -121,16 +121,13 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           notes="$RUNNER_TEMP/apelin-release.md"
-          if [ -f "Documents/Releases/$version.md" ]; then
-            cp "Documents/Releases/$version.md" "$notes"
-          else
-            cat > "$notes" <<NOTES
-          Apelin $version, for roothide and for rootless (/var/jb) bootstraps,
-          with its development and agent tool extensions.
-
-          SHA-256 sums are in \`SHA256SUMS\`.
-          NOTES
+          notes_src="Documents/Releases/$version.md"
+          if [ ! -f "$notes_src" ]; then
+            echo "::error::$notes_src is missing; write release notes before tagging $GITHUB_REF_NAME"
+            exit 1
           fi
+          python3 -I -B Scripts/check-sources.py --root . --only release-notes
+          cp "$notes_src" "$notes"
           mapfile -t files < "$RUNNER_TEMP/apelin-release-files"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" --clobber "${files[@]}"

@@ -22,6 +22,13 @@ deb_check_no_libvroot() {
     done
 }
 
+deb_check_no_sdk() {
+    local contents="$1" label="$2"
+    if awk '{print $6}' <<<"$contents" | grep -E '\.sdk(/|$)|(^|/)SDKSettings\.json$'; then
+        deb_die 65 "$label contains an Apple SDK (*.sdk/ or SDKSettings.json); Apelin packages never ship Apple SDKs"
+    fi
+}
+
 deb_strip_and_check_private_paths() {
     local flags="$1" binary="$2" private_path
     shift 2

@@ -8,6 +8,9 @@ PROJECT             := $(ROOT_DIR)/Apelin.xcodeproj
 SCHEME              := Apelin
 CONFIGURATION       ?= Release
 DERIVED_DATA        ?= /private/tmp/apelin-deriveddata
+ifneq ($(filter /tmp /tmp/%,$(DERIVED_DATA)),)
+$(error DERIVED_DATA='$(DERIVED_DATA)' starts with /tmp (symlink to /private/tmp); pass /private/tmp/... so SwiftPM checkout paths stay canonical and package manifests do not lose headers)
+endif
 
 DEVICE_DESTINATION  := generic/platform=iOS
 PRODUCTS_DIR        := $(DERIVED_DATA)/Build/Products/$(CONFIGURATION)-iphoneos
@@ -57,6 +60,7 @@ DAEMON_ENTITLEMENTS := $(ROOT_DIR)/Packaging/Apelind.entitlements
 WIDGET_ENTITLEMENTS := $(ROOT_DIR)/Packaging/ApelinWidgets.entitlements
 TEMPLATE_ENTITLEMENTS := $(wildcard $(ROOT_DIR)/Extensions/Development/wiki.qaq.apelin.dev.app/templates/*/Packaging/*.entitlements) \
 	$(wildcard $(ROOT_DIR)/Extensions/Development/wiki.qaq.apelin.dev.cli/templates/*/Packaging/*.entitlements)
+AGENT_TOOL_ENTITLEMENTS := $(wildcard $(ROOT_DIR)/Extensions/AgentTools/*/Packaging/*/entitlements.plist)
 APP_GROUP           := group.wiki.qaq.apelin
 LAUNCH_DAEMON       := $(ROOT_DIR)/Packaging/$(DAEMON_ID).plist
 SOURCE_ROOTS        := $(ROOT_DIR)/Apelin $(ROOT_DIR)/Apelind $(ROOT_DIR)/Shared $(ROOT_DIR)/Widgets $(ROOT_DIR)/Workers $(ROOT_DIR)/Packages/ApelinKit/Sources
@@ -233,6 +237,8 @@ check:
 			|| { echo "error: $${entitlements#$(ROOT_DIR)/} carries client entitlement" >&2; exit 65; }; \
 	done
 	@"$(PLISTS_CHECK)" gpu "$(ENTITLEMENTS)" $(TEMPLATE_ENTITLEMENTS)
+	@"$(PLISTS_CHECK)" entitlements "$(ENTITLEMENTS)" "$(DAEMON_ENTITLEMENTS)" "$(WIDGET_ENTITLEMENTS)" $(WORKER_ENTITLEMENTS) $(TEMPLATE_ENTITLEMENTS) $(AGENT_TOOL_ENTITLEMENTS)
+	@"$(SYSTEM_ONLY_CHECK)" --project-only "$(PROJECT)"
 	@"$(PLISTS_CHECK)" launchd "$(LAUNCH_DAEMON)" --substituted-by "$(DEB_PACKAGER)"
 	@for key in RunAtLoad KeepAlive AbandonProcessGroup; do \
 		! /usr/libexec/PlistBuddy -c "Print :$$key" "$(LAUNCH_DAEMON)" >/dev/null 2>&1 \
@@ -272,6 +278,7 @@ check:
 
 harness:
 	@python3 -I -B "$(ROOT_DIR)/Tests/ToolchainAudit/test_inventory.py"
+	@python3 -I -B "$(ROOT_DIR)/Tests/Scripts/test_lints.py"
 	@"$(HOST_TESTS)" executable-watch
 	@swift test --package-path "$(APELINKIT)" --scratch-path "$(SWIFTPM_SCRATCH)" && echo "ok: ApelinKit tests"
 	@$(foreach package,$(HARNESS_PACKAGES),swift test --package-path "$(ROOT_DIR)/Packages/$(package)" --scratch-path "$(call package_scratch,$(package))" && echo "ok: $(package) tests" && ) true

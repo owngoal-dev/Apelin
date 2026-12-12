@@ -1,5 +1,9 @@
 --swiftversion 6.2
 
+# andOperator turns `&&` inside a ternary condition into a comma, which fails
+# to compile in Swift.
+--disable andOperator
+
 # os.Logger builds its message in an autoclosure, so `self` inside a log
 # interpolation is not redundant: the compiler requires it, and stripping it
 # breaks the build. Tell redundantSelf which calls take one.

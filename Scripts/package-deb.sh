@@ -163,12 +163,15 @@ deb_require_true "$daemon_signed" platform-application com.apple.private.securit
 [[ "$(deb_plist_get "$daemon_signed" com.apple.private.usernotifications.bundle-identifiers:0)" == "$bundle_identifier" ]] || deb_die 65 "apelind is missing usernotifications bundle-identifiers for $bundle_identifier"
 deb_require_none "$daemon_signed" apelind wiki.qaq.apelin.client com.apple.security.iokit-user-client-class
 
+worker_signed_plists=()
 for worker in "${workers[@]}"; do
     worker_signed="$scratch/$worker-entitlements.plist"
     ldid -e "$installed_workers/$worker" >"$worker_signed"
     deb_require_true "$worker_signed" platform-application com.apple.private.security.no-sandbox
     deb_require_none "$worker_signed" "$worker" wiki.qaq.apelin.client wiki.qaq.irisin.client com.apple.private.usernotifications.bundle-identifiers com.apple.security.exception.mach-lookup.global-name
+    worker_signed_plists+=("$worker_signed")
 done
+python3 -I -B "$repository_root/Scripts/check-plists.py" entitlements "$app_signed" "$widget_signed" "$daemon_signed" "${worker_signed_plists[@]}"
 
 # Render DEBIAN metadata, build, and verify the resulting package.
 installed_size="$(du -sk "$installed_root/Applications" "$installed_root/usr" "$installed_root/Library" | awk '{t+=$1} END {print t}')"
@@ -186,6 +189,7 @@ dpkg-deb -f "$temporary_deb" Depends Pre-Depends | grep -qE 'wiki\.qaq\.apelin\.
 dpkg-deb -f "$temporary_deb" Recommends Suggests | grep -qF 'wiki.qaq.apelin.agent-tools.' && deb_die 65 "the IDE recommends or suggests an agent tool extension" || true
 
 contents="$(dpkg-deb --contents "$temporary_deb")"
+deb_check_no_sdk "$contents" "Apelin ($flavor)"
 expected_paths=("Applications/Apelin.app/$app_executable" "Applications/Apelin.app/Licenses.json" "Applications/Apelin.app/PlugIns/$widget_appex/$widget_executable"
     "usr/libexec/apelind" "Library/LaunchDaemons/wiki.qaq.apelind.plist" "etc/profile.d/wiki.qaq.apelin.sh")
 for resource in "${app_resources[@]}"; do expected_paths+=("Applications/Apelin.app/$resource/Info.plist"); done

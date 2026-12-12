@@ -81,6 +81,7 @@ for extension in "$here"/*/; do
         deb_build_and_verify_meta "$staging" "$temporary_deb" "$package_id" "$version" "$architecture"
         [[ "$(dpkg-deb -f "$temporary_deb" Depends)" == "$depends" ]] || deb_die 65 "Depends mismatch in $temporary_deb"
         contents="$(dpkg-deb --contents "$temporary_deb")"
+        deb_check_no_sdk "$contents" "$package_id ($flavor)"
         grep -Fq ".$data_path/manifest.json" <<<"$contents" || deb_die 65 "missing manifest.json in package"
         grep -Fq ".$data_path/LICENSE" <<<"$contents" || deb_die 65 "missing LICENSE in package"
         if grep -vE "^[d-]rw[x-]r-[x-]r-[x-] root/(root|wheel) " <<<"$contents"; then deb_die 65 "entry above is not root-owned 0755/0644 file or directory"; fi

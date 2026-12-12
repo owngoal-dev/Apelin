@@ -72,6 +72,15 @@ def check_project(project):
         linked = set(re.findall(r"/\* (\w+) \*/", prods.group(1))) if prods else set()
         if extra := linked - allowed:
             fail(f"{name} links {', '.join(sorted(extra))}; allowed: {', '.join(sorted(allowed))}")
+    worker_targets = list(re.finditer(r"/\* (Worker\w+) \*/ = \{\s*isa = PBXNativeTarget;(.*?)\n\t\t\};", text, re.S))
+    if not worker_targets:
+        fail("no Worker* native targets found in project.pbxproj")
+    for m in worker_targets:
+        name = m.group(1)
+        prods = re.search(r"packageProductDependencies = \((.*?)\);", m.group(2), re.S)
+        linked = set(re.findall(r"/\* (\w+) \*/", prods.group(1))) if prods else set()
+        if "Dog" in linked:
+            fail(f"{name} links Dog; only the app links Dog (workers write journals through ApelinCore/SessionJournal, never Dog)")
 
 
 def check_vendored(repo):
@@ -87,11 +96,16 @@ def check_vendored(repo):
                         fail(f"{rel}/{name} imports {mod}; vendored code in apelind takes system modules only")
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("package")
+    ap.add_argument("--project-only", action="store_true", help="only inspect Apelin.xcodeproj/project.pbxproj (fast static check)")
     for flag in ("--scratch-path", "--toolhost-scratch-path", "--diagnostics-scratch-path"): ap.add_argument(flag)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    if args.project_only:
+        check_project(args.package)
+        print("ok: project.pbxproj target isolation clean (root targets system-only, no Dog in Worker* targets)")
+        return
     packages = os.path.dirname(os.path.abspath(args.package))
     repo = os.path.dirname(packages)
     check_package(args.package, args.scratch_path, KIT_SYSTEM_ONLY)
