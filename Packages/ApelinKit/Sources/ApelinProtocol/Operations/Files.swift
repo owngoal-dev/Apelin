@@ -31,6 +31,27 @@ public struct FileReadResponse: Codable, Sendable, Equatable {
     }
 }
 
+/// Unpacks an archive inside a project, or a chat's own workspace, into a new folder of the same one.
+public struct ArchiveExtractRequest: OperationRequest {
+    public typealias Response = TaskHandle
+    public static let operation = AppOperation.archiveExtract
+    public var projectID: String
+    public var path: String
+    public var destination: String
+    public init(projectID: String, path: String, destination: String) {
+        self.projectID = projectID; self.path = path; self.destination = destination
+    }
+}
+
+/// The `result` of an `archiveExtract` task. `skipped` counts entries of git directories, which are left out.
+public struct ArchiveExtractResult: Codable, Sendable, Equatable {
+    public var extracted: Int
+    public var skipped: Int
+    public init(extracted: Int, skipped: Int) {
+        self.extracted = extracted; self.skipped = skipped
+    }
+}
+
 public struct ProtectedEditOpenRequest: OperationRequest {
     public typealias Response = ProtectedEditOpenResponse
     public static let operation = AppOperation.protectedEditOpen
@@ -87,5 +108,11 @@ public struct ProtectedEditCommitResponse: Codable, Sendable, Equatable {
     public var backupID: String
     public init(version: FileVersion, backupID: String) {
         self.version = version; self.backupID = backupID
+    }
+}
+
+public extension ApelinService {
+    func archiveExtract(_ request: ArchiveExtractRequest) async throws -> TaskHandle {
+        try await send(request)
     }
 }

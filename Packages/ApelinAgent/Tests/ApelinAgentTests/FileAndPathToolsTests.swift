@@ -1,6 +1,10 @@
 @testable import ApelinAgentWorker
 import struct ApelinProtocol.AgentAttachment
 import enum ApelinProtocol.AgentToolName
+import struct ApelinProtocol.ArchiveExtractRequest
+import struct ApelinProtocol.TaskEvent
+import struct ApelinProtocol.TaskHandle
+import struct ApelinProtocol.TaskID
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -332,6 +336,48 @@ struct FileShowTests {
     }
 }
 
+@Suite("file_extract")
+struct FileExtractTests {
+    @Test
+    func `asks the host for a new project folder, then lists it`() async throws {
+        let h = try ToolHarness()
+        defer { h.remove() }
+        try h.home.write("Attachments/5f0c", "PK")
+        h.fake.onTask(.archiveExtract, taskID: "extract", events: [("result", .object(["extracted": .number(3), "skipped": .number(2)])), stateEvent(.succeeded)])
+        let home = h.home
+        h.fake.on(.archiveExtract) { request in
+            let destination = try request.decode(ArchiveExtractRequest.self).destination
+            for index in 0 ... ProjectFileTools.maxExtractedNames {
+                try home.write("\(destination)/src/\(index).c", "")
+            }
+            return (TaskHandle(taskID: TaskID("extract"), kind: .environment), [])
+        }
+        let text = try await h.text(.fileExtract, ["path": "Attachments/5f0c", "destination": "Unpacked/site"])
+        #expect(text.hasPrefix("Unpacked Attachments/5f0c into Unpacked/site (3 entries). Left out 2 entries of a git directory.\nsrc/\n"))
+        #expect(text.hasSuffix("… 2 more lines; list the folder with file_list"))
+        let request = try #require(h.fake.requests(ArchiveExtractRequest.self).first)
+        #expect(request.projectID == h.home.project.id && request.path == "Attachments/5f0c" && request.destination == "Unpacked/site")
+    }
+
+    @Test
+    func `paths outside the project, existing folders and failures are told plainly`() async throws {
+        let h = try ToolHarness()
+        defer { h.remove() }
+        try h.home.write("a.zip", "PK")
+        try h.home.write("src/main.c", "")
+        for (path, destination) in [("a.zip", "../out"), ("a.zip", "/tmp/out"), ("/etc/hosts", "out")] {
+            await #expect(throws: ToolDeniedError.self) { _ = try await h.run(.fileExtract, ["path": .string(path), "destination": .string(destination)]) }
+        }
+        for destination in ["src", "a.zip"] {
+            await #expect(throws: PathPolicyError.alreadyExists(destination)) { _ = try await h.run(.fileExtract, ["path": "a.zip", "destination": .string(destination)]) }
+        }
+        await #expect(throws: PathPolicyError.gitDirectory(".git/hooks")) { _ = try await h.run(.fileExtract, ["path": "a.zip", "destination": ".git/hooks"]) }
+        #expect(h.fake.requests(ArchiveExtractRequest.self).isEmpty)
+        h.fake.onTask(.archiveExtract, taskID: "extract", events: [(TaskEvent.stateKind, .object(["state": .string("failed"), "message": .string("open the archive: Unrecognized archive format")]))])
+        await #expect(throws: ToolFailure.self) { _ = try await h.run(.fileExtract, ["path": "a.zip", "destination": "out"]) }
+    }
+}
+
 @Suite("file_read shows images")
 struct FileReadImageTests {
     static let canEncodeHEIC = encoded([picture(width: 8, height: 8)], as: "public.heic") != nil
@@ -400,7 +446,7 @@ struct FileReadImageTests {
         try save("tool", Data([0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0x00, 0x00, 0x01] + [UInt8](repeating: 0, count: 64)))
         try harness.home.write("big.log", String(repeating: "a", count: ProjectFileTools.maxReadBytes + 1))
         let binary = await refusal("tool")
-        #expect(binary.hasPrefix("tool is a binary file; file_read shows a PNG, JPEG, GIF") && binary.contains("for a video, extract frames as image files"))
+        #expect(binary.hasPrefix("tool is a binary file; file_read shows a PNG, JPEG, GIF") && binary.contains("for a video, extract frames as image files") && binary.hasSuffix("for an archive, unpack it with file_extract"))
         #expect(await refusal("big.log").hasPrefix("big.log is \(ProjectFileTools.maxReadBytes + 1) bytes, over the \(ProjectFileTools.maxReadBytes)-byte limit; file_read shows"))
         try harness.home.write("notes.txt", "GIF89a is the format of the banner\n")
         let txt = try await harness.run(.fileRead, ["path": "notes.txt"])

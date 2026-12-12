@@ -232,6 +232,20 @@ extension HostClient {
         return ConversationActionToolResponse(sessionID: sessionID, done: "closed")
     }
 
+    // MARK: Files
+
+    func extractArchive(path: String, destination: String) async throws -> ArchiveExtractResult {
+        let failed = "Nothing was unpacked: "
+        let handle = try await mapError({ ToolFailure(message: failed + $0.message) }) {
+            try await service.archiveExtract(ArchiveExtractRequest(projectID: project.id, path: path, destination: destination))
+        }
+        let (end, json, _) = try await readTaskResult(handle)
+        guard end.state == .succeeded, let result = try json?.decode(ArchiveExtractResult.self) else {
+            throw ToolFailure(message: failed + (end.message ?? "the work was \(end.state.rawValue)."))
+        }
+        return result
+    }
+
     // MARK: Toolchains, SDKs & environment
 
     func toolchains() async throws -> ToolchainListToolResponse {

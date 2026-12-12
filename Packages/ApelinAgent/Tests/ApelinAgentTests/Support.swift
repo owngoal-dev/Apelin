@@ -234,6 +234,7 @@ final class FakeHost: ApelinTransport, @unchecked Sendable {
         host.onTask(.gitPull, taskID: "git-pull", events: [("result", .object(["branch": .string("main"), "upToDate": .bool(true)])), stateEvent(.succeeded)])
         host.onTask(.gitPush, taskID: "git-push", events: [("result", .object(["remote": .string("origin"), "branch": .string("main"), "commit": .string("abc123")])), stateEvent(.succeeded)])
         host.onTask(.gitCloneInto, taskID: "git-clone", events: [("result", .object(["branch": .string("main"), "commit": .string("abc123")])), stateEvent(.succeeded)])
+        host.onTask(.archiveExtract, taskID: "extract", events: [("result", .object(["extracted": .number(2), "skipped": .number(0)])), stateEvent(.succeeded)])
         host.on(.gitRemoteList, reply: GitRemoteListResponse(remotes: []))
         host.on(.gitRemoteSet) { let r = try $0.decode(GitRemoteSetRequest.self); return (GitRemoteSetResponse(remote: GitRemoteSummary(name: r.name, url: r.url)), []) }
         host.on(.gitSettings, reply: GitSettingsResponse(credentials: [GitCredentialSummary(host: "github.com", username: "octocat")]))

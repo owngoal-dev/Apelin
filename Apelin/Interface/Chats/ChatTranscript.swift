@@ -353,6 +353,7 @@ struct ChatTranscript {
             guard case let .array(items)? = values?["paths"] else { return String(localized: "Show a file") }
             let paths = items.compactMap(\.stringValue)
             return paths.count > 1 ? String(localized: "Show \(paths.count) files") : (paths.first.map { String(localized: "Show \($0)") } ?? String(localized: "Show a file"))
+        case .fileExtract: return String(localized: "Unpack an archive")
         case .shellRun: return String(localized: "Run a command")
         case .sdkAnalyzeFramework, .sdkReadHeader: return String(localized: "Read the SDK")
         case .projectBuild: return String(localized: "Build the project")

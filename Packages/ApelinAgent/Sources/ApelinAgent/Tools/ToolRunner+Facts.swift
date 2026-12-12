@@ -26,6 +26,12 @@ extension ToolRunner {
         case .fileList, .fileGrep, .fileFind:
             let path = arguments.argString("path") ?? "."
             facts.pathCheck = check { _ = try readRoot(for: path).resolveExisting(path) }
+        case .fileExtract:
+            let path = try arguments.requireString("path"), destination = try arguments.requireString("destination")
+            facts.pathCheck = check {
+                _ = try root.resolveExisting(path)
+                _ = try root.resolveForWrite(destination, findingGitPointers: false)
+            }
         case .fileShow:
             facts.pathCheck = (arguments.argStrings("paths") ?? []).map { p in check { _ = try root.resolveExisting(p) } }.first { $0 != .inside } ?? .inside
         case .shellRun:

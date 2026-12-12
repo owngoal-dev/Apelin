@@ -29,17 +29,23 @@ public struct ArchiveExtractor: Sendable {
         self.limits = limits
     }
 
+    /// Returns how many entries were written. `skipping` sees each entry's path components and leaves out those it picks.
     @discardableResult
-    public func extract(_ input: Input, into destination: URL, reporter: TaskReporter = .silent) throws -> Int {
+    public func extract(
+        _ input: Input, into destination: URL, reporter: TaskReporter = .silent, skipping: ([String]) -> Bool = { _ in false },
+    ) throws -> Int {
         try Self.openRead(input, configure: { archive in
             archive_read_support_filter_all(archive)
             archive_read_support_format_tar(archive)
             archive_read_support_format_zip(archive)
             archive_read_support_format_cpio(archive)
-        }) { try walk($0, into: destination.standardizedFileURL, reporter: reporter) }
+            archive_read_support_format_7zip(archive)
+            archive_read_support_format_rar(archive)
+            archive_read_support_format_rar5(archive)
+        }) { try walk($0, into: destination.standardizedFileURL, reporter: reporter, skipping: skipping) }
     }
 
-    private func walk(_ archive: OpaquePointer, into root: URL, reporter: TaskReporter) throws -> Int {
+    private func walk(_ archive: OpaquePointer, into root: URL, reporter: TaskReporter, skipping: ([String]) -> Bool) throws -> Int {
         var seen = Set<String>(), written: Int64 = 0, count = 0
         let throttle = ProgressThrottle()
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: 1 << 20, alignment: 16)
@@ -48,7 +54,7 @@ public struct ArchiveExtractor: Sendable {
         try Self.forEachEntry(in: archive, what: "read the archive", reporter: reporter) { entry in
             guard let rawName = Self.entryName(entry) else { throw ApelinError(.badRequest, "an archive entry has no name") }
             let components = try Self.components(of: rawName, maximumDepth: limits.maximumDepth)
-            if components.isEmpty {
+            if components.isEmpty || skipping(components) {
                 return
             }
             let relative = components.joined(separator: "/")
@@ -174,7 +180,16 @@ public struct ArchiveExtractor: Sendable {
     }
 
     static func entryName(_ entry: OpaquePointer) -> String? {
-        (archive_entry_pathname_utf8(entry) ?? archive_entry_pathname(entry)).map { String(cString: $0) }
+        if let name = archive_entry_pathname_utf8(entry) {
+            return String(cString: name)
+        }
+        return archive_entry_pathname(entry).map(legacyName)
+    }
+
+    /// Reads a name that is not UTF-8, as zips made on Windows in Chinese hold it, as GB 18030.
+    private static func legacyName(_ name: UnsafePointer<CChar>) -> String {
+        let encoding = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+        return String(validatingCString: name) ?? String(cString: name, encoding: String.Encoding(rawValue: encoding)) ?? String(cString: name)
     }
 
     static func entrySymlink(_ entry: OpaquePointer) -> String? {
