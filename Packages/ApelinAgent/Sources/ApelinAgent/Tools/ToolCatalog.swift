@@ -42,7 +42,7 @@ extension AgentToolName {
 
     var risk: ToolRisk {
         switch self {
-        case .fileWrite, .fileEdit, .fileCreate, .memorySave, .memoryDelete, .projectCreate, .projectRename,
+        case .fileWrite, .fileEdit, .fileCreate, .fileExtract, .memorySave, .memoryDelete, .projectCreate, .projectRename,
              .gitStage, .gitUnstage, .gitCommit, .gitInit, .gitFetch, .gitPull, .gitClone,
              .gitRemoteSet, .gitRemoteRemove,
              .conversationCreate, .conversationSend, .conversationStop, .projectSetEnvironment, .notificationSend,
@@ -77,6 +77,7 @@ extension AgentToolName {
         case .fileGrep: "Search project files with a regular expression, or by absolute path those of Apelin's development extensions or the registered SDKs."
         case .fileFind: "Find project files whose names match a glob, or by absolute path those of Apelin's development extensions or the registered SDKs."
         case .fileShow: "Show project files to the user in this conversation: images in an album, other files (a PDF, a log, a text file) as cards, each opening in Quick Look. Use it when the user wants to see a file; a path or a file: link in your reply opens nothing. Each file is copied as it is now, at most \(FileShow.maximumFiles) at a time and \(AgentSession.maximumAttachmentBytes >> 20) MB each. You are told what was shown, not what the files contain."
+        case .fileExtract: "Unpack an archive that is in the project, such as one the user attached, into a new project folder, and list what came out: zip (also ipa), tar and compressed tar, 7z, rar or cpio, told apart by content, so the file needs no extension. Use it rather than unzip or 7z, which this device usually lacks; a .deb is unpacked with dpkg-deb -x through shell_run. A git directory inside the archive is left out."
         case .shellRun: "Run a command or script in the project as mobile. Prefer argv, a plain command: in Strict mode only an argv can run without asking. Pass command for shell text, or script with an interpreter. root: true runs it as root, for a step of the user's task that truly needs uid 0 (irisin-cli's questions and --dry-run, a dependency's install, another step only root can take), said first with why; it asks every time unless the mode is Full, a change outside the project needs the user's explicit go-ahead for exactly it in every mode, and what it writes is root's."
         case .sdkAnalyzeFramework: "Summarise a framework of the registered SDK from its .tbd and headers: install name, architectures, exported symbols and Objective-C classes."
         case .sdkReadHeader: "Read one header of a framework in the registered SDK, or find the header that declares a class, protocol, type or function."
@@ -365,6 +366,11 @@ extension AgentToolName {
             ], required: ["path"])
         case .fileShow:
             Schema.object(["paths": Schema.stringArray("Files relative to the project root, 1 to \(FileShow.maximumFiles).")], required: ["paths"])
+        case .fileExtract:
+            Schema.object([
+                "path": Schema.string("The archive, relative to the project root."),
+                "destination": Schema.string("New folder to unpack into, relative to the project root. It must not exist yet."),
+            ], required: ["path", "destination"])
         case .fileList:
             Schema.object([
                 "path": Schema.string("Folder relative to the project root, or an absolute path inside the development extensions or SDKs folder # Environment names; omit for the root."),

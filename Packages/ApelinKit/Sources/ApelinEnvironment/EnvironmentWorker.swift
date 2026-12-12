@@ -14,6 +14,7 @@ public final class EnvironmentWorker: @unchecked Sendable {
     var github: GitHubService
     let toolchains: ToolchainService
     let transfers: TransferService
+    let archives: ProjectArchives
     let installer: any PackageInstaller
     private let emit: Emit
     private let running = Locked<[TaskID: (flag: CancellationFlag, task: Task<Void, Never>?)]>([:])
@@ -31,6 +32,7 @@ public final class EnvironmentWorker: @unchecked Sendable {
         github = GitHubService(layout: layout, credentials: credentials)
         toolchains = ToolchainService(layout: layout, backend: backend)
         transfers = TransferService(layout: layout, toolchains: toolchains, sdk: sdk)
+        archives = ProjectArchives(layout: layout)
         // Fresh worker: sweep orphaned staging, interrupted imports/clones, and partial exports.
         sdk.store.sweepOrphans()
         try? FileManager.default.removeItem(at: layout.staging)
@@ -160,6 +162,11 @@ public final class EnvironmentWorker: @unchecked Sendable {
         case .feedbackStar: await WorkerMain.serve(FeedbackStarRequest.self, request) { [self] in try await github.star($0) }
         case .gitRepositoryCreate: await WorkerMain.serve(GitRepositoryCreateRequest.self, request) { [self] in try await github.createRepository($0) }
         case .gitIssueCreate: await WorkerMain.serve(GitIssueCreateRequest.self, request) { [self] in try await github.createIssue($0) }
+        case .archiveExtract:
+            await startTask(ArchiveExtractRequest.self, request) { [self] typed, _ in
+                let prepared = try archives.prepare(typed)
+                return { try JSONValue(encoding: self.archives.run(prepared, staging: $1, reporter: $0)) }
+            }
         case .transferInspect: await WorkerMain.serve(TransferInspectRequest.self, request) { [self] in try transfers.inspect($0, descriptors: request.descriptors) }
         case .transferExport:
             await startTask(TransferExportRequest.self, request, resultInState: true) { [self] typed, _ in

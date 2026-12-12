@@ -1,6 +1,7 @@
 public enum AgentToolName: String, Sendable, Hashable, Codable, CaseIterable {
     case fileWrite = "file_write", fileEdit = "file_edit", fileCreate = "file_create", fileRead = "file_read"
     case fileList = "file_list", fileGrep = "file_grep", fileFind = "file_find", fileShow = "file_show"
+    case fileExtract = "file_extract"
     case shellRun = "shell_run"
     case sdkAnalyzeFramework = "apelin_sdk_analyze_framework", sdkReadHeader = "apelin_sdk_read_header"
     case projectBuild = "apelin_project_build", packageInstall = "apelin_package_install"

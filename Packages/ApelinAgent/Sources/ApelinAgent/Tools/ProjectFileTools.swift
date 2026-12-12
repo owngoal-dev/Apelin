@@ -1,3 +1,4 @@
+import struct ApelinProtocol.ArchiveExtractResult
 import Foundation
 import KWWKAI
 
@@ -11,7 +12,8 @@ struct ProjectFileTools: Sendable {
     static let maxImageFileBytes = AgentSession.maximumAttachmentBytes
     static let maxGrepFileBytes = 2 * 1024 * 1024
     static let maxWalkEntries = 20000
-    static let unreadableHint = "file_read shows a PNG, JPEG, GIF, HEIC, WebP, TIFF or BMP image as a picture; for a video, extract frames as image files first (ffmpeg through shell_run, where it is installed) and read those"
+    static let maxExtractedNames = 200
+    static let unreadableHint = "file_read shows a PNG, JPEG, GIF, HEIC, WebP, TIFF or BMP image as a picture; for a video, extract frames as image files first (ffmpeg through shell_run, where it is installed) and read those; for an archive, unpack it with file_extract"
 
     // MARK: - Writes
 
@@ -49,6 +51,29 @@ struct ProjectFileTools: Sendable {
         let relative = root.relative(target.finalPath)
         let count = replaceAll ? occurrences : 1
         return "Patched \(relative) (\(count) replacement\(count > 1 ? "s" : ""), \(LineDiff.counts(old: original, new: updated)))\n\(LineDiff.unified(old: original, new: updated, path: relative))"
+    }
+
+    // MARK: - Archives
+
+    /// The archive and the new folder a `file_extract` call names, as project-relative paths.
+    func archiveToExtract(_ arguments: JSONValue) throws -> (path: String, destination: String) {
+        let archive = try root.resolveExisting(arguments.requireString("path"))
+        let requested = try arguments.requireString("destination")
+        let target: WriteTarget
+        do { target = try root.resolveForWrite(requested) }
+        catch PathPolicyError.notAFile { throw PathPolicyError.alreadyExists(requested) }
+        guard !target.exists else { throw PathPolicyError.alreadyExists(requested) }
+        return (root.relative(archive), root.relative(target.finalPath))
+    }
+
+    func extracted(_ result: ArchiveExtractResult, path: String, destination: String) throws -> String {
+        var summary = "Unpacked \(path) into \(destination) (\(result.extracted) entries)."
+        if result.skipped > 0 {
+            summary += " Left out \(result.skipped) entries of a git directory."
+        }
+        let names = try list(["path": .string(destination), "depth": 3]).components(separatedBy: "\n")
+        let more = names.count > Self.maxExtractedNames ? ["… \(names.count - Self.maxExtractedNames) more lines; list the folder with file_list"] : []
+        return ([summary] + names.prefix(Self.maxExtractedNames) + more).joined(separator: "\n")
     }
 
     // MARK: - Reads

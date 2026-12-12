@@ -54,9 +54,9 @@ enum Dispatcher {
         guard CallerPolicy.allows(request.caller, request.operation) else {
             return request.fail(ApelinError(.denied, "\(request.operation.rawValue) is not available to this caller"))
         }
-        if request.operation.domain == .git, !unscopedGit.contains(request.operation),
+        if (request.operation.domain == .git && !unscopedGit.contains(request.operation)) || request.operation == .archiveExtract,
            case let .worker(.agent, instance) = request.caller,
-           let refusal = await agentGitScopeRefusal(request, sessionID: instance)
+           let refusal = await agentProjectScopeRefusal(request, sessionID: instance)
         {
             return request.fail(refusal)
         }
@@ -78,7 +78,7 @@ enum Dispatcher {
             }
             return await host.startTask(request, kind: .environment, role: .environment, resumable: true)
         case .toolchainSelfTest, .distributionRepositoryCreate, .distributionRepositoryLink,
-             .gitCloneInto, .gitFetch, .gitPull, .gitResetPreview:
+             .gitCloneInto, .gitFetch, .gitPull, .gitResetPreview, .archiveExtract:
             return await host.startTask(request, kind: .environment, role: .environment, resumable: false)
         case .gitClone, .transferExport, .transferImport:
             return await host.startTask(request, kind: .environment, role: .environment, resumable: true)
@@ -212,11 +212,11 @@ enum Dispatcher {
         } catch { return (error as? ApelinError) ?? ApelinError(.badRequest, "\(error)") }
     }
 
-    private static func agentGitScopeRefusal(_ request: HostRequest, sessionID: String?) async -> ApelinError? {
+    private static func agentProjectScopeRefusal(_ request: HostRequest, sessionID: String?) async -> ApelinError? {
         struct Scoped: Decodable { var projectID: String }
         guard let sessionID, let entry = await AgentSessionTable.shared.entry(sessionID) else { return ApelinError(.denied, "no agent session for this worker") }
         guard let scoped = try? JSONCoding.decode(Scoped.self, from: request.request.payload) else { return ApelinError(.badRequest, "\(request.operation.rawValue) names no project") }
-        return scoped.projectID == entry.project.id || scoped.projectID == entry.project.name ? nil : ApelinError(.denied, "an agent's git call acts only on its own project")
+        return scoped.projectID == entry.project.id || scoped.projectID == entry.project.name ? nil : ApelinError(.denied, "an agent's \(request.operation.rawValue) acts only on its own project")
     }
 
     private static func startBuild(_ request: HostRequest, host: SessionHost) async -> HostReply {

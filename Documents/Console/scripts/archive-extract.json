@@ -1,0 +1,21 @@
+{
+  "name": "archive-extract: unpacks the zip and the tar.gz that the harness puts in the folder Archive Check into new folders, leaving a git directory out, and is refused a folder that exists, one outside the project, and a file that is no archive",
+  "steps": [
+    {"op": "hello"},
+    {"op": "archiveExtract", "label": "zip", "timeoutSeconds": 120,
+     "request": {"projectID": "Archive Check", "path": "Attachments/zip", "destination": "Unpacked/zip"}},
+    {"op": "expect", "request": {"step": "zip", "state": "succeeded"}},
+    {"op": "archiveExtract", "label": "tar", "timeoutSeconds": 120,
+     "request": {"projectID": "Archive Check", "path": "Attachments/tar", "destination": "Unpacked/tar"}},
+    {"op": "expect", "request": {"step": "tar", "state": "succeeded"}},
+    {"op": "archiveExtract", "label": "taken", "allowError": true,
+     "request": {"projectID": "Archive Check", "path": "Attachments/zip", "destination": "Unpacked/zip"}},
+    {"op": "expect", "request": {"step": "taken", "errorCode": "conflict"}},
+    {"op": "archiveExtract", "label": "escape", "allowError": true,
+     "request": {"projectID": "Archive Check", "path": "Attachments/zip", "destination": "../Archive Check Outside"}},
+    {"op": "expect", "request": {"step": "escape", "errorCode": "badRequest"}},
+    {"op": "archiveExtract", "label": "not-an-archive", "allowError": true, "timeoutSeconds": 120,
+     "request": {"projectID": "Archive Check", "path": "notes.txt", "destination": "Unpacked/notes"}},
+    {"op": "expect", "request": {"step": "not-an-archive", "state": "failed"}}
+  ]
+}

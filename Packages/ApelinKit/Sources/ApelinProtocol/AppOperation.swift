@@ -7,7 +7,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case extensionList, projectCreate, projectCheck, projectRename, projectDelete
     case buildStart, buildAttach, buildCancel
     case installPackage, removePackage, installationList, respring, approvalDigestState
-    case fileRead, protectedEditOpen, protectedEditCommit
+    case fileRead, archiveExtract, protectedEditOpen, protectedEditCommit
     case ptyOpen, ptyAttach, ptyResize, ptyClose
     case logStream, crashList, crashOpen, crashSymbolicate
     case confirmLoaded, confirmLoadedAttach, confirmLoadedCancel, captureScreen, readUITree, uiAction
@@ -33,7 +33,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .extensionList, .projectCreate, .projectCheck, .projectRename, .projectDelete: .project
         case .buildStart, .buildAttach, .buildCancel: .build
         case .installPackage, .removePackage, .installationList, .respring, .approvalDigestState: .install
-        case .fileRead, .protectedEditOpen, .protectedEditCommit: .files
+        case .fileRead, .archiveExtract, .protectedEditOpen, .protectedEditCommit: .files
         case .ptyOpen, .ptyAttach, .ptyResize, .ptyClose: .terminal
         case .logStream, .crashList, .crashOpen, .crashSymbolicate: .logs
         case .confirmLoaded, .confirmLoadedAttach, .confirmLoadedCancel, .captureScreen, .readUITree, .uiAction,
@@ -80,6 +80,7 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .respring: RespringRequest.self
         case .approvalDigestState: ApprovalDigestStateRequest.self
         case .fileRead: FileReadRequest.self
+        case .archiveExtract: ArchiveExtractRequest.self
         case .protectedEditOpen: ProtectedEditOpenRequest.self
         case .protectedEditCommit: ProtectedEditCommitRequest.self
         case .ptyOpen: PtyOpenRequest.self
