@@ -528,7 +528,10 @@ actor ToolRunner {
         let work = Task { do { try await race.finish(.success(body())) } catch { race.finish(.failure(error)) } }
         let stop: @Sendable () -> Void = {
             work.cancel()
-            Task { try? await Task.sleep(for: grace); race.finish(.failure(CancellationError())) }
+            Task {
+                do { try await Task.sleep(for: grace) } catch { return }
+                race.finish(.failure(CancellationError()))
+            }
         }
         let registration = cancellation?.onCancel { _ in stop() }
         defer { registration?.cancel() }

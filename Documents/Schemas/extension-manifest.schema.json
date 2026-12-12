@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://owngoal-dev.github.io/Apelin/schemas/extension-manifest-1.json",
   "title": "Apelin development extension manifest, version 1",
-  "description": "<install-root>/usr/share/apelin/development/<id>/manifest.json. Read, never executed: nothing here names a program the app or host runs. Each manifest is validated on its own; a bad one isolates that extension only. Documents/Schemas/README.md is the prose specification.",
+  "description": "<install-root>/usr/share/apelin/development/<id>/manifest.json. Read, never executed: nothing here names a program the app or host runs. Each manifest is validated on its own; a bad one isolates that extension only. Documents/Schemas/Tools/apelin_schema.py is the reference implementation, with the rules beyond this schema.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -162,7 +162,7 @@
       "pattern": "^[A-Za-z0-9_+@][A-Za-z0-9._+@ -]*(/[A-Za-z0-9_+@][A-Za-z0-9._+@ -]*)*$"
     },
     "templatePath": {
-      "description": "A path inside a template directory. A component may contain {{placeholder}} tokens naming parameters whose type is path-safe (README ▸ Placeholders).",
+      "description": "A path inside a template directory. A component may contain {{placeholder}} tokens naming parameters whose type is path-safe.",
       "type": "string",
       "maxLength": 1024,
       "pattern": "^([A-Za-z0-9_+@]|\\{\\{[a-z][A-Za-z0-9]*\\}\\})([A-Za-z0-9._+@ -]|\\{\\{[a-z][A-Za-z0-9]*\\}\\})*(/([A-Za-z0-9_+@]|\\{\\{[a-z][A-Za-z0-9]*\\}\\})([A-Za-z0-9._+@ -]|\\{\\{[a-z][A-Za-z0-9]*\\}\\})*)*$"
@@ -310,7 +310,7 @@
       "properties": {
         "path": { "$ref": "#/$defs/templatePath" },
         "format": {
-          "description": "Decides how every {{placeholder}} in the file is escaped and which parameter types may appear (README ▸ Placeholders). 'copy' substitutes nothing.",
+          "description": "Decides how every {{placeholder}} in the file is escaped and which parameter types may appear. 'copy' substitutes nothing.",
           "enum": ["c", "objc", "swift", "plist-xml", "json", "deb-control", "shell", "text", "copy"]
         },
         "mode": { "enum": ["0644", "0755"] }
@@ -352,7 +352,7 @@
           "items": { "$ref": "#/$defs/templateFile" }
         },
         "digest": {
-          "description": "README ▸ Template digest. Recorded as template.digest in every project made from it.",
+          "description": "Recorded as template.digest in every project made from it.",
           "$ref": "#/$defs/digest"
         }
       }

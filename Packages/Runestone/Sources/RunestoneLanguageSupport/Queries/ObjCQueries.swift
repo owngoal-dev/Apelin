@@ -1,4 +1,4 @@
-// TreeSitterLanguages' C highlights followed by tree-sitter-objc's (which inherits C's), predicates and capture names adapted; README.md says how, kept as literals so
+// TreeSitterLanguages' C highlights followed by tree-sitter-objc's (which inherits C's), predicates and capture names adapted, kept as literals so
 // the package ships no resource bundle for them.
 
 extension RunestoneQueries {

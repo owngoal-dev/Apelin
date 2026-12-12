@@ -2,7 +2,7 @@ import ApelinCore
 import ApelinProtocol
 import Foundation
 
-/// Headless script runner over `ApelinService` (see Documents/Console.md).
+/// Headless script runner over `ApelinService` (scripts and their format: Documents/Console/scripts/).
 public actor ConsoleRunner {
     public static let launchArgument = "-apelin-console"
     public static let defaultRespringPause: TimeInterval = 15

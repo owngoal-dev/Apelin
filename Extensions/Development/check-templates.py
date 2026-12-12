@@ -16,6 +16,27 @@ PREFIX = {"rootless": "/var/jb", "roothide": ""}
 PAGES = "https://owngoal-dev.github.io/Apelin/"
 SITE = REPOSITORY / "Documents" / "Site"
 SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?")
+SPDX_SUFFIXES = {".c", ".h", ".m", ".mm", ".swift", ".tbd"}
+SPDX_REQUIRED = "SPDX-License-Identifier: MIT"
+
+
+def check_spdx_headers(extension: Path) -> list[str]:
+    errors: list[str] = []
+    for folder_name in ("templates", "support"):
+        folder = extension / folder_name
+        if not folder.is_dir():
+            continue
+        for file in sorted(folder.rglob("*")):
+            if not file.is_file() or file.suffix not in SPDX_SUFFIXES:
+                continue
+            head = file.read_text(encoding="utf-8", errors="replace").splitlines()[:3]
+            if not any(SPDX_REQUIRED in line for line in head):
+                rel = file.relative_to(extension).as_posix()
+                errors.append(
+                    f"{rel}: missing '{SPDX_REQUIRED}' in first 3 lines "
+                    f"(generated projects must preserve the MIT license header)"
+                )
+    return errors
 
 
 def write_digests(extension: Path) -> None:
@@ -212,6 +233,7 @@ def validate_extensions(write_digests_flag: bool, no_build: bool) -> dict[str, t
                         errors.append(f"support {name}: {stub.name} install name is not {expected}")
         if not errors:
             errors += [e for tpl in manifest["templates"] for e in schema.check_template(ext, tpl)]
+        errors += check_spdx_headers(ext)
         if errors:
             failures += 1
             print(f"FAIL {ext.name}\n" + "\n".join(f"  {e}" for e in errors))

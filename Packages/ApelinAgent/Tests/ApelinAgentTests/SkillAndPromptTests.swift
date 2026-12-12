@@ -221,6 +221,86 @@ struct SkillAndPromptTests {
     }
 
     @Test
+    func `every built-in skill starts with apelin- and legacy names resolve to built-ins`() {
+        #expect(!BuiltInSkills.all.isEmpty)
+        let names = BuiltInSkills.all.map(\.name)
+        #expect(Set(names).count == names.count)
+        for skill in BuiltInSkills.all {
+            #expect(skill.name.hasPrefix("apelin-"), "\(skill.name) must start with apelin-")
+            #expect(SkillManifest.nameProblem(skill.name) == nil, "\(skill.name) has invalid skill name")
+            #expect(!skill.isUserSkill, "\(skill.name) must not be marked as a user skill")
+        }
+        let nameSet = Set(names)
+        for (legacy, current) in BuiltInSkills.legacyNames {
+            #expect(!legacy.hasPrefix("apelin-"), "legacy name \(legacy) must not start with apelin-")
+            #expect(current.hasPrefix("apelin-") && nameSet.contains(current), "\(legacy) -> \(current) must target a built-in")
+            #expect(!nameSet.contains(legacy), "legacy name \(legacy) collides with a built-in")
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `skills are global-only and ignore project .claude/skills and .kwwk/skills`() async throws {
+        let h = try ToolHarness(mode: .confirm)
+        defer { h.remove() }
+
+        try writeSkill(h.home, folder: "global-tip", name: "global-tip", body: "global-body-marker")
+        let projectSkills: [(relative: String, name: String)] = [
+            (".claude/skills/project-claude/SKILL.md", "project-claude"),
+            (".claude/skills/loose-claude.md", "loose-claude"),
+            (".kwwk/skills/project-kwwk/SKILL.md", "project-kwwk"),
+            (".kwwk/skills/loose-kwwk.md", "loose-kwwk"),
+        ]
+        for entry in projectSkills {
+            try h.home.write(
+                entry.relative,
+                "---\nname: \(entry.name)\ndescription: Project-local \(entry.name) skill.\n---\nBody for \(entry.name).\n",
+            )
+        }
+        let ignoredNames = Set(projectSkills.map(\.name))
+
+        let catalog = SkillCatalog.load(userDirectory: h.home.dataRoot.skills)
+        #expect(catalog.diagnostics.isEmpty)
+        let catalogNames = Set(catalog.skills.map(\.name))
+        #expect(catalogNames.contains("global-tip"))
+        #expect(catalogNames.isDisjoint(with: ignoredNames))
+
+        let listing = SkillCatalog.listing(userDirectory: h.home.dataRoot.skills)
+        let listingNames = Set(listing.skills.map(\.name))
+        #expect(listingNames.contains("global-tip"))
+        #expect(listingNames.isDisjoint(with: ignoredNames))
+
+        let listOutput = try await h.text(.skillList)
+        #expect(listOutput.contains("global-tip"))
+        for ignored in ignoredNames {
+            #expect(!listOutput.contains(ignored), "apelin_skill_list leaked \(ignored)")
+            await #expect(throws: ToolArgumentError.self) {
+                _ = try await h.run(.skillRead, ["name": .string(ignored)])
+            }
+        }
+        #expect(try await h.text(.skillRead, ["name": "global-tip"]).contains("global-body-marker"))
+
+        let provider = await registerFauxProvider()
+        defer { provider.unregister() }
+        let capturedPrompt = LockedBox<String?>(nil)
+        provider.setResponses([
+            .factory { context, _, _, _ in
+                capturedPrompt.withValue { $0 = context.systemPrompt }
+                return fauxAssistantMessage("OK.")
+            },
+        ])
+        let session = try await h.home.session(provider: .registered(provider.getModel()), mode: .confirm)
+        try await session.prompt("Check available skills.", messageID: UUID())
+        await session.waitForIdle()
+        await session.close()
+
+        let systemPrompt = try #require(capturedPrompt.withValue { $0 })
+        #expect(systemPrompt.contains("<skill name=\"global-tip\" source=\"user\">"))
+        for ignored in ignoredNames {
+            #expect(!systemPrompt.contains(ignored), "session prompt leaked \(ignored)")
+        }
+    }
+
+    @Test
     func `kwwk loader traps on empty frontmatter SKILL.md`() async {
         await #expect(processExitsWith: .failure) {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("skill-trap-\(UUID().uuidString)")

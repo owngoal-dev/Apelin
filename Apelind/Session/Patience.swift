@@ -7,7 +7,7 @@ enum Patience {
             slot.wait(continuation)
             Task { await slot.fill(operation()) }
             Task {
-                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                do { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) } catch { return }
                 slot.fill(nil)
             }
         }

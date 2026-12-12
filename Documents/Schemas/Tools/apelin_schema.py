@@ -1,4 +1,4 @@
-"""Reference implementation of Documents/Schemas/README.md.
+"""Reference implementation of the two schemas and the rules beyond them.
 
 The app and the session host implement the same rules in Swift; this module is
 what the fixtures, the extension packager and the template check run on the
@@ -34,7 +34,7 @@ def load_json(path: Path) -> Any:
 
 
 def parse_json(data: bytes, path: Any = "document") -> Any:
-    """The strict reader: README ▸ Common rules ▸ JSON. `path` names it in a refusal."""
+    """The strict reader. `path` names it in a refusal."""
     if data.startswith(b"\xef\xbb\xbf"):
         raise ValueError(f"{path}: a byte order mark is not allowed")
 
@@ -75,7 +75,7 @@ def validate_manifest(document: Any) -> list[str]:
 
 
 # --------------------------------------------------------------------------
-# Rules JSON Schema cannot say (README ▸ Checks beyond the schema)
+# Rules JSON Schema cannot say (checks beyond the schema)
 # --------------------------------------------------------------------------
 
 _STEP_ORDER = {"compile": 0, "link": 1, "bundle-resources": 2, "lipo": 3, "dsym": 4, "strip": 5, "sign": 6}
@@ -263,7 +263,7 @@ def digest_of(document: Any) -> str:
 
 
 def manifest_text(document: Any) -> bytes:
-    """apelin-project.json as Apelin writes it (README ▸ Written form)."""
+    """apelin-project.json as Apelin writes it."""
     return (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 

@@ -120,7 +120,7 @@ if [[ -f "$entitlements" ]]; then
     ldid -S"$entitlements" -Cadhoc "$installed_executable"
     ldid -e "$installed_executable" >"$signed_entitlements"
     deb_require_true "$signed_entitlements" platform-application com.apple.private.security.no-sandbox com.apple.private.security.storage.AppBundles
-    deb_require_none "$signed_entitlements" "an agent tool" wiki.qaq.apelin.client com.apple.private.security.storage.AppDataContainers com.apple.security.get-task-allow task_for_pid-allow
+    deb_require_none "$signed_entitlements" "an agent tool" wiki.qaq.apelin.client com.apple.private.security.storage.AppDataContainers com.apple.security.get-task-allow task_for_pid-allow com.apple.system-task-ports.read com.apple.keystore.device keychain-access-groups
 else
     ldid -S -Cadhoc "$installed_executable"
     [[ -z "$(ldid -e "$installed_executable" | tr -d '[:space:]')" ]] || deb_die 65 "$(basename "$installed_executable") is signed with unexpected entitlements"
@@ -136,6 +136,7 @@ if grep -rnE '@[A-Z_]+@' "$data_directory"; then deb_die 65 "an unsubstituted pl
 
 deb_build_and_verify_meta "$staging" "$temporary_deb" "$package_id" "$version" "$architecture"
 contents="$(dpkg-deb --contents "$temporary_deb")"
+deb_check_no_sdk "$contents" "$package_id ($flavor)"
 grep -F ".$install_prefix/$executable_path" <<<"$contents" | grep -q '^-rwxr-xr-x root/root' || deb_die 65 "the executable is not root-owned 0755 in the package"
 grep -F ".$install_prefix/usr/share/apelin/agent-tools/$package_id/manifest.json" <<<"$contents" | grep -q '^-rw-r--r-- root/root' || deb_die 65 "manifest.json is not root-owned 0644 in the package"
 for ((index = 0; index < license_count; index++)); do

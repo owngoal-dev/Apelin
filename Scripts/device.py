@@ -881,7 +881,7 @@ def command_crashes(target, arguments):
             (dest / name).write_bytes(target.run(f'dir={folder}; cat "$dir/"{shlex.quote(name)}', root=True))
             extra = Style.dim(f'  → {(dest / name).relative_to(ROOT)}')
         say(f'  {name}{extra}')
-    if not arguments.pull: note('pass --pull to copy them to the Mac; symbolicate against the dSYM of that build (AGENTS.md ▸ A crash is read first)')
+    if not arguments.pull: note('pass --pull to copy them to the Mac; match the dSYM by UUID (dwarfdump --uuid), then atos -o <dSYM DWARF> -l 0x100000000 <0x100000000 + imageOffset>')
     return 0
 
 def command_screenshot(target, arguments):

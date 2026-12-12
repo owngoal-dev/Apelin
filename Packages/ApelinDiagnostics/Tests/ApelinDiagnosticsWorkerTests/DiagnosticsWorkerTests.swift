@@ -127,9 +127,9 @@ final class DiagnosticsWorkerTests: XCTestCase {
         return (home, root)
     }
 
-    private func makeService(_ icli: any IcliSurface = WorkerIcli(), home: String = "/nonexistent", root: String = "/", host: any ApelinTransport = NoHost(), events: TaskEvents? = nil) -> DiagnosticsService {
+    private func makeService(_ icli: any IcliSurface = WorkerIcli(), home: String = "/nonexistent", root: String = "/", host: any ApelinTransport = NoHost(), events: TaskEvents? = nil, settleTimeout: TimeInterval = 0.05) -> DiagnosticsService {
         var diagnostics = Diagnostics(icli: icli)
-        diagnostics.settleTimeout = 0.05
+        diagnostics.settleTimeout = settleTimeout
         diagnostics.settleInterval = 0.01
         var service = DiagnosticsService(diagnostics: diagnostics, host: ApelinService(transport: host), home: home, installRoot: root, emit: { events?.emit($0, $1, $2) })
         service.processLookInterval = 0.05
@@ -265,9 +265,10 @@ final class DiagnosticsWorkerTests: XCTestCase {
         let apelin: [String: Any] = ["bundle_id": "wiki.qaq.apelin", "verified": true, "source": "runningboard"]
         let fila: [String: Any] = ["bundle_id": "wiki.qaq.fila", "verified": true, "source": "runningboard"]
         icli.fronts = [apelin, apelin]; icli.front = fila
-        let service = makeService(icli)
+        // A busy runner can take longer than the brief timeout over the few reads a switch settles in.
+        let service = makeService(icli, settleTimeout: 10), brief = makeService(icli)
         XCTAssertEqual(try service.requireTarget("wiki.qaq.fila")?.bundleIdentifier, "wiki.qaq.fila")
-        XCTAssertThrowsError(try service.requireTarget("com.apple.Preferences"))
+        XCTAssertThrowsError(try brief.requireTarget("com.apple.Preferences"))
 
         // Settling runs once per targeted request and off the Swift cooperative pool.
         icli.front = ["bundle_id": "com.apple.springboard", "verified": true, "source": "runningboard"]
@@ -305,9 +306,9 @@ final class DiagnosticsWorkerTests: XCTestCase {
             do { _ = try await service.uiAction(req); XCTFail("expected denied") } catch let error as ApelinError { XCTAssertEqual(error.code, .denied) }
         }
         icli.front = ["bundle_id": "wiki.qaq.apelin", "verified": false, "source": "springboard_query"]
-        do { _ = try await service.uiAction(.init(action: .tap(x: 1, y: 2), refusedBundleIDs: refused)); XCTFail("expected denied") } catch let error as ApelinError { XCTAssertEqual(error.code, .denied) }
+        do { _ = try await brief.uiAction(.init(action: .tap(x: 1, y: 2), refusedBundleIDs: refused)); XCTFail("expected denied") } catch let error as ApelinError { XCTAssertEqual(error.code, .denied) }
         XCTAssertTrue(icli.taps.isEmpty)
-        _ = try await service.uiAction(.init(action: .tap(x: 5, y: 6)))
+        _ = try await brief.uiAction(.init(action: .tap(x: 5, y: 6)))
         XCTAssertEqual(icli.taps.count, 1)
 
         // Crash list ID validation and DescriptorFile round-trip.

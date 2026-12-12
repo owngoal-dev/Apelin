@@ -274,4 +274,65 @@ final class DistributionTests: XCTestCase {
         assertApelinError(.conflict, containing: "name already exists") { try check(422, #"{"message":"Repository creation failed.","errors":[{"message":"name already exists on this account"}]}"#) }
         assertApelinError(.unavailable) { try check(502, "<html>") }
     }
+
+    func testTemplateTargetsIrisinOnly() throws {
+        let generated = DistributionTemplate.files(
+            repository: "someone/packages",
+            sourceURL: "https://someone.github.io/packages/",
+            branch: "main",
+        )
+        let byPath = Dictionary(uniqueKeysWithValues: generated.map { ($0.path, $0.contents) })
+        let primaryTextPaths = [
+            "index.html",
+            "README.md",
+            "scripts/update-repository.sh",
+            DistributionTemplate.workflowPath,
+        ]
+        for path in primaryTextPaths {
+            XCTAssertNotNil(byPath[path], "missing generated file \(path)")
+        }
+
+        let schemeRegex = try NSRegularExpression(pattern: #"([A-Za-z][A-Za-z0-9+.-]*)://"#)
+        var nonWebSchemes: Set<String> = []
+        var textFilesChecked = 0
+
+        for file in generated {
+            guard let text = String(data: file.contents, encoding: .utf8) else { continue }
+            textFilesChecked += 1
+
+            let lowered = text.lowercased()
+            XCTAssertFalse(lowered.contains("zebra"), "\(file.path) must not reference Zebra")
+            XCTAssertFalse(lowered.contains("sileo://"), "\(file.path) must not contain sileo:// links")
+            XCTAssertFalse(lowered.contains("zbra://"), "\(file.path) must not contain zbra:// links")
+
+            if primaryTextPaths.contains(file.path) {
+                XCTAssertFalse(text.contains("Sileo"), "\(file.path) must not reference Sileo")
+            }
+
+            // Allow only standard APT repository metadata identifiers (`sileo-featured.json`, `SileoDepiction`).
+            let withoutProtocolIDs = text
+                .replacingOccurrences(of: "sileo-featured.json", with: "")
+                .replacingOccurrences(of: "SileoDepiction", with: "")
+            XCTAssertFalse(
+                withoutProtocolIDs.lowercased().contains("sileo"),
+                "\(file.path) must not reference Sileo outside APT metadata identifiers",
+            )
+
+            let fullRange = NSRange(text.startIndex..., in: text)
+            for match in schemeRegex.matches(in: text, range: fullRange) {
+                guard let schemeRange = Range(match.range(at: 1), in: text) else { continue }
+                let scheme = text[schemeRange].lowercased()
+                if scheme != "http", scheme != "https" {
+                    nonWebSchemes.insert(scheme)
+                    XCTAssertEqual(scheme, "irisin", "\(file.path) has non-Irisin package manager scheme \(scheme)://")
+                }
+            }
+        }
+
+        XCTAssertGreaterThanOrEqual(textFilesChecked, primaryTextPaths.count)
+        XCTAssertEqual(nonWebSchemes, ["irisin"])
+        XCTAssertTrue(try XCTUnwrap(String(data: XCTUnwrap(byPath["index.html"]), encoding: .utf8)).contains("irisin://repository/add?url="))
+        XCTAssertTrue(try XCTUnwrap(String(data: XCTUnwrap(byPath["scripts/update-repository.sh"]), encoding: .utf8)).contains("irisin://repository/add?url="))
+        XCTAssertTrue(try XCTUnwrap(String(data: XCTUnwrap(byPath["README.md"]), encoding: .utf8)).contains("Irisin"))
+    }
 }

@@ -48,7 +48,8 @@ SWIFT_INCLUDE_PATHS = $(inherited) $(SRCROOT)/Shared/XPCShim
 // have no user-facing text, so for them it costs a few empty .stringsdata
 // files and changes nothing they ship. Swift extracts `String(localized:)`
 // and `LocalizationValue` keys into .stringsdata, which Xcode merges into
-// Apelin/Resources/Localizable.xcstrings (the manual discipline, AGENTS.md
-// ▸ Strings).
+// Apelin/Resources/Localizable.xcstrings (the manual discipline:
+// a key Xcode cannot see stays `manual`; Scripts/check-strings.py refuses
+// `stale`).
 SWIFT_EMIT_LOC_STRINGS = YES
 LOCALIZATION_PREFERS_STRING_CATALOGS = YES

@@ -3,8 +3,8 @@
 
 Usage: make-replay-fixtures.py <capture> [--out <dir>]
 
-<capture> holds out/*.jsonl (the console's output, Documents/Console.md ▸
-Output) and scripts/*.json (the scripts that wrote them; each run names its
+<capture> holds out/*.jsonl (the console's output, as
+ConsoleRunner writes it) and scripts/*.json (the scripts that wrote them; each run names its
 script in `run.start`). The fixtures are written to --out, by default
 Packages/ApelinKit/Sources/ApelinReplay/Fixtures beside this repository:
 

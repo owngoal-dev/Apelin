@@ -434,6 +434,7 @@ actor InstallBridge {
             if await registry.record(taskID)?.state.isTerminal == true {
                 throw ApelinError(.cancelled, "the task ended")
             }
+            // sleep-cancellation: poll loop checks registry terminal state above, not Swift task cancellation
             try? await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
         }
     }
@@ -455,6 +456,7 @@ actor InstallBridge {
         while true {
             do { return try await body() }
             catch let error as InstallServiceError where error.isTransient && Date().timeIntervalSince(start) < grace {
+                // sleep-cancellation: bounded transient-error retry backoff within grace duration
                 try? await Task.sleep(nanoseconds: retryNanos)
             }
         }

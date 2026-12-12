@@ -78,6 +78,7 @@ enum RepositoryImporter {
                     do { for try await _ in service.events(of: clone) {} } catch {}
                     return true
                 }
+                // sleep-cancellation: TaskGroup timeout racer; group.cancelAll() only runs after a winner is picked
                 group.addTask { try? await Task.sleep(for: discardWait); return false }
                 let first = await group.next() ?? false
                 group.cancelAll()

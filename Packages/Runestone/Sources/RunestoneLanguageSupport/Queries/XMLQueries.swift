@@ -1,4 +1,4 @@
-// tree-sitter-xml's XML highlights, predicates and the tag capture adapted; README.md says how, kept as literals so
+// tree-sitter-xml's XML highlights, predicates and the tag capture adapted, kept as literals so
 // the package ships no resource bundle for them.
 
 extension RunestoneQueries {

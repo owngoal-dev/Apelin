@@ -1,6 +1,8 @@
 import CryptoKit
 import Foundation
 
+/// Apple's software update catalogue. Its `Digest` is the SHA-1 of a package's compressed xar table of contents, which in turn
+/// names the payload's checksum; xar's RSA chain is not checked, so the catalogue's authenticity rests on HTTPS.
 public struct ToolchainCatalog: Sendable {
     public static let appleCatalog = URL(string: "https://swscan.apple.com/content/catalogs/others/index-27-26-15-14-13-12-10.16-10.15-10.14-10.13-10.12-10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog")!
     public let url: URL

@@ -6,6 +6,12 @@ Usage: check-rpath-dependencies.py <package root> <install prefix>
 import os, subprocess, sys
 
 FLOOR_LIBRARIES = {}  # {system_rpath: {lib_name}} shipped on every iOS >= deployment floor
+MUST_WEAK_LINK = {
+    "ActivityKit.framework/ActivityKit": (
+        "ActivityKit requires iOS 16.2+ while Apelin deploys to iOS 16.0; "
+        "link with -weak_framework ActivityKit (LC_LOAD_WEAK_DYLIB) instead of strong LC_LOAD_DYLIB"
+    ),
+}
 MACHO_MAGICS = {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
 LOAD_COMMANDS = {"LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB", "LC_LOAD_UPWARD_DYLIB"}
 
@@ -49,6 +55,30 @@ def resolve(tpl, image, root, prefix):
     return None
 
 
+def check_image_deps(shown, deps, rpaths, image, root, prefix):
+    failures = []
+    for name, weak in deps:
+        if weak:
+            continue
+        for suffix, why in MUST_WEAK_LINK.items():
+            if name == suffix or name.endswith("/" + suffix):
+                failures.append(f"{shown}: strongly links {name} (not LC_LOAD_WEAK_DYLIB) — {why}")
+        if name.startswith("@rpath/"):
+            leaf = name[7:]
+            ok = any(
+                os.path.isfile(os.path.join(st, leaf)) if (st := resolve(rp, image, root, prefix)) is not None
+                else leaf in FLOOR_LIBRARIES.get(rp.rstrip("/"), set())
+                for rp in rpaths
+            )
+            if not ok:
+                failures.append(f"{shown}: {name} resolves through none of its rpaths {rpaths or '(none)'}")
+        elif name.startswith(("@executable_path", "@loader_path")):
+            st = resolve(name, image, root, prefix)
+            if st is None or not os.path.isfile(st):
+                failures.append(f"{shown}: {name} is not in the package")
+    return failures
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit("Usage: check-rpath-dependencies.py <package root> <install prefix>")
@@ -62,21 +92,7 @@ def main():
             checked += 1
             deps, rpaths = load_commands(image)
             shown = os.path.relpath(image, root)
-            for name, weak in deps:
-                if weak: continue
-                if name.startswith("@rpath/"):
-                    leaf = name[7:]
-                    ok = any(
-                        os.path.isfile(os.path.join(st, leaf)) if (st := resolve(rp, image, root, prefix)) is not None
-                        else leaf in FLOOR_LIBRARIES.get(rp.rstrip("/"), set())
-                        for rp in rpaths
-                    )
-                    if not ok:
-                        failures.append(f"{shown}: {name} resolves through none of its rpaths {rpaths or '(none)'}")
-                elif name.startswith(("@executable_path", "@loader_path")):
-                    st = resolve(name, image, root, prefix)
-                    if st is None or not os.path.isfile(st):
-                        failures.append(f"{shown}: {name} is not in the package")
+            failures += check_image_deps(shown, deps, rpaths, image, root, prefix)
     if checked == 0:
         sys.exit("error: check-rpath-dependencies: no Mach-O under " + root)
     for f in failures:

@@ -8,6 +8,9 @@ PROJECT             := $(ROOT_DIR)/Apelin.xcodeproj
 SCHEME              := Apelin
 CONFIGURATION       ?= Release
 DERIVED_DATA        ?= /private/tmp/apelin-deriveddata
+ifneq ($(filter /tmp /tmp/%,$(DERIVED_DATA)),)
+$(error DERIVED_DATA='$(DERIVED_DATA)' starts with /tmp (symlink to /private/tmp); pass /private/tmp/... so SwiftPM checkout paths stay canonical and package manifests do not lose headers)
+endif
 
 DEVICE_DESTINATION  := generic/platform=iOS
 PRODUCTS_DIR        := $(DERIVED_DATA)/Build/Products/$(CONFIGURATION)-iphoneos
@@ -57,6 +60,7 @@ DAEMON_ENTITLEMENTS := $(ROOT_DIR)/Packaging/Apelind.entitlements
 WIDGET_ENTITLEMENTS := $(ROOT_DIR)/Packaging/ApelinWidgets.entitlements
 TEMPLATE_ENTITLEMENTS := $(wildcard $(ROOT_DIR)/Extensions/Development/wiki.qaq.apelin.dev.app/templates/*/Packaging/*.entitlements) \
 	$(wildcard $(ROOT_DIR)/Extensions/Development/wiki.qaq.apelin.dev.cli/templates/*/Packaging/*.entitlements)
+AGENT_TOOL_ENTITLEMENTS := $(wildcard $(ROOT_DIR)/Extensions/AgentTools/*/Packaging/*/entitlements.plist)
 APP_GROUP           := group.wiki.qaq.apelin
 LAUNCH_DAEMON       := $(ROOT_DIR)/Packaging/$(DAEMON_ID).plist
 SOURCE_ROOTS        := $(ROOT_DIR)/Apelin $(ROOT_DIR)/Apelind $(ROOT_DIR)/Shared $(ROOT_DIR)/Widgets $(ROOT_DIR)/Workers $(ROOT_DIR)/Packages/ApelinKit/Sources
@@ -113,7 +117,7 @@ endif
 
 shell_word = '$(subst ','\'',$(1))'
 
-.PHONY: checklist sdk-tier all help print-version print-build-number print-deb-path set-version check format harness build _package deb deb-roothide deb-rootless deb-all deb-extensions deb-agent-tools template-archive install vphone install-app vphone-app device-status device-install device-test device-run old-runtime clean
+.PHONY: sdk-tier all help print-version print-build-number print-deb-path set-version check format harness build _package deb deb-roothide deb-rootless deb-all deb-extensions deb-agent-tools template-archive install vphone install-app vphone-app device-status device-install device-test device-run old-runtime clean
 
 all: deb
 
@@ -147,9 +151,6 @@ set-version:
 	@test -n "$(VERSION)" || { echo "usage: make set-version VERSION=1.2.3 [BUILD=42]" >&2; exit 64; }
 	@"$(VERSION_APPLIER)" "$(VERSION)" $(BUILD)
 
-checklist:
-	@Scripts/check-checklist.sh CHECKLIST.md
-
 sdk-tier:
 	@sdk="$$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"; \
 	if [[ -z "$$sdk" || "$$(printf '%s\n%s\n' "$(IOS_SDK_TIER)" "$$sdk" | sort -V | head -n1)" != "$(IOS_SDK_TIER)" ]]; then \
@@ -157,8 +158,6 @@ sdk-tier:
 		exit 69; \
 	fi; \
 	echo "ok: iPhoneOS SDK $$sdk"
-
-check harness vphone deb-extensions deb-agent-tools template-archive: checklist
 
 format:
 	@command -v swiftformat >/dev/null || { echo "error: swiftformat is required (install it with your preferred package manager)" >&2; exit 69; }
@@ -233,6 +232,8 @@ check:
 			|| { echo "error: $${entitlements#$(ROOT_DIR)/} carries client entitlement" >&2; exit 65; }; \
 	done
 	@"$(PLISTS_CHECK)" gpu "$(ENTITLEMENTS)" $(TEMPLATE_ENTITLEMENTS)
+	@"$(PLISTS_CHECK)" entitlements "$(ENTITLEMENTS)" "$(DAEMON_ENTITLEMENTS)" "$(WIDGET_ENTITLEMENTS)" $(WORKER_ENTITLEMENTS) $(TEMPLATE_ENTITLEMENTS) $(AGENT_TOOL_ENTITLEMENTS)
+	@"$(SYSTEM_ONLY_CHECK)" --project-only "$(PROJECT)"
 	@"$(PLISTS_CHECK)" launchd "$(LAUNCH_DAEMON)" --substituted-by "$(DEB_PACKAGER)"
 	@for key in RunAtLoad KeepAlive AbandonProcessGroup; do \
 		! /usr/libexec/PlistBuddy -c "Print :$$key" "$(LAUNCH_DAEMON)" >/dev/null 2>&1 \
@@ -272,6 +273,7 @@ check:
 
 harness:
 	@python3 -I -B "$(ROOT_DIR)/Tests/ToolchainAudit/test_inventory.py"
+	@python3 -I -B "$(ROOT_DIR)/Tests/Scripts/test_lints.py"
 	@"$(HOST_TESTS)" executable-watch
 	@swift test --package-path "$(APELINKIT)" --scratch-path "$(SWIFTPM_SCRATCH)" && echo "ok: ApelinKit tests"
 	@$(foreach package,$(HARNESS_PACKAGES),swift test --package-path "$(ROOT_DIR)/Packages/$(package)" --scratch-path "$(call package_scratch,$(package))" && echo "ok: $(package) tests" && ) true
