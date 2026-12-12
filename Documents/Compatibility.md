@@ -54,7 +54,6 @@ to emulate missing CPU instructions.
 Primary references: [Apple's iOS/iPadOS 16 device list](https://support.apple.com/en-tm/103267),
 [LLVM's Apple CPU feature definitions](https://github.com/llvm/llvm-project/blob/main/llvm/lib/Target/AArch64/AArch64Processors.td),
 and [XNU's feature sysctls in the iOS 16 generation](https://github.com/apple-oss-distributions/xnu/blob/xnu-8792.61.2/bsd/kern/kern_mib.c).
-Device evidence is kept in [Device-Validation](Research/Device-Validation.md).
 
 ## Swift Versions
 
@@ -169,30 +168,3 @@ available to current clients. The app's interface is unchanged.
   they do not claim a device run or establish the oldest possible OS.
 - `staticInstructionFeatures` is the whole-image inventory of selected ISA features, including guarded
   paths; use the component requirements to decide which operation is available.
-
-To inspect the table without a device or network request, run
-`apelin-toolchain-probe compatibility`. To review a new Apple package:
-
-1. Verify its source identity and digest, then prepare a static inventory with
-   the opt-in `StaticInventoryTests` test. Set `APELIN_STATIC_PACKAGE` to the
-   downloaded package, `APELIN_STATIC_VERSION` to its release, and
-   `APELIN_STATIC_WORKSPACE` to a new private output directory. The test uses
-   Apelin's own dependency selection, retains arm64 host images and never
-   executes or installs them.
-2. Run `Scripts/inspect-toolchain-imports.py <workspace>/host-images
-   --instructions --cpu apple-a12 --cpu apple-a13`. It verifies image digests,
-   lists strong/weak system imports, and compares full LLVM decodes. It builds a
-   small local helper using Xcode's LLVM C API to count instructions without
-   formatting huge disassembly files. The inspected code is never executed. A reference
-   decoder's unknown instruction or missing address is an incomplete audit,
-   never a pass. `--cpu` is repeatable; it also enables the instruction scan.
-3. Review missing instructions by component and path. Separately check system
-   imports, Swift ABI/OS-dependent behavior, linker stub formats, SDK headers,
-   Swift interfaces and macro plugins. Finding that the CPU can decode a
-   compiler does not prove that its runtime dependencies are available.
-4. Add the product and its evidence to the table. Preserve the actual verified
-   host/SDK history; do not replace it with a guessed minimum. A new compiler
-   or recipe still goes through setup's integrity and functional self-tests.
-5. Run `make check` and `make harness`. The harness also verifies the static
-   auditor against synthetic LRCPC, SHA3 and DotProd instructions, without
-   executing them.

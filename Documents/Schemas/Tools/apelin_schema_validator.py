@@ -1,4 +1,4 @@
-"""The JSON Schema validator apelin_schema runs (Documents/Schemas/README.md)."""
+"""The JSON Schema validator apelin_schema runs."""
 
 from __future__ import annotations
 

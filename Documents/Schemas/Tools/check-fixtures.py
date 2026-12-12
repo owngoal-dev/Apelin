@@ -10,7 +10,7 @@
   digest/<case>/                      the build and packaging digests of
                                       project/ equal expected.json, and the
                                       edits below move exactly the digests
-                                      README ▸ Approval digests says they move
+                                      listed with them
 
 --update rewrites digest/<case>/expected.json from the current rules; read
 the diff before committing it: a changed digest means every project's

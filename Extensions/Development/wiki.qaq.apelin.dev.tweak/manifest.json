@@ -118,7 +118,7 @@
         "Added: the ApelinLoaded <build id> and ApelinHooked markers confirm_loaded reads.",
         "Added: package.icon, this extension's icon on Apelin's Pages, written as the control's Icon so a package manager shows it beside the package.",
         "Dropped: the kill-switch file, the preferences reader and the helper daemon (other templates or later work), and the Mac-side scripts.",
-        "The hook target is the one Documents/Research/ApelinHello validated on the iOS 27 vphone."
+        "The hook target was validated on the iOS 27 vphone."
       ]
     },
     {

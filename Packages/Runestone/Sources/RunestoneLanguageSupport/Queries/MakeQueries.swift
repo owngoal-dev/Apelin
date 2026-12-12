@@ -1,4 +1,4 @@
-// tree-sitter-make's highlights (predicates adapted; README.md says how) and injections, kept as literals so
+// tree-sitter-make's highlights (`any-of?` written as `match?` alternations) and injections, kept as literals so
 // the package ships no resource bundle for them.
 
 extension RunestoneQueries {

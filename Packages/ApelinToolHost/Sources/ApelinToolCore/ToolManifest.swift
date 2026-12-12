@@ -38,6 +38,7 @@ public enum ToolRisk: String, Codable, Hashable, Sendable { case readOnly, write
 public struct ToolDescriptor: Codable, Hashable, Sendable {
     public var name, description: String
     public var parameters: JSONValue
+    /// Only the extension's own claim: no caller may skip an approval because of it.
     public var risk: ToolRisk
     public var timeoutSeconds: Double?
 

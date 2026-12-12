@@ -1,6 +1,6 @@
 {
   "about": [
-    "How Scripts/device.py runs each script in scripts/ on a vphone or a device, and the suites it runs them in. Documents/Console.md ▸ From the Mac says what each key means.",
+    "How Scripts/device.py runs each script in scripts/ on a vphone or a device, and the suites it runs them in. Scripts/device.py (SCRIPT_KEYS and its lint) defines each key.",
     "Every script in scripts/ has an entry; one that cannot run unattended says why under manual, and every other one is in regression."
   ],
   "scripts": {

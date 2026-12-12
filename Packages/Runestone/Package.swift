@@ -3,8 +3,9 @@
 import PackageDescription
 
 /// Runestone, vendored: simonbs/Runestone's text view, the Tree-sitter runtime,
-/// and only the grammars Apelin highlights. README.md says where each part
-/// came from, what changed, and how a grammar is added.
+/// and only the grammars Apelin highlights. Licenses/<name>/notice.json
+/// says where each part came from. A grammar is added with its upstream LICENSE, its queries
+/// and a RunestoneLanguage case; `make check` holds its ABI, predicates and notice.
 let grammars: [(name: String, cxx: Bool, exclude: [String])] = [
     ("TreeSitterBash", true, []),
     ("TreeSitterC", false, []),

@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-"""Inventory strong/weak system imports (and optional LLVM instruction decodes) in a research tree."""
+"""Inventory strong/weak system imports (and optional LLVM instruction decodes) in a research tree.
+
+Reviewing a new Apple Command Line Tools package, without ever running its binaries
+(`apelin-toolchain-probe compatibility` prints the table as it is):
+  1. Check the package's source and digest, then run the opt-in StaticInventoryTests (Packages/ApelinToolchain) with
+     APELIN_STATIC_PACKAGE, APELIN_STATIC_VERSION and APELIN_STATIC_WORKSPACE (a new private folder).
+  2. Run this script on <workspace>/host-images with --instructions --cpu apple-a12 --cpu apple-a13. An instruction or
+     address the reference decoder does not know is an incomplete audit, never a pass.
+  3. Review missing instructions by component, then system imports, Swift's ABI and OS-dependent behaviour, linker stub
+     formats, SDK headers, Swift interfaces and macro plugins: a CPU that decodes a compiler may still lack its libraries.
+  4. Add the product and its evidence to ApelinToolchain/Support.swift, with the hosts and SDKs that really ran.
+"""
 import argparse, collections, functools, hashlib, json, struct, subprocess, sys, tempfile
 from pathlib import Path
 

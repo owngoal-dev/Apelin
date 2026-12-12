@@ -7,8 +7,7 @@
 	System libraries only.
 
 	The logging keys: diagnosticd may still ask a root client for them
-	(Packages/ApelinDiagnostics/README.md, "Root log read"; unverified on
-	iOS). Nothing else — no UI, IOKit, task-port or storage key.
+	(unverified on iOS). Nothing else — no UI, IOKit, task-port or storage key.
 
 	Never `wiki.qaq.apelin.client` and never the Mach-lookup of
 	`wiki.qaq.apelin.service`: a worker reaches the session host only

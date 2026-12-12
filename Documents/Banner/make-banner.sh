@@ -2,7 +2,12 @@
 # Makes the README and package banner, Documents/screenshots.jpg, from
 # Template.fig: builds the app for an iPhone simulator, fills it with the demo
 # conversations in demo-data.py, takes a screenshot of each, puts them into the
-# template's slots (Banner.fig) and renders the frame. README.md says more.
+# template's slots (Banner.fig) and renders the frame. Never draw the banner by
+# hand: change demo-data.py or CHATS and run this again.
+#
+# Template.fig is Apptisan's FlowDown banner with its slots renamed
+# (Screenshot 1 to Screenshot 6 and Icon; a name may appear more than once) and
+# the Icon slot's corners at 22.37 %, the iOS icon mask.
 #
 #   Documents/Banner/make-banner.sh            # the "iPhone 18 Pro" simulator
 #   SIMULATOR=<name or UDID> Documents/Banner/make-banner.sh

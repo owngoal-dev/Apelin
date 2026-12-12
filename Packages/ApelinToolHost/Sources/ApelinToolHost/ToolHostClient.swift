@@ -33,6 +33,7 @@ public struct ToolExtensionHello: Hashable, Sendable {
 }
 
 /// Host-side manager for one extension process: spawns, negotiates `hello`, queues/cancels calls, and maps failures to `ToolCallOutcome`.
+/// Passing files as descriptors is a convenience, not a sandbox: a hostile extension still runs with mobile's access.
 public final class ToolHostClient: @unchecked Sendable {
     public struct Configuration: Sendable {
         public var executable: String

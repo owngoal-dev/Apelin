@@ -117,7 +117,7 @@ endif
 
 shell_word = '$(subst ','\'',$(1))'
 
-.PHONY: checklist sdk-tier all help print-version print-build-number print-deb-path set-version check format harness build _package deb deb-roothide deb-rootless deb-all deb-extensions deb-agent-tools template-archive install vphone install-app vphone-app device-status device-install device-test device-run old-runtime clean
+.PHONY: sdk-tier all help print-version print-build-number print-deb-path set-version check format harness build _package deb deb-roothide deb-rootless deb-all deb-extensions deb-agent-tools template-archive install vphone install-app vphone-app device-status device-install device-test device-run old-runtime clean
 
 all: deb
 
@@ -151,9 +151,6 @@ set-version:
 	@test -n "$(VERSION)" || { echo "usage: make set-version VERSION=1.2.3 [BUILD=42]" >&2; exit 64; }
 	@"$(VERSION_APPLIER)" "$(VERSION)" $(BUILD)
 
-checklist:
-	@Scripts/check-checklist.sh CHECKLIST.md
-
 sdk-tier:
 	@sdk="$$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"; \
 	if [[ -z "$$sdk" || "$$(printf '%s\n%s\n' "$(IOS_SDK_TIER)" "$$sdk" | sort -V | head -n1)" != "$(IOS_SDK_TIER)" ]]; then \
@@ -161,8 +158,6 @@ sdk-tier:
 		exit 69; \
 	fi; \
 	echo "ok: iPhoneOS SDK $$sdk"
-
-check harness vphone deb-extensions deb-agent-tools template-archive: checklist
 
 format:
 	@command -v swiftformat >/dev/null || { echo "error: swiftformat is required (install it with your preferred package manager)" >&2; exit 69; }
