@@ -1,6 +1,6 @@
 {
   "name": "zig-objc (in libghostty)",
   "url": "https://github.com/mitchellh/zig-objc",
-  "version": "c8de82ff8028",
-  "note": "Compiled into libghostty.a (ghostty 1e9e14af5df1 as built into libghostty-spm 2.2.2026101502 (GhosttyKit.xcframework upstream.1e9e14af5df1-3)), a prebuilt static library with no license file of its own. Fetched from https://deps.files.ghostty.org/zig_objc-c8de82ff80281215ad92900866dab7103a8efa8b.tar.gz -> LICENSE."
+  "version": "3352c12a868f",
+  "note": "Compiled into libghostty.a (ghostty e92100b9874c as built into libghostty-spm 2.2.2026120701 (GhosttyKit.xcframework upstream.e92100b9874c)), a prebuilt static library with no license file of its own. Fetched from https://deps.files.ghostty.org/zig_objc-3352c12a868f8787ab71bf2ca6eab9fcfb635c52.tar.gz -> LICENSE."
 }

@@ -1206,7 +1206,7 @@
 			repositoryURL = "https://github.com/Lakr233/ListViewKit";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 4.6.1;
+				minimumVersion = 4.12.0;
 			};
 		};
 		A20000000000000000000003 /* XCRemoteSwiftPackageReference "Litext" */ = {
@@ -1214,7 +1214,7 @@
 			repositoryURL = "https://github.com/Lakr233/Litext";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 3.6.5;
+				minimumVersion = 3.8.1;
 			};
 		};
 		A20000000000000000000004 /* XCRemoteSwiftPackageReference "MarkdownView" */ = {
@@ -1222,7 +1222,7 @@
 			repositoryURL = "https://github.com/Lakr233/MarkdownView";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 4.8.5;
+				minimumVersion = 4.9.1;
 			};
 		};
 		A20000000000000000000006 /* XCRemoteSwiftPackageReference "libghostty-spm" */ = {
@@ -1230,7 +1230,7 @@
 			repositoryURL = "https://github.com/Lakr233/libghostty-spm";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 2.2.2026101502;
+				minimumVersion = 2.2.2026120701;
 			};
 		};
 		A30000000000000000000001 /* XCRemoteSwiftPackageReference "SPIndicator" */ = {
@@ -1246,7 +1246,7 @@
 			repositoryURL = "https://github.com/Lakr233/AlertController";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 3.0.0;
+				minimumVersion = 3.0.1;
 			};
 		};
 		A30000000000000000000003 /* XCRemoteSwiftPackageReference "Then" */ = {
