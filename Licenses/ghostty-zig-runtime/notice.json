@@ -1,6 +1,6 @@
 {
   "name": "Zig runtime (in libghostty)",
   "url": "https://codeberg.org/ziglang/zig",
-  "version": "0.16.0",
-  "note": "Compiled into libghostty.a (ghostty 1e9e14af5df1 as built into libghostty-spm 2.2.2026101502 (GhosttyKit.xcframework upstream.1e9e14af5df1-3)), a prebuilt static library with no license file of its own. Fetched from https://codeberg.org/ziglang/zig/raw/tag/0.16.0/LICENSE. compiler_rt and the standard library code Zig compiles into libghostty."
+  "version": "0.17.1",
+  "note": "Compiled into libghostty.a (ghostty e92100b9874c as built into libghostty-spm 2.2.2026120701 (GhosttyKit.xcframework upstream.e92100b9874c)), a prebuilt static library with no license file of its own. Fetched from https://codeberg.org/ziglang/zig/raw/tag/0.17.1/LICENSE. compiler_rt and the standard library code Zig compiles into libghostty."
 }
