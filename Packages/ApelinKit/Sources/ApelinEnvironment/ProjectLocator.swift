@@ -42,6 +42,18 @@ public struct ProjectLocator: Sendable {
         throw ApelinError(.notFound, "no project \(projectID.debugDescription)")
     }
 
+    /// Finds a project, or the workspace of a chat that belongs to none (`temporary:<uuid>`).
+    public func workspace(_ id: String) throws -> Project {
+        let prefix = "temporary:"
+        guard id.hasPrefix(prefix) else { return try locate(id) }
+        let name = String(id.dropFirst(prefix.count))
+        guard UUID(uuidString: name) != nil,
+              let folder = CanonicalPath.resolve(layout.data.root.appendingPathComponent("Temporary").path),
+              let workspace = project(named: name, under: folder)
+        else { throw ApelinError(.notFound, "this chat's workspace no longer exists") }
+        return workspace
+    }
+
     /// Returns the folder URL for a new project; refuses invalid or existing names.
     public func newProjectRoot(named name: String) throws -> URL {
         if let problem = ProjectName.validate(name) {
@@ -82,7 +94,8 @@ public struct ProjectLocator: Sendable {
                 return path
             }
             let parent = candidate.deletingLastPathComponent()
-            guard parent.path != candidate.path, CanonicalPath.isCanonical(parent.standardizedFileURL.path, inside: project.root.path) else { return path }
+            // Compared as written: standardizing drops `/private`, which ended this walk before the link check.
+            guard parent.path != candidate.path, CanonicalPath.isCanonical(parent.path, inside: project.root.path) else { return path }
             candidate = parent
         }
     }

@@ -40,6 +40,16 @@
         {"root": "! killall -0 apelin-disassembler 2>/dev/null"}
       ]
     },
+    "archive-extract": {
+      "before": [
+        {"removeProject": "Archive Check"},
+        {"mobile": "cd \"$DATA/Projects\" && mkdir -p 'Archive Check/Attachments' 'Archive Check/src/.git' && cd 'Archive Check' && echo 'UEsDBBQAAAgIAAAAIVwA3FK4FgAAABQAAAARAAAA6LWE5paZL+ivtOaYji50eHQrzStITM5OTVFIK8rPVUhUqMos4AIAUEsBAhQDFAAACAgAAAAhXADcUrgWAAAAFAAAABEAAAAAAAAAAAAAAKQBAAAAAOi1hOaWmS/or7TmmI4udHh0UEsFBgAAAAABAAEAPwAAAEUAAAAAAA==' | base64 -d > Attachments/zip && echo 'from a tar' > src/a.txt && echo 'left out' > src/.git/config && tar -czf Attachments/tar src && echo 'not an archive' > notes.txt"}
+      ],
+      "verify": [
+        {"mobile": "cd \"$DATA/Projects/Archive Check/Unpacked\" && grep -qx 'unpacked from a zip' 'zip/资料/说明.txt' && grep -qx 'from a tar' tar/src/a.txt && test ! -e tar/src/.git && test ! -e notes && test ! -e '../../Archive Check Outside'"}
+      ],
+      "after": [{"removeProject": "Archive Check"}]
+    },
     "i2-git": {
       "before": [{"removeProject": "I2GitCheck"}]
     },
@@ -194,7 +204,7 @@
     "transfer": ["transfer", "transfer-project"],
     "regression": [
       "hello", "terminal", "logs", "diagnostics", "i3-image-check-refused", "i1-smoke",
-      "i5-log-continuity", "tool-host", "i6-tool-attachments", "i2-git", "i2-git-commit", "i2-git-remote",
+      "i5-log-continuity", "tool-host", "i6-tool-attachments", "archive-extract", "i2-git", "i2-git-commit", "i2-git-remote",
       "distribution", "i2-sdk-import", "environment", "transfer", "t1-toolchain-setup", "files", "i3-chain", "project-build-install",
       "transfer-project", "resume", "r1-resume-build", "r1-resume-sdk-import", "t6-toolchain-beside", "t2-toolchain-remove", "r2-resume-toolchain",
       "accounts", "a3-endpoint-beside"
