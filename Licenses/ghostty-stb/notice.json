@@ -2,5 +2,5 @@
   "name": "stb_image and stb_image_resize (in libghostty)",
   "url": "https://github.com/nothings/stb",
   "version": "2.28 / 0.97",
-  "note": "Compiled into libghostty.a (ghostty 1e9e14af5df1 as built into libghostty-spm 2.2.2026101502 (GhosttyKit.xcframework upstream.1e9e14af5df1-3)), a prebuilt static library with no license file of its own. Fetched from https://raw.githubusercontent.com/ghostty-org/ghostty/1e9e14af5df14211892f5fc15fd21a49c7d94868/src/stb/stb_image.h and stb_image_resize.h (license section at end of each file)."
+  "note": "Compiled into libghostty.a (ghostty e92100b9874c as built into libghostty-spm 2.2.2026120701 (GhosttyKit.xcframework upstream.e92100b9874c)), a prebuilt static library with no license file of its own. Fetched from https://raw.githubusercontent.com/ghostty-org/ghostty/e92100b9874c33aa8a1d6b27304a19758ca42e04/src/stb/stb_image.h and stb_image_resize.h (license section at end of each file)."
 }

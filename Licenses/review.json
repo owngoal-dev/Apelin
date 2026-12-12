@@ -1,8 +1,8 @@
 {
   "binaryRevisions": {
-    "libarchive.xcframework": "82687c75e530917b7fbeb15cd5f9369524637155",
+    "libarchive.xcframework": "8ad2cac40f705d2b8b03311c3c3714b0a50d15ce",
     "libgit2.xcframework": "983a47947dae35495cf367cf0bf7811ae59699e2",
-    "libghostty-spm": "42bacd1339f323a693ddbca779295f4f77e5a697"
+    "libghostty-spm": "54ceb7386c124b215b90793d21d7157bfac7e797"
   },
   "excludedPaths": {
     "libpng": [
@@ -139,6 +139,10 @@
     "swift-system/LICENSE.txt": {
       "sha256": "770af8291f708538d8ff885a0bbc4e045cd700531741c4f99528d435c14d7f55",
       "license": "Apache-2.0 with Runtime Library Exception"
+    },
+    "swift-system/Sources/CSystem/include/LICENSE-liburing.txt": {
+      "sha256": "2ec12f7934cdfce25ff72b0557738989d79fc7a496d1cf9b2d3f9464fd61edbe",
+      "license": "MIT"
     },
     "zlib/LICENSE": {
       "sha256": "0f854f426019c475697e17f1b0fa638270f6e700bc756d9bfe50d17268bd3281",
@@ -477,9 +481,9 @@
     "vendored/ghostty-z2d": {
       "sha256": "917b6d821ab1ea02678c5b504e325c3eee244c8d7fdf2fc892ec65039dfb164d",
       "package": "libghostty-spm",
-      "revision": "42bacd1339f323a693ddbca779295f4f77e5a697",
+      "revision": "54ceb7386c124b215b90793d21d7157bfac7e797",
       "accepted": "owner, 2026-10-17",
-      "reason": "z2d (0.12.1, 7dbae85c8178) is MPL-2.0, unmodified, and statically linked into the app only, inside libghostty.a. The GPL-family wording in its text is only MPL-2.0 section 1.12's definition of Secondary License, not a licence it is offered under. The notice names the upstream repository and commit, which is where the Source Code Form is, as MPL-2.0 section 3.2 requires. See Licenses/Compatibility.md."
+      "reason": "z2d (0.13.2, 8787d71bac42) is MPL-2.0, unmodified, and statically linked into the app only, inside libghostty.a. The GPL-family wording in its text is only MPL-2.0 section 1.12's definition of Secondary License, not a licence it is offered under. The notice names the upstream repository and commit, which is where the Source Code Form is, as MPL-2.0 section 3.2 requires. See Licenses/Compatibility.md."
     }
   }
 }
