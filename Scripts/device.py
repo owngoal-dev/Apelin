@@ -87,7 +87,7 @@ def compare_versions(left, right):
 
 # MARK: Manifest & lint
 
-NEED = re.compile(r'^(!?)(package):([A-Za-z0-9.+-]+?)(?:(>=|<=|>>|<<|=)(\S+))?$|^(!?)(toolchain|installed-toolchain|sdk|sdk-source)$|^(project):(.+)$')
+NEED = re.compile(r'^(!?)(package):([A-Za-z0-9.+-]+?)(?:(>=|<=|>>|<<|=)(\S+))?$|^(!?)(toolchain|installed-toolchain|toolchain-in-use|sdk|sdk-source)$|^(project):(.+)$')
 VERSION_OPS = {'>=': lambda c: c >= 0, '<=': lambda c: c <= 0, '>>': lambda c: c > 0, '<<': lambda c: c < 0, '=': lambda c: c == 0}
 
 def load_manifest(): return json.loads(MANIFEST.read_text())
@@ -118,7 +118,7 @@ def need_met(need, facts):
         return False if ver is None else (True if not need['op'] else VERSION_OPS[need['op']](compare_versions(ver, need['version'])))
     checks = {
         'toolchain': bool(facts['toolchains']), 'installed-toolchain': any(t.get('installationID') for t in facts['toolchains']),
-        'sdk': bool(facts['sdks']), 'sdk-source': bool(facts['sdks']) or 'iPhoneOS.sdk' in facts['inbox'],
+        'toolchain-in-use': bool(facts['toolchainProjects']), 'sdk': bool(facts['sdks']), 'sdk-source': bool(facts['sdks']) or 'iPhoneOS.sdk' in facts['inbox'],
         'project': need.get('name') in facts['projects'],
     }
     if kind not in checks: raise HarnessError(f'unknown need {kind}')
@@ -294,6 +294,7 @@ sec root; d=$(dpkg -L wiki.qaq.apelin 2>/dev/null | grep '/usr/libexec/apelind$'
 sec app; dpkg -L wiki.qaq.apelin 2>/dev/null | grep '/Applications/Apelin.app$' | head -1
 sec packages; dpkg-query -W -f='${db:Status-Abbrev}\t${Package}\t${Version}\t${Provides}\n' 2>/dev/null | grep '^ii'
 sec toolchains; cat "$data/Environment/Toolchains/registry.json" 2>/dev/null
+sec toolchain-projects; grep -l '"toolchain"' "$data"/Projects/*/apelin-project.json 2>/dev/null
 for k in "sdks:SDKs" "sdk-records:SDKs/.registry" "inbox:inbox" "projects:Projects" "running:console/running"; do sec "${k%%:*}"; ls -A "$data/${k#*:}" 2>/dev/null; done
 sec console; for f in inbox running done out; do printf '%s %s\n' "$f" "$(ls -A "$data/console/$f" 2>/dev/null | grep -c '\.json')"; done
 sec running-app; killall -0 Apelin 2>/dev/null && echo yes; sec uname; uname -srm''', timeout=60)
@@ -316,6 +317,7 @@ sec running-app; killall -0 Apelin 2>/dev/null && echo yes; sec uname; uname -sr
             'toolchains': registry.get('toolchains', []) if isinstance(registry, dict) else [],
             'sdks': sorted(sdk_recs), 'orphanSDKs': sorted(n for n in sec.get('sdks', []) if n and not n.startswith('.') and n not in sdk_recs),
             'inbox': [n for n in sec.get('inbox', []) if n], 'projects': [n for n in sec.get('projects', []) if n],
+            'toolchainProjects': [Path(n).parent.name for n in sec.get('toolchain-projects', []) if n],
             'console': {f: int(c or 0) for l in sec.get('console', []) for f, _, c in [l.partition(' ')]},
             'running': [n for n in sec.get('running', []) if n.endswith('.json')],
             'appRunning': one('running-app') == 'yes', 'uname': one('uname'),
@@ -425,6 +427,9 @@ class Run:
         target = self.target; target.gather(); facts = target.require_apelin()
         say(Style.bold(f'▸ {self.name}') + Style.dim(f'  {target.describe()}'))
         if self.entry.get('manual') and not self.options.explicit: return self.done('SKIP', f'manual: {self.entry["manual"]}')
+        # A project this script removes first does not hold a toolchain.
+        removed = {a['removeProject'] for a in self.entry.get('before', []) if 'removeProject' in a}
+        facts['toolchainProjects'] = [p for p in facts['toolchainProjects'] if p not in removed]
         if not self.options.force and (unmet := unmet_needs(self.entry.get('needs', []), facts)): return self.done('SKIP', 'needs ' + ', '.join(unmet))
         if facts['orphanSDKs'] and not self.options.force:
             raise HarnessError(f'{", ".join(f"SDKs/{n}" for n in facts["orphanSDKs"])} has no record, and apelin-environment deletes every unregistered folder in SDKs/ when it starts (SDKStore.sweepOrphans). '
@@ -435,8 +440,10 @@ class Run:
         tag = f'dh{int(time.time())}-{self.path.stem}.json'
         try:
             self.start_hooks(tag)
+            # Closed first: an app still open could claim the script, then be closed with the run half done.
+            if target.app_running(): target.stop_app(force=True)
             target.run(f'mkdir -p "$DATA/console/inbox" && cat > "$DATA/console/inbox/.{tag}" && mv "$DATA/console/inbox/.{tag}" "$DATA/console/inbox/{tag}"', stdin=self.path.read_bytes())
-            self.started = time.time(); target.open_app(fresh=True); self.find_run(tag); self.follow()
+            self.started = time.time(); target.open_app(); self.find_run(tag); self.follow()
         finally:
             hook_reports = self.finish_hooks(); self.save()
         for hook, log in hook_reports:

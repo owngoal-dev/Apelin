@@ -109,7 +109,8 @@
       "expectOutput": [{"line": "run.resumed", "min": 2}]
     },
     "t2-toolchain-remove": {
-      "needs": ["installed-toolchain"],
+      "needs": ["installed-toolchain", "!toolchain-in-use"],
+      "note": "Apelin refuses to remove a toolchain that a project is set to, so a device with such projects skips this",
       "before": [
         {"removeProject": "Hello"},
         {"removeProject": "I3 Chain Tweak"},
@@ -168,9 +169,9 @@
       "after": [{"mobile": "rm -rf \"${DATA:?}/Exports\""}]
     },
     "transfer-project": {
-      "needs": ["project:I3 Chain Tweak"],
-      "before": [{"removeProject": "Transfer Copy"}],
-      "after": [{"removeProject": "Transfer Copy"}, {"mobile": "rm -rf \"${DATA:?}/Exports\""}]
+      "needs": ["toolchain", "sdk", "package:wiki.qaq.apelin.dev.tweak"],
+      "before": [{"removeProject": "Transfer Original"}, {"removeProject": "Transfer Copy"}],
+      "after": [{"removeProject": "Transfer Original"}, {"removeProject": "Transfer Copy"}, {"mobile": "rm -rf \"${DATA:?}/Exports\""}]
     },
     "transfer-toolchain": {
       "needs": ["installed-toolchain"],

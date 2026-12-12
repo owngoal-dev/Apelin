@@ -75,4 +75,45 @@ struct RuntimeBrandTests {
             #expect(try !matchesToolchainDigest(file, expected: sha256(f.data)))
         }
     }
+
+    /// What a device that signs installed libraries again leaves behind.
+    private func resigned(_ data: Data, named name: String, in dir: URL) throws -> Data {
+        let file = dir.appendingPathComponent(name)
+        try data.write(to: file)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        process.arguments = ["--force", "--sign", "-", "--pagesize", "4096", "--identifier", name, file.path]
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+        return try Data(contentsOf: file)
+    }
+
+    @Test(arguments: ["Fixture.dylib", "FixtureBundle"])
+    func `accepts a library signed again and nothing else`(name: String) throws {
+        try withTempDir { dir in
+            var image = try MachOImage(Data(contentsOf: fixture("input/" + name)))
+            let original = try image.signed(identifier: name), changed = try resigned(original, named: name, in: dir)
+            let file = dir.appendingPathComponent(name)
+            #expect(try changed != original && matchesToolchainDigest(file, expected: sha256(original)))
+
+            let code = try MachOImage(changed).firstContent
+            var broken = changed
+            broken[code] ^= 1
+            try broken.write(to: file)
+            #expect(try !matchesToolchainDigest(file, expected: sha256(original)), "the signature no longer seals the content")
+            _ = try resigned(broken, named: name, in: dir)
+            #expect(try !matchesToolchainDigest(file, expected: sha256(original)), "sealed again, but the content differs")
+        }
+    }
+
+    @Test func `refuses an executable signed again`() throws {
+        try withTempDir { dir in
+            var image = try MachOImage(Data(contentsOf: fixture("input/FixtureCodesigned")))
+            let original = try image.signed(identifier: "tool")
+            _ = try resigned(original, named: "tool", in: dir)
+            #expect(try !matchesToolchainDigest(dir.appendingPathComponent("tool"), expected: sha256(original)))
+        }
+    }
 }
