@@ -1,6 +1,7 @@
 {
   "name": "i2-git-commit",
   "steps": [
+    {"op": "gitAuthorSet", "request": {"authorName": "Apelin Console", "authorEmail": "console@apelin.invalid"}},
     {"op": "gitStatus", "request": {"projectID": "I2GitCheck"}, "label": "status"},
     {"op": "expect", "request": {"step": "status", "path": "response.entries.0.path", "equals": "i2-note.txt"}},
     {"op": "expect", "request": {"step": "status", "path": "response.entries.0.worktree", "equals": "?"}},

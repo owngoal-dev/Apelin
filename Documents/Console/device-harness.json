@@ -59,8 +59,14 @@
     },
     "i2-git-commit": {
       "needs": ["project:I2GitCheck"],
-      "before": [{"mobile": "echo 'a note from the device harness' > \"$DATA/Projects/I2GitCheck/i2-note.txt\""}],
-      "after": [{"removeProject": "I2GitCheck"}]
+      "before": [
+        {"mobile": "echo 'a note from the device harness' > \"$DATA/Projects/I2GitCheck/i2-note.txt\""},
+        {"mobile": "cp \"$DATA/Settings/git.json\" \"$DATA/Settings/git.json.harness\" 2>/dev/null || true"}
+      ],
+      "after": [
+        {"removeProject": "I2GitCheck"},
+        {"mobile": "if [ -f \"$DATA/Settings/git.json.harness\" ]; then mv \"$DATA/Settings/git.json.harness\" \"$DATA/Settings/git.json\"; else rm -f \"$DATA/Settings/git.json\"; fi"}
+      ]
     },
     "environment": {
       "needs": ["sdk"],
