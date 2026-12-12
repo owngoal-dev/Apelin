@@ -1,20 +1,24 @@
 {
-  "name": "transfer-project: needs the I3 Chain Tweak project; exports it as an .apeproj, imports it back as Transfer Copy under a new project ID, and is refused a name already taken",
+  "name": "transfer-project: makes the Transfer Original project; exports it as an .apeproj, imports it back as Transfer Copy under a new project ID, and is refused a name already taken",
   "steps": [
     {"op": "hello"},
+    {"op": "projectCreate", "request": {
+      "templateID": "wiki.qaq.apelin.dev.tweak/objc-hook", "name": "Transfer Original",
+      "values": {"packageID": "local.apelin.transfer-original", "displayName": "Transfer Original"}
+    }},
     {"op": "transferExport", "label": "export", "timeoutSeconds": 600,
-     "request": {"kind": "project", "id": "I3 Chain Tweak", "createdBy": "Apelin console"}},
+     "request": {"kind": "project", "id": "Transfer Original", "createdBy": "Apelin console"}},
     {"op": "expect", "request": {"step": "export", "state": "succeeded"}},
-    {"op": "expect", "request": {"step": "export", "path": "lastEvent.payload.result.export.fileName", "equals": "I3 Chain Tweak.apeproj"}},
+    {"op": "expect", "request": {"step": "export", "path": "lastEvent.payload.result.export.fileName", "equals": "Transfer Original.apeproj"}},
 
     {"op": "transferInspect", "label": "inspect",
      "request": {"source": {"exported": {"path": "${export.lastEvent.payload.result.export.exportedPath}"}}}},
     {"op": "expect", "request": {"step": "inspect", "path": "response.summary.kind", "equals": "project"}},
     {"op": "expect", "request": {"step": "inspect", "path": "response.importable", "equals": true}},
-    {"op": "expect", "request": {"step": "inspect", "path": "response.suggestedName", "equals": "I3 Chain Tweak 2"}},
+    {"op": "expect", "request": {"step": "inspect", "path": "response.suggestedName", "equals": "Transfer Original 2"}},
 
     {"op": "transferImport", "label": "taken", "allowError": true,
-     "request": {"source": {"exported": {"path": "${export.lastEvent.payload.result.export.exportedPath}"}}, "kind": "project", "projectName": "I3 Chain Tweak"}},
+     "request": {"source": {"exported": {"path": "${export.lastEvent.payload.result.export.exportedPath}"}}, "kind": "project", "projectName": "Transfer Original"}},
     {"op": "expect", "request": {"step": "taken", "errorCode": "conflict"}},
 
     {"op": "transferImport", "label": "copy", "timeoutSeconds": 600,
