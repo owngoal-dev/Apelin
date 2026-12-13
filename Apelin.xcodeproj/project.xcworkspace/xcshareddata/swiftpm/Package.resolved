@@ -65,15 +65,6 @@
       }
     },
     {
-      "identity" : "libghostty-spm",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Lakr233/libghostty-spm",
-      "state" : {
-        "revision" : "54ceb7386c124b215b90793d21d7157bfac7e797",
-        "version" : "2.2.2026120701"
-      }
-    },
-    {
       "identity" : "libgit2.xcframework",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Lakr233/libgit2.xcframework.git",

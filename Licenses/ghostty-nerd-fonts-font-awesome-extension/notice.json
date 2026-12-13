@@ -1,6 +1,0 @@
-{
-  "name": "Font Awesome Extension (glyphs in Symbols Nerd Font, in libghostty)",
-  "url": "https://github.com/AndreLZGava/font-awesome-extension",
-  "version": "1.0",
-  "note": "One of the glyph sets Nerd Fonts 3.4.0 assembles into Symbols Nerd Font, which libghostty.a embeds; listed in that release's license-audit.md. Text from AndreLZGava/font-awesome-extension (09d80249058e), LICENCE."
-}
