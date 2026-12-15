@@ -171,9 +171,10 @@ check:
 	@for script in "$(DEB_PACKAGER)" "$(VERSION_APPLIER)" "$(XCODEBUILD_WRAPPER)" "$(LICENSE_COLLECTOR)" \
 		"$(STRINGS_CHECK)" "$(SOURCES_CHECK)" "$(PLISTS_CHECK)" "$(RPATH_CHECK)" "$(SYSTEM_ONLY_CHECK)" \
 		"$(HOST_TESTS)" "$(SCHEMA_FIXTURES_CHECK)" "$(TEMPLATES_CHECK)" \
-		"$(EXTENSIONS_PACKAGER)" "$(AGENT_TOOLS_BUILDER)" "$(DEVICE_TOOL)"; do \
+		"$(EXTENSIONS_PACKAGER)" "$(AGENT_TOOLS_BUILDER)" "$(DEVICE_TOOL)" "$(ROOT_DIR)/Scripts/check-run-xcodebuild.sh"; do \
 		test -x "$$script" || { echo "error: $${script#$(ROOT_DIR)/} is not executable" >&2; exit 66; }; \
 	done
+	@"$(ROOT_DIR)/Scripts/check-run-xcodebuild.sh"
 	@for xcconfig in Version Base Development Release; do \
 		test -f "$(CONFIG_DIR)/$$xcconfig.xcconfig" || { echo "error: Configuration/$$xcconfig.xcconfig is missing" >&2; exit 66; }; \
 	done
