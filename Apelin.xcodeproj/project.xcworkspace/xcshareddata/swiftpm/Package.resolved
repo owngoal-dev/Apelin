@@ -123,8 +123,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Lakr233/MarkdownView",
       "state" : {
-        "revision" : "028d78bc11d66051d371b89d6c3e6774df3319e9",
-        "version" : "4.9.1"
+        "revision" : "336de8bc23767330cd751e2c6d8d20bb1fabe762",
+        "version" : "4.9.4"
       }
     },
     {

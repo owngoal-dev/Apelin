@@ -1215,7 +1215,7 @@
 			repositoryURL = "https://github.com/Lakr233/MarkdownView";
 			requirement = {
 				kind = upToNextMajorVersion;
-				minimumVersion = 4.9.1;
+				minimumVersion = 4.9.4;
 			};
 		};
 		A30000000000000000000001 /* XCRemoteSwiftPackageReference "SPIndicator" */ = {
