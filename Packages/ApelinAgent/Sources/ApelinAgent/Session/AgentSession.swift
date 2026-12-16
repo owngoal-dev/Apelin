@@ -794,6 +794,7 @@ actor AgentSession {
             switch block {
             case let .text(t): t.text
             case let .image(i): "[image \(i.mimeType)]"
+            case let .audio(a): "[audio \(a.mimeType)]"
             }
         }.joined(separator: "\n")
         let limit = 64 * 1024

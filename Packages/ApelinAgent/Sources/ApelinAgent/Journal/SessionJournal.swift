@@ -114,13 +114,14 @@ struct JournalRedaction: Sendable {
             switch block {
             case let .text(text): text.text
             case let .image(image): "[image \(image.mimeType)]"
+            case let .audio(audio): "[audio \(audio.mimeType)]"
             }
         }.joined(separator: "\n")
         return log.text(joined, limit: Self.resultBytes)
     }
 
     static func size(of result: AgentToolResult) -> String {
-        var bytes = 0, lines = 0, images = 0
+        var bytes = 0, lines = 0, images = 0, audioClips = 0
         for block in result.content {
             switch block {
             case let .text(text):
@@ -128,11 +129,13 @@ struct JournalRedaction: Sendable {
                 // Count trailing text without a newline as its own line.
                 lines += text.text.count(where: \.isNewline) + (text.text.last.map { $0.isNewline ? 0 : 1 } ?? 0)
             case .image: images += 1
+            case .audio: audioClips += 1
             }
         }
         let parts = [
-            bytes > 0 || images == 0 ? "\(LogRedaction.grouped(bytes)) bytes in \(LogRedaction.grouped(lines)) \(lines == 1 ? "line" : "lines")" : nil,
+            bytes > 0 || (images == 0 && audioClips == 0) ? "\(LogRedaction.grouped(bytes)) bytes in \(LogRedaction.grouped(lines)) \(lines == 1 ? "line" : "lines")" : nil,
             images > 0 ? "\(images) \(images == 1 ? "image" : "images")" : nil,
+            audioClips > 0 ? "\(audioClips) \(audioClips == 1 ? "audio clip" : "audio clips")" : nil,
         ].compactMap(\.self)
         return "\"\(parts.joined(separator: ", "))\""
     }

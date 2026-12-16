@@ -22,6 +22,7 @@ extension AgentProvider {
         case .kimiCoding: (String(localized: "Kimi For Coding"), "ProviderKimi", String(localized: "Sign in with your Kimi coding plan."))
         case .kimiCodingGlobal: (String(localized: "Kimi For Coding Global"), "ProviderKimi", String(localized: "Sign in with your kimi.ai coding plan."))
         case .xai: (String(localized: "Grok"), "ProviderGrok", String(localized: "Sign in with your SuperGrok or X Premium subscription."))
+        case .googleAIUltra: (String(localized: "Google AI Ultra"), "ProviderGoogleAI", String(localized: "Sign in with your Google AI Ultra plan."))
         case .zai: (String(localized: "Z.ai Coding Plan"), "ProviderZai", String(localized: "Sign in to Z.ai to get an API key for your GLM Coding Plan."))
         case .zaiCodingCN: (String(localized: "BigModel Coding Plan"), "ProviderBigModel", String(localized: "Sign in to bigmodel.cn to get an API key for your GLM Coding Plan."))
         case .openRouter: (String(localized: "OpenRouter"), "ProviderOpenRouter", String(localized: "Sign in to OpenRouter for a new key, or use a key you have."))
