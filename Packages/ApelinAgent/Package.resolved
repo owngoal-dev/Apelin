@@ -15,8 +15,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/yellowplushq/kwwk.git",
       "state" : {
-        "revision" : "2b7cf9cb5b45b6d7a8aeba851ecd15b84cdec593",
-        "version" : "0.1.164"
+        "revision" : "e22af6abae4538351ba0ed47de2e95c97b8e5ad9"
       }
     },
     {

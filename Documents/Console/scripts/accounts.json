@@ -11,9 +11,10 @@
     {"op": "expect", "request": {"step": "before", "path": "response.accounts.4.provider", "equals": "workBuddyAI"}},
     {"op": "expect", "request": {"step": "before", "path": "response.accounts.6.provider", "equals": "trae"}},
     {"op": "expect", "request": {"step": "before", "path": "response.accounts.8.provider", "equals": "raccoon"}},
-    {"op": "expect", "request": {"step": "before", "path": "response.accounts.12.provider", "equals": "openRouter"}},
-    {"op": "expect", "request": {"step": "before", "path": "response.accounts.12.alternativeMethods.0", "equals": "apiKey"}},
-    {"op": "expect", "request": {"step": "before", "path": "response.accounts.25.provider", "equals": "openAICompatible"}},
+    {"op": "expect", "request": {"step": "before", "path": "response.accounts.12.provider", "equals": "googleAIUltra"}},
+    {"op": "expect", "request": {"step": "before", "path": "response.accounts.13.provider", "equals": "openRouter"}},
+    {"op": "expect", "request": {"step": "before", "path": "response.accounts.13.alternativeMethods.0", "equals": "apiKey"}},
+    {"op": "expect", "request": {"step": "before", "path": "response.accounts.26.provider", "equals": "openAICompatible"}},
 
     {"op": "agentSignIn", "label": "copilot", "follow": false, "request": {"provider": "githubCopilot"}},
     {"op": "expect", "request": {"step": "copilot", "path": "response.kind", "equals": "signIn"}},

@@ -49,7 +49,7 @@ public enum ApelinLink {
 public enum AgentProvider: Hashable, Sendable {
     case githubCopilot, anthropic, anthropicOAuth, openAICompatible
     case openAICodex, cursor, devin, kiro, qoder, qoderCN, workBuddy, workBuddyAI
-    case trae, traeIntl, raccoon, kimiCoding, kimiCodingGlobal, xai, zai, zaiCodingCN, openRouter
+    case trae, traeIntl, raccoon, kimiCoding, kimiCodingGlobal, xai, googleAIUltra, zai, zaiCodingCN, openRouter
     case openAI, google, deepSeek, openCodeGo, openCodeZen
     case openAICompatibleEndpoint(Int)
 }
@@ -61,7 +61,7 @@ extension AgentProvider: RawRepresentable, Codable, CaseIterable {
     public static let allCases: [AgentProvider] = [
         .githubCopilot, .anthropic, .anthropicOAuth, .openAICompatible, .openAICodex, .cursor, .devin, .kiro,
         .qoder, .qoderCN, .workBuddy, .workBuddyAI, .trae, .traeIntl, .raccoon, .kimiCoding, .kimiCodingGlobal,
-        .xai, .zai, .zaiCodingCN, .openRouter, .openAI, .google, .deepSeek, .openCodeGo, .openCodeZen,
+        .xai, .googleAIUltra, .zai, .zaiCodingCN, .openRouter, .openAI, .google, .deepSeek, .openCodeGo, .openCodeZen,
     ]
     private static let byName = Dictionary(uniqueKeysWithValues: allCases.map { ($0.rawValue, $0) })
 
@@ -85,6 +85,7 @@ extension AgentProvider: RawRepresentable, Codable, CaseIterable {
         case .kimiCoding: "kimiCoding"
         case .kimiCodingGlobal: "kimiCodingGlobal"
         case .xai: "xai"
+        case .googleAIUltra: "googleAIUltra"
         case .zai: "zai"
         case .zaiCodingCN: "zaiCodingCN"
         case .openRouter: "openRouter"

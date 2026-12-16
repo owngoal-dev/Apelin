@@ -6,7 +6,7 @@ extension AgentProvider {
     static let signInOrder: [AgentProvider] = {
         let order: [AgentProvider] = [
             .openAICodex, .anthropicOAuth, .githubCopilot, .cursor,
-            .workBuddyAI, .workBuddy, .trae, .traeIntl, .raccoon, .kimiCoding, .kimiCodingGlobal, .xai, .openRouter,
+            .workBuddyAI, .workBuddy, .trae, .traeIntl, .raccoon, .kimiCoding, .kimiCodingGlobal, .xai, .googleAIUltra, .openRouter,
             .zai, .zaiCodingCN, .qoder, .qoderCN, .kiro, .devin,
             .openAI, .deepSeek, .openCodeGo, .openCodeZen, .google, .anthropic, .openAICompatible,
         ]
@@ -34,6 +34,7 @@ extension AgentProvider {
         case .kimiCoding: KimiSite.china.id
         case .kimiCodingGlobal: KimiSite.global.id
         case .xai: "xai"
+        case .googleAIUltra: GoogleAiUltraOAuth.providerId
         case .zai: ZaiSite.global.id
         case .zaiCodingCN: ZaiSite.china.id
         case .openRouter: "openrouter"
@@ -49,7 +50,7 @@ extension AgentProvider {
         switch self {
         case .githubCopilot, .kimiCoding, .kimiCodingGlobal, .xai: .deviceCode
         case .anthropicOAuth, .openAICodex, .cursor, .devin, .kiro, .qoder, .qoderCN, .workBuddy, .workBuddyAI,
-             .zai, .zaiCodingCN, .openRouter, .trae, .traeIntl, .raccoon: .browser
+             .googleAIUltra, .zai, .zaiCodingCN, .openRouter, .trae, .traeIntl, .raccoon: .browser
         case .anthropic, .openAICompatible, .openAICompatibleEndpoint, .openAI, .google, .deepSeek, .openCodeGo,
              .openCodeZen: .apiKey
         }

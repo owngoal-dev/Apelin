@@ -148,7 +148,7 @@ public enum AgentWorker {
         case .openAICompatible: return try .openAICompatible(model: requireModel())
         case .openAICompatibleEndpoint: return try .stored(storeID: provider.storeID, model: requireModel())
         case .openAICodex, .cursor, .devin, .kiro, .qoder, .qoderCN, .workBuddy, .workBuddyAI,
-             .trae, .traeIntl, .raccoon, .kimiCoding, .kimiCodingGlobal, .xai, .zai, .zaiCodingCN,
+             .trae, .traeIntl, .raccoon, .kimiCoding, .kimiCodingGlobal, .xai, .googleAIUltra, .zai, .zaiCodingCN,
              .openRouter, .openAI, .google, .deepSeek, .openCodeGo, .openCodeZen:
             return .stored(storeID: provider.storeID, model: model)
         }

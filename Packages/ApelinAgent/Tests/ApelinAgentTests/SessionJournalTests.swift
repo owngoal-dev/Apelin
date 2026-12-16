@@ -162,6 +162,8 @@ struct SessionJournalTests {
             #expect(r.result(fileRes, tool: tool, isError: false) == #""36 bytes in 2 lines""#, "\(tool)")
         }
         #expect(r.result(AgentToolResult(content: [.image(ImageContent(data: "AAAA", mimeType: "image/png"))]), tool: "apelin_screen_capture", isError: false) == #""1 image""#)
+        #expect(r.result(AgentToolResult(content: [.audio(AudioContent(data: "AAAA", mimeType: "audio/wav"))]), tool: "file_read", isError: false) == #""1 audio clip""#)
+        #expect(r.result(AgentToolResult(content: [.audio(AudioContent(data: "AAAA", mimeType: "audio/wav"))]), tool: "shell_run", isError: false) == "[audio audio/wav]")
         #expect(r.result(AgentToolResult(content: [.text(TextContent(text: "no such file: Sources/Tweak.m"))]), tool: "file_read", isError: true) == "no such file: Sources/Tweak.m")
         let kept = r.result(AgentToolResult(content: [.text(TextContent(text: String(repeating: "compiling a step of the build\n", count: 100)))]), tool: "shell_run", isError: false)
         #expect(kept.utf8.count < 600 && kept.hasSuffix("[truncated from 3,000 bytes]"))
