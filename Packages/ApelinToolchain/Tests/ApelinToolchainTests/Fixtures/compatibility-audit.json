@@ -127,6 +127,31 @@
       },
       "version": "27.0"
     },
+    "142-28105": {
+      "baseLibcxxSymbols": [
+        "_ZNSt3__122__libcpp_verbose_abortEPKcz"
+      ],
+      "hostImages": 53,
+      "instructionWords": 64657868,
+      "selectedFeatureInstructions": {
+        "DotProd:sdot": 5,
+        "DotProd:udot": 4729,
+        "LRCPC:ldapr": 7223,
+        "LRCPC:ldaprb": 9415,
+        "SHA3:eor3": 97
+      },
+      "sourceSHA256": "79e98a9a124171de68b51f0bad7ae9fef2dd285a556d9ca54a6177db7bb9608e",
+      "unclassifiedWords": 0,
+      "unsupportedInstructions": {
+        "apple-a12": {
+          "eor3": 97,
+          "sdot": 5,
+          "udot": 4729
+        },
+        "apple-a13": {}
+      },
+      "version": "27.3"
+    },
     "142-50405": {
       "baseLibcxxSymbols": [
         "_ZNSt3__122__libcpp_verbose_abortEPKcz"

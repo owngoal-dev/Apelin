@@ -17,7 +17,8 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
     case agentModelList, agentModelActivate, agentSignIn, agentSignInRespond, agentSignInCancel, agentSignOut
     case toolHostOpen, toolHostClose, toolHostCall
     case gitStatus, gitDiff, gitStage, gitUnstage, gitCommit, gitInit, gitClone, gitCloneInto, gitFetch, gitPull, gitPush
-    case gitSettings, gitAuthorSet, gitCredentialSet, gitCredentialRemove, gitRepositoryCreate, gitIssueCreate, gitSquash
+    case gitSettings, gitAuthorSet, gitCredentialSet, gitCredentialRemove, gitRepositoryCreate, gitRepositoryFork
+    case gitIssueCreate, gitIssueComment, gitWorkflowList, gitWorkflowRun, gitWorkflowRunList, gitSquash
     case gitRemoteList, gitRemoteSet, gitRemoteRemove, gitResetPreview, gitResetToRemote
     case distributionRepositoryList, distributionRepositoryCreate, distributionRepositoryLink
     case distributionRepositoryUnlink, distributionPublish, distributionRelease
@@ -44,7 +45,8 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .toolHostOpen, .toolHostClose, .toolHostCall: .toolHost
         case .gitStatus, .gitDiff, .gitStage, .gitUnstage, .gitCommit, .gitInit, .gitClone, .gitCloneInto, .gitFetch,
              .gitPull, .gitPush, .gitSettings, .gitAuthorSet, .gitCredentialSet, .gitCredentialRemove, .gitRepositoryCreate,
-             .gitIssueCreate, .gitSquash, .gitRemoteList, .gitRemoteSet, .gitRemoteRemove, .gitResetPreview, .gitResetToRemote: .git
+             .gitRepositoryFork, .gitIssueCreate, .gitIssueComment, .gitWorkflowList, .gitWorkflowRun, .gitWorkflowRunList,
+             .gitSquash, .gitRemoteList, .gitRemoteSet, .gitRemoteRemove, .gitResetPreview, .gitResetToRemote: .git
         case .transferExport, .transferInspect, .transferImport: .transfer
         case .distributionRepositoryList, .distributionRepositoryCreate, .distributionRepositoryLink,
              .distributionRepositoryUnlink, .distributionPublish, .distributionRelease, .feedbackSend, .feedbackRead,
@@ -139,7 +141,12 @@ public enum AppOperation: String, Codable, CaseIterable, Sendable {
         case .gitCredentialSet: GitCredentialSetRequest.self
         case .gitCredentialRemove: GitCredentialRemoveRequest.self
         case .gitRepositoryCreate: GitRepositoryCreateRequest.self
+        case .gitRepositoryFork: GitRepositoryForkRequest.self
         case .gitIssueCreate: GitIssueCreateRequest.self
+        case .gitIssueComment: GitIssueCommentRequest.self
+        case .gitWorkflowList: GitWorkflowListRequest.self
+        case .gitWorkflowRun: GitWorkflowRunRequest.self
+        case .gitWorkflowRunList: GitWorkflowRunListRequest.self
         case .gitSquash: GitSquashRequest.self
         case .gitRemoteList: GitRemoteListRequest.self
         case .gitRemoteSet: GitRemoteSetRequest.self

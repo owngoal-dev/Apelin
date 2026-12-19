@@ -92,6 +92,9 @@ enum ProviderRegistration {
             await APIRegistry.shared.register(OpenAICompletionsProvider(), scope: model.provider)
             return ResolvedAuth(model: model, modelLabel: "\(model.name) from DeepSeek", authResolver: { _, _ in ResolvedProviderAuth(token: credentials.access, scheme: .bearer) })
         }
+        if CredentialProviderID.isOpenAICompatible(storeID), openAICompatibleAPI(in: credentials) == .responses {
+            return try await registerOpenAICompatibleResponses(credentials: credentials, modelOverride: modelOverride)
+        }
         let registered: ResolvedAuth? = if CredentialProviderID.endpointNumber(storeID) != nil {
             // Register numbered endpoints through kwwk's single openai-compatible slot; bind key below.
             try await registerStored(
@@ -112,6 +115,107 @@ enum ProviderRegistration {
             providerSlots: resolved.providerSlots,
             authResolvers: resolved.authResolvers,
         )
+    }
+
+    static func openAICompatibleAPI(in credentials: OAuthCredentials) -> AgentOpenAICompatibleAPI {
+        guard let raw = DeepSeekProvider.extra(AgentSignInField.apiFormat.rawValue, in: credentials),
+              let format = AgentOpenAICompatibleAPI(rawValue: raw)
+        else { return .chatCompletions }
+        return format
+    }
+
+    static func responsesURL(baseURL: String, fallback: URL) -> URL {
+        var base = baseURL.isEmpty ? fallback.absoluteString : baseURL
+        while base.hasSuffix("/") {
+            base.removeLast()
+        }
+        let path = URLComponents(string: base)?.path ?? ""
+        let lastSegment = path.split(separator: "/").last ?? ""
+        if lastSegment == "responses" {
+            return URL(string: base) ?? fallback.appendingPathComponent("v1/responses")
+        }
+        let alreadyVersioned = lastSegment.count > 1
+            && lastSegment.first == "v"
+            && lastSegment.dropFirst().allSatisfy { $0.isASCII && $0.isNumber }
+        let target = alreadyVersioned ? "\(base)/responses" : "\(base)/v1/responses"
+        return URL(string: target) ?? fallback.appendingPathComponent("v1/responses")
+    }
+
+    private static func registerOpenAICompatibleResponses(
+        credentials: OAuthCredentials,
+        modelOverride: String?,
+    ) async throws -> ResolvedAuth {
+        guard let baseURL = DeepSeekProvider.extra(AgentSignInField.baseURL.rawValue, in: credentials) else {
+            throw AuthResolveError.unsupportedProvider("openai-compatible (missing baseUrl)")
+        }
+        guard let modelID = modelOverride ?? DeepSeekProvider.extra(AgentSignInField.defaultModel.rawValue, in: credentials),
+              !modelID.isEmpty
+        else {
+            throw AuthResolveError.unsupportedProvider("openai-compatible (missing defaultModel)")
+        }
+        await APIRegistry.shared.register(
+            OpenAIResponsesProvider(
+                api: "openai-responses",
+                webSocketClient: nil,
+                urlBuilder: { model, _, fallback in
+                    Self.responsesURL(baseURL: model.baseURL, fallback: fallback)
+                },
+            ),
+            scope: CredentialProviderID.openAICompatible,
+        )
+        var compat = compatExtra(credentials, "compat") ?? ModelCompat()
+        if compat.maxImagesPerRequest == nil {
+            compat.maxImagesPerRequest = 90
+        }
+        let baseModel = Model(
+            id: modelID,
+            name: modelID,
+            api: "openai-responses",
+            provider: CredentialProviderID.openAICompatible,
+            baseURL: baseURL,
+            reasoning: boolExtra(credentials, "reasoning") ?? false,
+            input: inputExtra(credentials) ?? [.text, .image],
+            contextWindow: intExtra(credentials, "contextWindow") ?? 131_072,
+            maxTokens: intExtra(credentials, "maxTokens") ?? 32000,
+            compat: compat,
+        )
+        let model = DeepSeekProvider.isOfficial(credentials) ? DeepSeekProvider.applyingCatalog(to: baseModel) : baseModel
+        return ResolvedAuth(
+            model: model,
+            modelLabel: "\(modelID) from \(baseURL)",
+            authResolver: { _, _ in ResolvedProviderAuth(token: credentials.access, scheme: .bearer) },
+        )
+    }
+
+    private static func boolExtra(_ credentials: OAuthCredentials, _ key: String) -> Bool? {
+        guard case let .bool(value)? = credentials.extras[key] else { return nil }
+        return value
+    }
+
+    private static func intExtra(_ credentials: OAuthCredentials, _ key: String) -> Int? {
+        guard case let .int(value)? = credentials.extras[key], value > 0 else { return nil }
+        return value
+    }
+
+    private static func inputExtra(_ credentials: OAuthCredentials) -> [InputModality]? {
+        if case let .array(items)? = credentials.extras["input"] {
+            let parsed = items.compactMap { item -> InputModality? in
+                guard case let .string(raw) = item else { return nil }
+                return InputModality(rawValue: raw)
+            }
+            return parsed.isEmpty ? [.text] : parsed
+        }
+        if let imageInput = boolExtra(credentials, "imageInput") {
+            return imageInput ? [.text, .image] : [.text]
+        }
+        return nil
+    }
+
+    private static func compatExtra(_ credentials: OAuthCredentials, _ key: String) -> ModelCompat? {
+        guard let raw = credentials.extras[key],
+              let data = try? JSONEncoder().encode(raw)
+        else { return nil }
+        return try? JSONDecoder().decode(ModelCompat.self, from: data)
     }
 }
 

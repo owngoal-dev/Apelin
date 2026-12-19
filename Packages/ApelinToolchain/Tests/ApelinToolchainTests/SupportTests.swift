@@ -9,7 +9,7 @@ struct SupportTests {
         #expect(old.compatibility.refusal(hostVersion: "16.0", hasFeature: ["FEAT_LRCPC"].contains) == nil)
         #expect(CommandLineToolsSupport.release("27.0")?.swiftSupport?.refusal(hostVersion: "26.0", hasFeature: ["FEAT_LRCPC"].contains) != nil)
         #expect(old.swiftSupport?.refusal(hostVersion: "16.0", hasFeature: { _ in true })?.contains("not been verified") == true)
-        for version in ["16.4", "27.0", "27.2"] {
+        for version in ["16.4", "27.0", "27.2", "27.3"] {
             let compat = try #require(CommandLineToolsSupport.release(version)?.compatibility)
             #expect(compat.refusal(hostVersion: "16.2", hasFeature: { _ in true }, hasLibcxxSymbol: { _ in false })?.contains("C++ runtime") == true)
             #expect(compat.refusal(hostVersion: "16.2", hasFeature: { _ in true }, hasLibcxxSymbol: { _ in true }) == nil)
@@ -31,8 +31,8 @@ struct SupportTests {
             let products: [String: Product]
         }
         let audit = try JSONDecoder().decode(Audit.self, from: Data(contentsOf: fixture("compatibility-audit.json")))
-        #expect(CommandLineToolsSupport.releases.map(\.version) == ["27.2", "27.0", "16.4", "15.3", "15.0", "14.2"])
-        #expect(CommandLineToolsSupport.releases.filter(\.swift).map(\.version) == ["27.2", "27.0", "15.3", "15.0", "14.2"])
+        #expect(CommandLineToolsSupport.releases.map(\.version) == ["27.3", "27.2", "27.0", "16.4", "15.3", "15.0", "14.2"])
+        #expect(CommandLineToolsSupport.releases.filter(\.swift).map(\.version) == ["27.3", "27.2", "27.0", "15.3", "15.0", "14.2"])
         #expect(CommandLineToolsSupport.release("16.4")?.swiftUnavailable?.contains("iOS 26") == true)
         for (old, new) in CommandLineToolsSupport.swiftImportRenames {
             #expect(new.utf8.count <= old.utf8.count)
@@ -63,7 +63,7 @@ struct SupportTests {
         }
         for (version, reason) in CommandLineToolsSupport.refused {
             let msg = try #require(CommandLineToolsSupport.refusal(for: version, productID: "072-44426"))
-            #expect(CommandLineToolsSupport.release(version) == nil && msg.contains("Command Line Tools \(version) cannot be set up") && msg.contains(reason) && msg.contains("27.2, 27.0, 16.4, 15.3, 15.0, 14.2"))
+            #expect(CommandLineToolsSupport.release(version) == nil && msg.contains("Command Line Tools \(version) cannot be set up") && msg.contains(reason) && msg.contains("27.3, 27.2, 27.0, 16.4, 15.3, 15.0, 14.2"))
         }
         let unreviewed = try #require(CommandLineToolsSupport.refusal(for: "9.9"))
         #expect(unreviewed.contains("Command Line Tools 9.9") && unreviewed.contains("27.0"))
@@ -80,6 +80,9 @@ struct SupportTests {
         ("27.2", "17.3.1", ["FEAT_LRCPC", "FEAT_SHA3", "FEAT_DotProd"], false),
         ("27.2", "26.0.1", ["FEAT_LRCPC", "FEAT_SHA3"], false),
         ("27.2", "26.0.1", ["FEAT_LRCPC", "FEAT_SHA3", "FEAT_DotProd"], true),
+        ("27.3", "17.3.1", ["FEAT_LRCPC", "FEAT_SHA3", "FEAT_DotProd"], false),
+        ("27.3", "26.0.1", ["FEAT_LRCPC", "FEAT_SHA3"], false),
+        ("27.3", "26.0.1", ["FEAT_LRCPC", "FEAT_SHA3", "FEAT_DotProd"], true),
     ])
     func `swift requirements follow the release`(version: String, host: String, features: [String], allowed: Bool) throws {
         let support = try #require(CommandLineToolsSupport.release(version)?.swiftSupport)
@@ -95,15 +98,16 @@ struct SupportTests {
         func listed(_ id: String, _ ver: String) throws -> ToolchainSource {
             try ToolchainSource(productID: id, version: ver, url: #require(URL(string: "https://swcdn.apple.com/catalog/\(id)/CLTools_Executables.pkg")), size: 1)
         }
-        let newer = try listed("199-00000", "27.3")
+        let newer = try listed("199-00000", "27.4")
         let catalog = try CommandLineToolsSupport.catalog(adding: [listed("082-41241", "16.4"), newer])
-        #expect(catalog.map(\.version) == ["27.3", "27.2", "16.4", "15.3", "15.0", "14.2"])
-        let kept = try #require(catalog.first { $0.productID == "142-50405" })
-        #expect(kept.url.absoluteString.hasPrefix("https://swcdn.apple.com/content/downloads/53/49/142-50405-"))
+        #expect(catalog.map(\.version) == ["27.4", "27.3", "16.4", "15.3", "15.0", "14.2"])
+        let kept = try #require(catalog.first { $0.productID == "142-28105" })
+        #expect(kept.url.absoluteString.hasPrefix("https://swcdn.apple.com/content/downloads/08/36/142-28105-"))
         #expect(CommandLineToolsSupport.refusal(for: kept.version, productID: kept.productID) == nil && CommandLineToolsSupport.refusal(for: newer.version, productID: newer.productID) != nil)
 
         let withdrawn = CommandLineToolsSupport.releases.flatMap(\.packages).filter(\.withdrawn).map(\.productID)
-        #expect(withdrawn == ["082-83364"] && !CommandLineToolsSupport.catalog(adding: []).contains { withdrawn.contains($0.productID) })
+        #expect(withdrawn == ["142-50405", "082-83364"] && !CommandLineToolsSupport.catalog(adding: []).contains { withdrawn.contains($0.productID) })
+        #expect(CommandLineToolsSupport.refusal(for: "27.2", productID: "142-50405") == nil)
         #expect(CommandLineToolsSupport.refusal(for: "27.0", productID: "082-83364") == nil)
 
         let moved = try listed("082-83364", "27.0")

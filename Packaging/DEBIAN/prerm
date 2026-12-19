@@ -19,7 +19,9 @@ launch_plist="@PREFIX@/Library/LaunchDaemons/$label.plist"
 if [ "${1:-}" = remove ] || [ "${1:-}" = deconfigure ]; then
     if launchctl="$(find_tool launchctl)"; then
         "$launchctl" bootout system "$launch_plist" 2>/dev/null || true
+        "$launchctl" bootout user/501 "$launch_plist" 2>/dev/null || true
         "$launchctl" bootout "system/$label" 2>/dev/null || true
+        "$launchctl" bootout "user/foreground/$label" 2>/dev/null || true
         "$launchctl" bootout "user/501/$label" 2>/dev/null || true
         "$launchctl" bootout "gui/501/$label" 2>/dev/null || true
     fi

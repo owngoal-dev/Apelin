@@ -161,7 +161,12 @@ public final class EnvironmentWorker: @unchecked Sendable {
         case .feedbackStarState: await WorkerMain.serve(FeedbackStarStateRequest.self, request) { [self] in try await github.starState($0) }
         case .feedbackStar: await WorkerMain.serve(FeedbackStarRequest.self, request) { [self] in try await github.star($0) }
         case .gitRepositoryCreate: await WorkerMain.serve(GitRepositoryCreateRequest.self, request) { [self] in try await github.createRepository($0) }
+        case .gitRepositoryFork: await WorkerMain.serve(GitRepositoryForkRequest.self, request) { [self] in try await github.forkRepository($0) }
         case .gitIssueCreate: await WorkerMain.serve(GitIssueCreateRequest.self, request) { [self] in try await github.createIssue($0) }
+        case .gitIssueComment: await WorkerMain.serve(GitIssueCommentRequest.self, request) { [self] in try await github.commentIssue($0) }
+        case .gitWorkflowList: await WorkerMain.serve(GitWorkflowListRequest.self, request) { [self] in try await github.listWorkflows($0) }
+        case .gitWorkflowRun: await WorkerMain.serve(GitWorkflowRunRequest.self, request) { [self] in try await github.runWorkflow($0) }
+        case .gitWorkflowRunList: await WorkerMain.serve(GitWorkflowRunListRequest.self, request) { [self] in try await github.listWorkflowRuns($0) }
         case .archiveExtract:
             await startTask(ArchiveExtractRequest.self, request) { [self] typed, _ in
                 let prepared = try archives.prepare(typed)

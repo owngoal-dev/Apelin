@@ -272,6 +272,45 @@ public struct GitRepositoryCreateResponse: Codable, Sendable, Equatable {
     }
 }
 
+public struct GitRepositoryForkRequest: OperationRequest, Equatable {
+    public typealias Response = GitRepositoryForkResponse
+    public static let operation = AppOperation.gitRepositoryFork
+    public var repository: String
+    public var organization: String?
+    public var name: String?
+    public var defaultBranchOnly: Bool?
+
+    public init(repository: String, organization: String? = nil, name: String? = nil, defaultBranchOnly: Bool? = nil) {
+        self.repository = repository; self.organization = organization; self.name = name; self.defaultBranchOnly = defaultBranchOnly
+    }
+
+    public var problem: String? {
+        guard GitHubName.isFullName(repository) else {
+            return "Name the repository as owner/name, its owner's login and its name as GitHub spells them, such as octocat/hello-world."
+        }
+        if let organization, !GitHubName.isLogin(organization) {
+            return "Name the organization by its GitHub login: letters, digits and single hyphens, at most 39."
+        }
+        if let name, !GitHubName.isRepository(name) {
+            return "Use letters, digits, hyphens, underscores and periods for the fork's name, at most 100."
+        }
+        return nil
+    }
+}
+
+public struct GitRepositoryForkResponse: Codable, Sendable, Equatable {
+    public var fullName: String
+    public var url: String
+    public var cloneURL: String
+    public var defaultBranch: String?
+    public var isPrivate: Bool
+
+    public init(fullName: String, url: String, cloneURL: String, defaultBranch: String? = nil, isPrivate: Bool) {
+        self.fullName = fullName; self.url = url; self.cloneURL = cloneURL
+        self.defaultBranch = defaultBranch; self.isPrivate = isPrivate
+    }
+}
+
 public struct GitIssueCreateRequest: OperationRequest {
     public typealias Response = GitIssueCreateResponse
     public static let operation = AppOperation.gitIssueCreate
@@ -297,6 +336,181 @@ public struct GitIssueCreateResponse: Codable, Sendable, Equatable {
     }
 }
 
+public struct GitIssueCommentRequest: OperationRequest, Equatable {
+    public typealias Response = GitIssueCommentResponse
+    public static let operation = AppOperation.gitIssueComment
+    public var repository: String
+    public var issueNumber: Int
+    public var body: String
+
+    public init(repository: String, issueNumber: Int, body: String) {
+        self.repository = repository; self.issueNumber = issueNumber; self.body = body
+    }
+
+    public var problem: String? {
+        guard GitHubName.isFullName(repository) else {
+            return "Name the repository as owner/name, its owner's login and its name as GitHub spells them, such as octocat/hello-world."
+        }
+        guard issueNumber >= 1 else {
+            return "An issue's number is 1 or more."
+        }
+        return nil
+    }
+}
+
+public struct GitIssueCommentResponse: Codable, Sendable, Equatable {
+    public var id: Int
+    public var url: String
+    public var repository: String
+    public var issueNumber: Int
+
+    public init(id: Int, url: String, repository: String, issueNumber: Int) {
+        self.id = id; self.url = url; self.repository = repository; self.issueNumber = issueNumber
+    }
+}
+
+public struct GitWorkflowSummary: Codable, Sendable, Equatable, Hashable {
+    public var id: Int
+    public var name: String
+    public var path: String
+    public var state: String
+    public var url: String
+
+    public init(id: Int, name: String, path: String, state: String, url: String) {
+        self.id = id; self.name = name; self.path = path; self.state = state; self.url = url
+    }
+}
+
+public struct GitWorkflowListRequest: OperationRequest, Equatable {
+    public typealias Response = GitWorkflowListResponse
+    public static let operation = AppOperation.gitWorkflowList
+    public var repository: String
+
+    public init(repository: String) {
+        self.repository = repository
+    }
+
+    public var problem: String? {
+        GitHubName.isFullName(repository) ? nil
+            : "Name the repository as owner/name, its owner's login and its name as GitHub spells them, such as octocat/hello-world."
+    }
+}
+
+public struct GitWorkflowListResponse: Codable, Sendable, Equatable {
+    public var repository: String
+    public var workflows: [GitWorkflowSummary]
+
+    public init(repository: String, workflows: [GitWorkflowSummary]) {
+        self.repository = repository; self.workflows = workflows
+    }
+}
+
+public struct GitWorkflowRunRequest: OperationRequest, Equatable {
+    public typealias Response = GitWorkflowRunResponse
+    public static let operation = AppOperation.gitWorkflowRun
+    public var repository: String
+    public var workflow: String
+    public var ref: String
+    public var inputs: [String: String]?
+
+    public init(repository: String, workflow: String, ref: String, inputs: [String: String]? = nil) {
+        self.repository = repository; self.workflow = workflow; self.ref = ref; self.inputs = inputs
+    }
+
+    public var problem: String? {
+        guard GitHubName.isFullName(repository) else {
+            return "Name the repository as owner/name, its owner's login and its name as GitHub spells them, such as octocat/hello-world."
+        }
+        guard GitHubName.isWorkflow(workflow) else {
+            return "Name the workflow by its file name (such as ci.yml) or numeric workflow id, without slashes or path traversal."
+        }
+        guard GitHubName.isRef(ref) else {
+            return "Name a valid git branch or tag for ref, such as main."
+        }
+        if let inputs {
+            for (key, value) in inputs {
+                guard !key.isEmpty, !key.unicodeScalars.contains("\0"), !value.unicodeScalars.contains("\0") else {
+                    return "Workflow inputs must have non-empty keys without NUL characters."
+                }
+            }
+        }
+        return nil
+    }
+}
+
+public struct GitWorkflowRunResponse: Codable, Sendable, Equatable {
+    public var repository: String
+    public var workflow: String
+    public var ref: String
+    public var dispatched: Bool
+    public var actionsURL: String
+
+    public init(repository: String, workflow: String, ref: String, dispatched: Bool, actionsURL: String) {
+        self.repository = repository; self.workflow = workflow; self.ref = ref
+        self.dispatched = dispatched; self.actionsURL = actionsURL
+    }
+}
+
+public struct GitWorkflowRunSummary: Codable, Sendable, Equatable, Hashable {
+    public var id: Int
+    public var name: String
+    public var displayTitle: String?
+    public var status: String
+    public var conclusion: String?
+    public var event: String
+    public var branch: String?
+    public var sha: String
+    public var url: String
+    public var createdAt: String?
+    public var updatedAt: String?
+
+    public init(
+        id: Int, name: String, displayTitle: String? = nil, status: String, conclusion: String? = nil,
+        event: String, branch: String? = nil, sha: String, url: String, createdAt: String? = nil, updatedAt: String? = nil,
+    ) {
+        self.id = id; self.name = name; self.displayTitle = displayTitle; self.status = status
+        self.conclusion = conclusion; self.event = event; self.branch = branch; self.sha = sha
+        self.url = url; self.createdAt = createdAt; self.updatedAt = updatedAt
+    }
+}
+
+public struct GitWorkflowRunListRequest: OperationRequest, Equatable {
+    public typealias Response = GitWorkflowRunListResponse
+    public static let operation = AppOperation.gitWorkflowRunList
+    public static let defaultLimit = 10
+    public static let maximumLimit = 30
+    public var repository: String
+    public var workflow: String?
+    public var branch: String?
+    public var limit: Int?
+
+    public init(repository: String, workflow: String? = nil, branch: String? = nil, limit: Int? = nil) {
+        self.repository = repository; self.workflow = workflow; self.branch = branch; self.limit = limit
+    }
+
+    public var problem: String? {
+        guard GitHubName.isFullName(repository) else {
+            return "Name the repository as owner/name, its owner's login and its name as GitHub spells them, such as octocat/hello-world."
+        }
+        if let workflow, !GitHubName.isWorkflow(workflow) {
+            return "Name the workflow by its file name (such as ci.yml) or numeric workflow id, without slashes or path traversal."
+        }
+        if let branch, !GitHubName.isRef(branch) {
+            return "Name a valid git branch, such as main."
+        }
+        return nil
+    }
+}
+
+public struct GitWorkflowRunListResponse: Codable, Sendable, Equatable {
+    public var repository: String
+    public var runs: [GitWorkflowRunSummary]
+
+    public init(repository: String, runs: [GitWorkflowRunSummary]) {
+        self.repository = repository; self.runs = runs
+    }
+}
+
 public enum GitHubName {
     public static func isFullName(_ fullName: String) -> Bool {
         let parts = fullName.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
@@ -313,6 +527,25 @@ public enum GitHubName {
         let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.")
         return (1 ... 100).contains(name.count) && name.allSatisfy(allowed.contains)
             && name != "." && name != ".." && !name.lowercased().hasSuffix(".git")
+    }
+
+    public static func isWorkflow(_ workflow: String) -> Bool {
+        guard (1 ... 255).contains(workflow.count),
+              workflow != ".", workflow != "..", !workflow.contains(".."),
+              !workflow.contains("/"), !workflow.contains("\\"),
+              !workflow.contains("?"), !workflow.contains("#"), !workflow.contains("%"),
+              !workflow.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) })
+        else { return false }
+        return !workflow.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    public static func isRef(_ ref: String) -> Bool {
+        guard (1 ... 255).contains(ref.count),
+              !ref.hasPrefix("/"), !ref.hasSuffix("/"), !ref.hasPrefix("-"),
+              !ref.contains(".."), !ref.contains("//"),
+              !ref.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) })
+        else { return false }
+        return true
     }
 
     public static func fullName(remoteURL url: String) -> String? {
@@ -657,8 +890,28 @@ public extension ApelinService {
         try await send(request)
     }
 
+    func gitRepositoryFork(_ request: GitRepositoryForkRequest) async throws -> GitRepositoryForkResponse {
+        try await send(request)
+    }
+
     func gitIssueCreate(repository: String, title: String, body: String) async throws -> GitIssueCreateResponse {
         try await send(GitIssueCreateRequest(repository: repository, title: title, body: body))
+    }
+
+    func gitIssueComment(_ request: GitIssueCommentRequest) async throws -> GitIssueCommentResponse {
+        try await send(request)
+    }
+
+    func gitWorkflowList(repository: String) async throws -> GitWorkflowListResponse {
+        try await send(GitWorkflowListRequest(repository: repository))
+    }
+
+    func gitWorkflowRun(_ request: GitWorkflowRunRequest) async throws -> GitWorkflowRunResponse {
+        try await send(request)
+    }
+
+    func gitWorkflowRunList(_ request: GitWorkflowRunListRequest) async throws -> GitWorkflowRunListResponse {
+        try await send(request)
     }
 
     func gitSquash(_ request: GitSquashRequest) async throws -> GitSquashResponse {

@@ -67,9 +67,25 @@ struct GitHubAPI: Sendable {
     struct Owner: Decodable, Sendable { let login: String }
     struct Pages: Decodable, Sendable { let htmlUrl, buildType: String? }
     struct Issue: Decodable, Sendable { let number: Int; let htmlUrl: String }
+    struct IssueComment: Decodable, Sendable { let id: Int; let htmlUrl: String }
     struct Asset: Decodable, Sendable { let id, size: Int; let name, state: String; let digest: String? }
     private struct ObjectRef: Decodable { let object: Target }
     private struct Target: Decodable { let type, sha: String }
+
+    struct WorkflowList: Decodable, Sendable { let workflows: [Workflow] }
+    struct Workflow: Decodable, Sendable {
+        let id: Int
+        let name, path, state: String
+        let htmlUrl: String?
+    }
+
+    struct WorkflowRunList: Decodable, Sendable { let workflowRuns: [WorkflowRun] }
+    struct WorkflowRun: Decodable, Sendable {
+        let id: Int
+        let name, displayTitle, status, conclusion, event, headBranch, headSha: String?
+        let htmlUrl: String
+        let createdAt, updatedAt: String?
+    }
 
     struct Repository: Decodable, Sendable {
         let name, fullName, htmlUrl, cloneUrl: String
@@ -137,6 +153,30 @@ struct GitHubAPI: Sendable {
         return try await send("POST", organization.map { "/orgs/\($0)/repos" } ?? "/user/repos", body: body, as: Repository.self)
     }
 
+    func forkRepository(_ fullName: String, organization: String? = nil, name: String? = nil, defaultBranchOnly: Bool? = nil) async throws -> Repository {
+        let path = "/repos/\(fullName)/forks"
+        var body: [String: Any] = [:]
+        if let organization {
+            body["organization"] = organization
+        }
+        if let name {
+            body["name"] = name
+        }
+        if let defaultBranchOnly {
+            body["default_branch_only"] = defaultBranchOnly
+        }
+        let (data, response) = try await exchange(request("POST", path, body: body))
+        switch response.statusCode {
+        case 404:
+            let orgNote = organization.map { " or organization \($0)" } ?? ""
+            throw ApelinError(.notFound, "GitHub shows the signed-in account no repository \(fullName)\(orgNote), or the account cannot see it.")
+        case 403: throw ApelinError(.denied, "GitHub does not let the signed-in account fork \(fullName): \(Self.words(response, data))")
+        case 422: throw ApelinError(.conflict, "GitHub refused to fork \(fullName): \(Self.words(response, data))")
+        default: try Self.check(response, data)
+        }
+        return try Self.decode(Repository.self, data, "POST", path)
+    }
+
     func pages(_ fullName: String) async throws -> Pages? {
         try await sendOptional("/repos/\(fullName)/pages", as: Pages.self)
     }
@@ -164,6 +204,81 @@ struct GitHubAPI: Sendable {
         default: try Self.check(response, data)
         }
         return try Self.decode(Issue.self, data, "POST", path)
+    }
+
+    func commentIssue(_ fullName: String, number: Int, body: String) async throws -> IssueComment {
+        let path = "/repos/\(fullName)/issues/\(number)/comments"
+        let (data, response) = try await exchange(request("POST", path, body: ["body": body]))
+        switch response.statusCode {
+        case 404: throw ApelinError(.notFound, "GitHub shows the signed-in account no issue #\(number) on \(fullName), or the account cannot see that repository.")
+        case 410: throw ApelinError(.denied, "Issues are turned off on \(fullName), so it takes no comments (GitHub: \(Self.words(response, data))).")
+        case 403: throw ApelinError(.denied, "GitHub does not let the signed-in account comment on #\(number) of \(fullName): \(Self.words(response, data))")
+        case 422: throw ApelinError(.conflict, "GitHub refused the comment on #\(number) of \(fullName): \(Self.words(response, data))")
+        default: try Self.check(response, data)
+        }
+        return try Self.decode(IssueComment.self, data, "POST", path)
+    }
+
+    // MARK: Actions workflows & runs
+
+    func listWorkflows(_ fullName: String) async throws -> [Workflow] {
+        let path = "/repos/\(fullName)/actions/workflows?per_page=100"
+        let (data, response) = try await exchange(request("GET", path))
+        switch response.statusCode {
+        case 404: throw ApelinError(.notFound, "GitHub shows the signed-in account no repository \(fullName), or Actions is unavailable there.")
+        case 403: throw ApelinError(.denied, "GitHub does not let the signed-in account list workflows on \(fullName): \(Self.words(response, data))")
+        default: try Self.check(response, data)
+        }
+        return try Self.decode(WorkflowList.self, data, "GET", path).workflows
+    }
+
+    func dispatchWorkflow(_ fullName: String, workflow: String, ref: String, inputs: [String: String]? = nil) async throws {
+        let segment = try Self.encodedPathSegment(workflow)
+        let path = "/repos/\(fullName)/actions/workflows/\(segment)/dispatches"
+        var body: [String: Any] = ["ref": ref]
+        if let inputs, !inputs.isEmpty {
+            body["inputs"] = inputs
+        }
+        let (data, response) = try await exchange(request("POST", path, body: body))
+        switch response.statusCode {
+        case 404: throw ApelinError(.notFound, "GitHub found no workflow \(workflow) on \(fullName), or the signed-in account lacks permission to dispatch it (GitHub: \(Self.words(response, data))).")
+        case 403: throw ApelinError(.denied, "GitHub does not let the signed-in account run workflow \(workflow) on \(fullName): \(Self.words(response, data))")
+        case 422: throw ApelinError(.conflict, "GitHub refused to run workflow \(workflow) on \(fullName) at \(ref): \(Self.words(response, data))")
+        default: try Self.check(response, data)
+        }
+    }
+
+    func listWorkflowRuns(_ fullName: String, workflow: String? = nil, branch: String? = nil, limit: Int = 10) async throws -> [WorkflowRun] {
+        let basePath = try workflow.map { try "/repos/\(fullName)/actions/workflows/\(Self.encodedPathSegment($0))/runs" }
+            ?? "/repos/\(fullName)/actions/runs"
+        var components = URLComponents(string: Self.base.absoluteString + basePath)
+        var queryItems = [URLQueryItem(name: "per_page", value: String(limit))]
+        if let branch {
+            queryItems.append(URLQueryItem(name: "branch", value: branch))
+        }
+        components?.queryItems = queryItems
+        guard let url = components?.url else { throw ApelinError(.badRequest, "bad GitHub path") }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        authorize(&req)
+        let (data, response) = try await exchange(req)
+        switch response.statusCode {
+        case 404: throw ApelinError(.notFound, "GitHub found no workflow runs for \(fullName)\(workflow.map { " (\($0))" } ?? ""), or the signed-in account cannot see it.")
+        case 403: throw ApelinError(.denied, "GitHub does not let the signed-in account read workflow runs on \(fullName): \(Self.words(response, data))")
+        default: try Self.check(response, data)
+        }
+        return try Self.decode(WorkflowRunList.self, data, "GET", basePath).workflowRuns
+    }
+
+    static func encodedPathSegment(_ segment: String) throws -> String {
+        guard GitHubName.isWorkflow(segment) else {
+            throw ApelinError(.badRequest, "\(segment) is not a valid GitHub workflow name or id.")
+        }
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#%"))
+        guard let encoded = segment.addingPercentEncoding(withAllowedCharacters: allowed), !encoded.isEmpty else {
+            throw ApelinError(.badRequest, "\(segment) cannot be named in a GitHub path.")
+        }
+        return encoded
     }
 
     func issue(_ fullName: String, number: Int) async throws -> IssueDetail {

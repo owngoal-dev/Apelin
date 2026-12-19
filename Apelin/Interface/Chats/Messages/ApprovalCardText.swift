@@ -93,6 +93,29 @@ enum ApprovalCardText {
             shown["body"] = edit["body"]?.stringValue.map(JSONValue.string)
             return shown
         }
+        if let fork = detail["repositoryFork"], let repo = fork["repository"]?.stringValue {
+            var shown: [String: JSONValue] = ["repository": .string(repo)]
+            shown["organization"] = fork["organization"]?.stringValue.map(JSONValue.string)
+            shown["name"] = fork["name"]?.stringValue.map(JSONValue.string)
+            if let only = fork["defaultBranchOnly"]?.boolValue {
+                shown["default_branch_only"] = .bool(only)
+            }
+            return shown
+        }
+        if let comment = detail["issueComment"], let repo = comment["repository"]?.stringValue,
+           let number = comment["issueNumber"]?.doubleValue, let body = comment["body"]?.stringValue
+        {
+            return ["repository": .string(repo), "issue": .string("#\(Int(number))"), "body": .string(body)]
+        }
+        if let dispatch = detail["workflowDispatch"], let repo = dispatch["repository"]?.stringValue,
+           let workflow = dispatch["workflow"]?.stringValue, let ref = dispatch["ref"]?.stringValue
+        {
+            var shown: [String: JSONValue] = ["repository": .string(repo), "workflow": .string(workflow), "ref": .string(ref)]
+            if let inputs = dispatch["inputs"] {
+                shown["inputs"] = inputs
+            }
+            return shown
+        }
         if let push = detail["forcePush"], let remote = push["remote"]?.stringValue,
            let branch = push["branch"]?.stringValue, let expected = push["expectedCommit"]?.stringValue,
            let local = push["localCommit"]?.stringValue, case let .array(lost)? = push["overwritten"],

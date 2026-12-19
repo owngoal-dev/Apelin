@@ -8,7 +8,7 @@
     {"op": "expect", "request": {"step": "before", "path": "response.toolchains", "equals": []}},
     {"op": "toolchainCatalog", "label": "catalog"},
     {"op": "expect", "request": {"step": "catalog", "path": "response.products.0.productID", "exists": true}},
-    {"op": "expect", "request": {"step": "catalog", "path": "response.products.0.version", "equals": "27.2"}},
+    {"op": "expect", "request": {"step": "catalog", "path": "response.products.0.version", "equals": "27.3"}},
     {"op": "expect", "request": {"step": "catalog", "path": "response.products.4.version", "equals": "14.2"}},
     {"op": "expect", "request": {"step": "catalog", "path": "response.products.5", "exists": false}},
     {"op": "toolchainSetup", "request": {"source": {"appleCatalog": {}}, "components": ["c"]}, "label": "setup", "timeoutSeconds": 3600},

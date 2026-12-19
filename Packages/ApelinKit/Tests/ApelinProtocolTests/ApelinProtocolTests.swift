@@ -18,8 +18,14 @@ final class OperationTableTests: XCTestCase {
     }
 
     func testSignInAndProviderWireNames() throws {
-        let typed = AgentSignInRespondRequest(taskID: TaskID("t"), fields: [.apiKey: "k", .baseURL: "u", .defaultModel: "m"])
-        XCTAssertEqual(typed.values, ["apiKey": "k", "baseUrl": "u", "defaultModel": "m"])
+        let typed = AgentSignInRespondRequest(taskID: TaskID("t"), fields: [.apiKey: "k", .baseURL: "u", .defaultModel: "m", .apiFormat: AgentOpenAICompatibleAPI.responses.rawValue])
+        XCTAssertEqual(typed.values, ["apiKey": "k", "baseUrl": "u", "defaultModel": "m", "apiFormat": "responses"])
+        XCTAssertEqual(AgentSignInField.apiFormat.rawValue, "apiFormat")
+        XCTAssertEqual(AgentOpenAICompatibleAPI.allCases.map(\.rawValue), ["chatCompletions", "responses"])
+        for format in AgentOpenAICompatibleAPI.allCases {
+            XCTAssertEqual(try JSONCoding.decode(AgentOpenAICompatibleAPI.self, from: JSONCoding.encode(format)), format)
+        }
+        XCTAssertThrowsError(try JSONCoding.decode(AgentOpenAICompatibleAPI.self, from: Data(#""unknown""#.utf8)))
         let decoded = try JSONCoding.decode(AgentSignInRespondRequest.self, from: Data(#"{"taskID":"t","values":{"callbackURL":"http://localhost:53692/callback?code=c"}}"#.utf8))
         XCTAssertEqual(decoded.values[AgentSignInField.callbackURL.rawValue], "http://localhost:53692/callback?code=c")
         let signIn = try JSONCoding.decode(AgentSignInRequest.self, from: Data(#"{"provider":"anthropicOAuth"}"#.utf8))
@@ -342,6 +348,38 @@ final class ProtocolDomainRuleTests: XCTestCase {
         XCTAssertEqual(AgentContextBudget.automaticCompaction, 0.75)
         XCTAssertEqual(AgentContextBudget.suggestions, [50, 60, 70])
         XCTAssertLessThan(AgentContextBudget.compactionFloor, AgentContextBudget.suggestions[0])
+    }
+
+    func testAgentModelLimitsReasoning() throws {
+        let on = AgentModelLimits(reasoning: true)
+        let off = AgentModelLimits(reasoning: false)
+        XCTAssertFalse(on.isAutomatic)
+        XCTAssertFalse(off.isAutomatic)
+        XCTAssertEqual(on.problems(), [])
+        XCTAssertEqual(off.problems(), [])
+        XCTAssertEqual(on.warnings(), [])
+        XCTAssertEqual(off.warnings(), [])
+        XCTAssertEqual(on.sanitized, on)
+        XCTAssertEqual(off.sanitized, off)
+        XCTAssertEqual(AgentModelLimits(contextWindow: 10, reasoning: true).sanitized, on)
+        XCTAssertEqual(AgentModelLimits(maxOutputTokens: 0, reasoning: false).sanitized, off)
+
+        let decodedLegacy = try JSONDecoder().decode(AgentModelLimits.self, from: Data(#"{"contextWindow":20000,"maxOutputTokens":4096}"#.utf8))
+        XCTAssertEqual(decodedLegacy, AgentModelLimits(contextWindow: 20000, maxOutputTokens: 4096))
+        XCTAssertNil(decodedLegacy.reasoning)
+        let decodedEmpty = try JSONDecoder().decode(AgentModelLimits.self, from: Data("{}".utf8))
+        XCTAssertTrue(decodedEmpty.isAutomatic)
+
+        let automaticEncoded = try String(decoding: JSONEncoder().encode(AgentModelLimits(contextWindow: 20000)), as: UTF8.self)
+        XCTAssertFalse(automaticEncoded.contains("reasoning"))
+        for limits in [on, off, AgentModelLimits(contextWindow: 64000, maxOutputTokens: 8192, reasoning: true)] {
+            let data = try JSONEncoder().encode(limits)
+            XCTAssertEqual(try JSONDecoder().decode(AgentModelLimits.self, from: data), limits)
+            let open = try JSONEncoder().encode(AgentOpenRequest(provider: .openAICompatible, model: "m", modelLimits: limits))
+            XCTAssertEqual(try JSONDecoder().decode(AgentOpenRequest.self, from: open).modelLimits, limits)
+            let prompt = try JSONEncoder().encode(AgentPromptRequest(sessionID: "s", text: "hi", modelLimits: limits))
+            XCTAssertEqual(try JSONDecoder().decode(AgentPromptRequest.self, from: prompt).modelLimits, limits)
+        }
     }
 
     func testAgentToolNames() throws {

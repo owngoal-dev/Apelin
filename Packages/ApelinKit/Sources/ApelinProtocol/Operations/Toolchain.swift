@@ -130,7 +130,7 @@ public struct ToolchainRecord: Codable, Sendable, Equatable {
     public var retargetScheme: Int?
 
     public static let currentRetargetScheme = 3
-    public static let replacedReleases = ["27.0": "27.2"]
+    public static let replacedReleases = ["27.0": "27.3", "27.2": "27.3"]
 
     public var predatesCurrentRetarget: Bool {
         (retargetScheme ?? 2) < Self.currentRetargetScheme

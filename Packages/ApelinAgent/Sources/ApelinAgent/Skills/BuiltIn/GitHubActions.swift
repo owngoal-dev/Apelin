@@ -7,7 +7,7 @@ extension BuiltInSkills {
     /// executable bit is held by ApelinKit's `GitServiceTests`.
     static let githubActions = SkillDocument(
         name: "apelin-github-actions",
-        description: "GitHub Actions workflows in a project's repository, when the user asks for one: the packages to ship are the ones Apelin builds on the device, scripts and YAML that fail on a runner, signing on a macOS runner, release triggers without a tag tool, and reading a run's jobs, steps and annotations from a conversation, since its log cannot be read.",
+        description: "GitHub Actions workflows in a project's repository, when the user asks for one: listing workflows, triggering workflow_dispatch runs and inspecting recent runs with the user's GitHub sign-in (public and private repositories), the packages to ship are the ones Apelin builds on the device, scripts and YAML that fail on a runner, signing on a macOS runner, release triggers without a tag tool, and reading a public run's jobs, steps and annotations.",
         body: """
         # GitHub Actions in a project's repository
 
@@ -90,12 +90,13 @@ extension BuiltInSkills {
         - `workflow_dispatch` with a tag as its input runs that release again
           and replaces its files.
 
-        ## Reading a run from here
-        `apelin_web_fetch` sends no token, and GitHub answers a job's or a
-        run's log (`…/actions/jobs/<id>/logs`, `…/actions/runs/<id>/logs`)
-        with 403, "Must have admin rights to Repository.": a log cannot be
-        read from a conversation. On a public repository these can, each
-        under `https://api.github.com/repos/<owner>/<repo>`:
+        ## Running and reading workflows from here
+        With the user's GitHub sign-in (Settings ▸ Git), the GitHub Actions tools work on both public and private repositories:
+        - `apelin_git_list_workflows`: list the repository's workflows with their numeric IDs, names, file paths and states.
+        - `apelin_git_run_workflow`: dispatch a workflow that defines a `workflow_dispatch` trigger, by workflow file name (such as `ci.yml`) or numeric ID, git `ref` (branch or tag), and optional string `inputs`. Only call it when the user asked to run that workflow or explicitly agreed; in Strict mode Apelin asks every time.
+        - `apelin_git_list_workflow_runs`: inspect recent runs (optionally filtered by `workflow` and `branch`, up to 30 runs) with each run's `id`, `status`, `conclusion`, `event`, `branch`, `sha`, `url` and timestamps.
+
+        For step-level details and error annotations on a public repository, `apelin_web_fetch` (unauthenticated) can still read these endpoints under `https://api.github.com/repos/<owner>/<repo>` (a job's or run's log returns 403 without admin auth, so logs cannot be read from a conversation):
         1. `/commits/<sha>/check-runs`: every job the commit ran, each with
            its `name`, `status`, `conclusion` and `id`, and the run's ID in
            its `details_url` (`…/actions/runs/<run id>/job/<id>`). About 3 KB
@@ -106,14 +107,13 @@ extension BuiltInSkills {
            its `::error` messages among them. A job's check run has the
            job's ID.
 
-        - Start from the check runs, not `/actions/runs`, which answers
-          about 12 KB a run and some 360 KB for the 30 it lists by default.
+        - Start from `apelin_git_list_workflow_runs` for run status on public or private repositories, or from `/commits/<sha>/check-runs` on public repositories for job-level detail without fetching large `/actions/runs` JSON over `apelin_web_fetch`.
         - A run that started no job, as one whose workflow file does not
-          parse, has no check runs: `/actions/runs?head_sha=<sha>` lists it,
-          with its workflow's `path` and `conclusion` `failure`.
+          parse, has no check runs: `apelin_git_list_workflow_runs` lists it
+          with `conclusion` `failure`.
         - The commit is the HEAD `git_status` answers, or the one `git_push`
           did.
-        - Without a token GitHub answers 60 requests an hour; an answer over
+        - Without a token `apelin_web_fetch` gets 60 requests an hour from GitHub; an answer over
           32 KB comes in pages, which `offset` reads on.
         - When none of it says enough, ask the user to open the run on
           GitHub, where its log is.

@@ -99,6 +99,7 @@ final class ChatController: UIViewController, ComposerView.Delegate, UIScrollVie
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(updateModelSelection), name: .composerModelSelectionChanged, object: nil)
         center.addObserver(self, selector: #selector(ensureModelSelection), name: .enabledModelsChanged, object: nil)
+        center.addObserver(self, selector: #selector(ensureModelSelection), name: ModelLimitsStore.didChangeNotification, object: nil)
         center.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         updateModelSelection()
 
@@ -447,7 +448,7 @@ final class ChatController: UIViewController, ComposerView.Delegate, UIScrollVie
                 completion(accounts.map { account in
                     UIMenu(title: account.account ?? account.provider.displayName, options: .displayInline, children: (account.models ?? []).map { model in
                         UIAction(title: model, state: account.provider == selected?.provider && model == selected?.model ? .on : .off) { _ in
-                            ComposerModelSelection.current = Self.selection(of: model, in: account)
+                            ComposerModelSelection.current = ComposerModelSelection.selection(of: model, in: account)
                         }
                     })
                 })
@@ -471,14 +472,6 @@ final class ChatController: UIViewController, ComposerView.Delegate, UIScrollVie
         }
     }
 
-    private static func selection(of model: String, in account: AgentAccount) -> ComposerModelSelection {
-        ComposerModelSelection(
-            provider: account.provider, model: model,
-            supportedEfforts: (account.reasoningEfforts?[model] ?? []).filter { [.low, .high, .max].contains($0) },
-            supportedTiers: account.serviceTiers?[model] ?? [],
-        )
-    }
-
     @objc dynamic func ensureModelSelection() {
         selectionCheck?.cancel()
         selectionCheck = Task {
@@ -486,7 +479,7 @@ final class ChatController: UIViewController, ComposerView.Delegate, UIScrollVie
             let accounts = EnabledModels.accounts(from: listed)
             if let current = ComposerModelSelection.current {
                 if let account = accounts.first(where: { $0.provider == current.provider && ($0.models ?? []).contains(current.model) }) {
-                    let refreshed = Self.selection(of: current.model, in: account)
+                    let refreshed = ComposerModelSelection.selection(of: current.model, in: account)
                     if refreshed != current {
                         ComposerModelSelection.current = refreshed
                     }
@@ -495,7 +488,7 @@ final class ChatController: UIViewController, ComposerView.Delegate, UIScrollVie
                 guard !listed.contains(where: { $0.provider == current.provider && $0.signedIn && $0.models == nil }) else { return }
             }
             guard let account = accounts.first, let model = account.models?.first else { return }
-            ComposerModelSelection.current = Self.selection(of: model, in: account)
+            ComposerModelSelection.current = ComposerModelSelection.selection(of: model, in: account)
         }
     }
 

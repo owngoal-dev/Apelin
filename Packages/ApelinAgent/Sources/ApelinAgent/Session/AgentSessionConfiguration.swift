@@ -26,8 +26,10 @@ struct AgentSessionConfiguration: Sendable {
 }
 
 extension AgentModelLimits {
-    /// Applies user context window / max output overrides to `model` (#68), capping automatic output at
-    /// a quarter of a custom window and sending explicit output limits on wires that omit automatic ones.
+    /// Applies user context window, max output, and reasoning overrides to `model` (#68, #91),
+    /// capping automatic output at a quarter of a custom window, sending explicit output limits on
+    /// wires that omit automatic ones, and enabling `reasoning_effort` on OpenAI-completions hosts
+    /// where URL heuristics would otherwise suppress it.
     func applied(to model: Model) -> Model {
         var model = model
         if let window = contextWindow {
@@ -41,6 +43,14 @@ extension AgentModelLimits {
             var compat = model.compat ?? ModelCompat()
             compat.omitsAutomaticOutputLimit = false
             model.compat = compat
+        }
+        if let reasoning {
+            model.reasoning = reasoning
+            if reasoning, model.api == "openai-completions", model.compat?.supportsReasoningEffort == nil {
+                var compat = model.compat ?? ModelCompat()
+                compat.supportsReasoningEffort = true
+                model.compat = compat
+            }
         }
         return model
     }

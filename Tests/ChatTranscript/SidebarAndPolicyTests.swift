@@ -283,5 +283,40 @@ func checkAppPolicies() throws {
     defaults.removeObject(forKey: "composer.modelSelection")
     EnabledModels.forgetRetiredProviders(in: defaults)
     check(defaults.object(forKey: "composer.modelSelection") == nil)
+
+    // ModelLimitsStore reasoning & ComposerModelSelection effort resolution
+    let limitsSuite = "wiki.qaq.apelin.test.model-limits-\(UUID())", limitsDefaults = UserDefaults(suiteName: limitsSuite)!
+    defer { limitsDefaults.removePersistentDomain(forName: limitsSuite) }
+    var notifications = 0
+    let observer = NotificationCenter.default.addObserver(forName: ModelLimitsStore.didChangeNotification, object: nil, queue: nil) { _ in
+        notifications += 1
+    }
+    defer { NotificationCenter.default.removeObserver(observer) }
+
+    ModelLimitsStore.save(AgentModelLimits(contextWindow: 128_000, maxOutputTokens: 16384, reasoning: true), for: .openAICompatible, model: "my-reasoner", in: limitsDefaults)
+    check(ModelLimitsStore.limits(for: .openAICompatible, model: "my-reasoner", in: limitsDefaults) == AgentModelLimits(contextWindow: 128_000, maxOutputTokens: 16384, reasoning: true))
+    check(notifications == 1)
+
+    ModelLimitsStore.save(AgentModelLimits(reasoning: false), for: .openAI, model: "gpt-5.4", in: limitsDefaults)
+    check(ModelLimitsStore.limits(for: .openAI, model: "gpt-5.4", in: limitsDefaults) == AgentModelLimits(reasoning: false))
+    check(notifications == 2)
+
+    let compatAccount = AgentAccount(provider: .openAICompatible, method: .apiKey, signedIn: true, models: ["my-reasoner", "plain-model"], usesAPIKey: true)
+    let openAIAccount = AgentAccount(
+        provider: .openAI, method: .apiKey, signedIn: true, models: ["gpt-5.4", "o-custom"], usesAPIKey: true,
+        reasoningEfforts: ["gpt-5.4": [.off, .low, .medium, .high, .xhigh]],
+    )
+    check(ComposerModelSelection.selection(of: "my-reasoner", in: compatAccount, in: limitsDefaults).supportedEfforts == [.off, .low, .medium, .high])
+    check(ComposerModelSelection.selection(of: "plain-model", in: compatAccount, in: limitsDefaults).supportedEfforts == [])
+    check(ComposerModelSelection.selection(of: "gpt-5.4", in: openAIAccount, in: limitsDefaults).supportedEfforts == [])
+    check(ComposerModelSelection.supportedEfforts(for: "gpt-5.4", in: openAIAccount, limits: nil) == [.low, .high])
+    check(ComposerModelSelection.supportedEfforts(for: "o-custom", in: openAIAccount, limits: AgentModelLimits(reasoning: true)) == [.off, .low, .medium, .high])
+
+    ModelLimitsStore.save(AgentModelLimits(), for: .openAICompatible, model: "my-reasoner", in: limitsDefaults)
+    check(ModelLimitsStore.limits(for: .openAICompatible, model: "my-reasoner", in: limitsDefaults) == nil)
+    check(notifications == 3)
+    ModelLimitsStore.remove(forName: AgentProvider.openAI.rawValue, in: limitsDefaults)
+    check(ModelLimitsStore.limits(for: .openAI, model: "gpt-5.4", in: limitsDefaults) == nil)
+    check(notifications == 4)
     print("ok: completed builds, star prompt, sign-in elsewhere, web address, linked package and retired-provider cleanup")
 }

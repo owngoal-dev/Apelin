@@ -1,23 +1,29 @@
 import ApelinProtocol
 import UIKit
 
-/// Per-model context window and max output overrides for API-key accounts (#68).
+/// Per-model context window, max output, and thinking level overrides for API-key accounts (#68, #91).
 final class ModelLimitsController: FormTableController {
     @objc dynamic var onSave: (() -> Void)?
 
     private let provider: AgentProvider
     private let model: String
     private let automatic: AgentModelLimits?
+    private let catalogSupportsReasoning: Bool
+    @objc private dynamic var reasoningEnabled: Bool
     private lazy var windowField = makeNumberField(title: String(localized: "Context Window"), value: savedLimits?.contextWindow, automatic: automatic?.contextWindow)
     private lazy var outputField = makeNumberField(title: String(localized: "Maximum Output"), value: savedLimits?.maxOutputTokens, automatic: automatic?.maxOutputTokens)
+    private lazy var windowCell = UITableViewCell.formField(windowField)
+    private lazy var outputCell = UITableViewCell.formField(outputField)
     private var savedLimits: AgentModelLimits? {
         ModelLimitsStore.limits(for: provider, model: model)
     }
 
-    init(provider: AgentProvider, model: String, automatic: AgentModelLimits?) {
+    init(provider: AgentProvider, model: String, automatic: AgentModelLimits?, catalogSupportsReasoning: Bool) {
         self.provider = provider
         self.model = model
         self.automatic = automatic
+        self.catalogSupportsReasoning = catalogSupportsReasoning
+        reasoningEnabled = ModelLimitsStore.limits(for: provider, model: model)?.reasoning ?? catalogSupportsReasoning
         super.init()
     }
 
@@ -31,19 +37,39 @@ final class ModelLimitsController: FormTableController {
         tableView.estimatedRowHeight = 52
         windowField.addAction(UIAction { [weak self] _ in self?.updateOutputPlaceholder() }, for: .editingChanged)
         updateOutputPlaceholder()
+        updateSections(animatingDifferences: false)
+    }
+
+    @objc private dynamic func updateSections(animatingDifferences: Bool = true) {
         let share = AgentContextBudget.automaticCompaction.formatted(.percent)
-        apply([
+        var sections = [
             FormSection(
                 "window", header: String(localized: "Context Window"),
                 footer: String(localized: "The total tokens a model can process at once. Apelin compacts the chat when the context reaches \(share) of this window."),
-                rows: [.view("window", cell: .formField(windowField)) { [weak self] in self?.windowField.becomeFirstResponder() }],
+                rows: [.view("window", cell: windowCell) { [weak self] in self?.windowField.becomeFirstResponder() }],
             ),
             FormSection(
                 "output", header: String(localized: "Maximum Output"),
                 footer: String(localized: "The maximum tokens one reply can use, including the model’s thinking. Leave a field empty to use the automatic value. A custom value cannot exceed what the server allows."),
-                rows: [.view("output", cell: .formField(outputField)) { [weak self] in self?.outputField.becomeFirstResponder() }],
+                rows: [.view("output", cell: outputCell) { [weak self] in self?.outputField.becomeFirstResponder() }],
             ),
-        ], animatingDifferences: false)
+            FormSection(
+                "thinking",
+                footer: String(localized: "Shows the thinking level selector for this model in chat. Turn this on only for models that support reasoning effort."),
+                rows: [.toggle("thinking", title: String(localized: "Thinking Levels"), isOn: reasoningEnabled) { [weak self] on in
+                    self?.reasoningEnabled = on
+                    self?.updateSections()
+                }],
+            ),
+        ]
+        if savedLimits != nil {
+            sections.append(FormSection("reset", rows: [
+                .action("reset", title: String(localized: "Reset to Automatic"), destructive: true) { [weak self] in
+                    self?.resetToAutomatic()
+                },
+            ]))
+        }
+        apply(sections, animatingDifferences: animatingDifferences)
     }
 
     private func makeNumberField(title: String, value: Int?, automatic: Int?) -> UITextField {
@@ -83,7 +109,8 @@ final class ModelLimitsController: FormTableController {
             presentNotice(title: "Invalid Token Limit", message: "Enter a whole number of tokens, or leave the field empty to use the automatic value.")
             return
         }
-        let limits = AgentModelLimits(contextWindow: window, maxOutputTokens: output)
+        let reasoning: Bool? = reasoningEnabled == catalogSupportsReasoning ? nil : reasoningEnabled
+        let limits = AgentModelLimits(contextWindow: window, maxOutputTokens: output, reasoning: reasoning)
         let automaticWindow = automatic?.contextWindow
         if let problem = limits.problems(automaticWindow: automaticWindow).first {
             presentNotice(title: "Invalid Token Limit", message: Self.message(problem))
@@ -95,6 +122,13 @@ final class ModelLimitsController: FormTableController {
             onSave?()
             navigationController?.popViewController(animated: true)
         }
+    }
+
+    @objc private dynamic func resetToAutomatic() {
+        view.endEditing(true)
+        ModelLimitsStore.save(nil, for: provider, model: model)
+        onSave?()
+        navigationController?.popViewController(animated: true)
     }
 
     private func confirm(_ warnings: ArraySlice<AgentModelLimits.Warning>, then save: @escaping () -> Void) {

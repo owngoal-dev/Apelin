@@ -123,7 +123,11 @@ enum ProviderModels {
             let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             url.path = ("/" + path + (path.hasSuffix("v1") ? "/models" : "/v1/models")).replacingOccurrences(of: "//", with: "/")
         } else if [.openAI, .openAICompatible, .openRouter, .deepSeek].contains(provider.kind) {
-            let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            var segments = url.path.split(separator: "/")
+            if provider.kind == .openAICompatible, segments.last == "responses" {
+                segments.removeLast()
+            }
+            let path = segments.joined(separator: "/")
             url.path = "/" + (path.isEmpty ? "v1" : path) + "/models"
         } else if provider == .google {
             url.path = "/v1beta/models"

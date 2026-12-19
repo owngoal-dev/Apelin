@@ -42,6 +42,19 @@ struct ProviderSignInTests {
         #expect(ProviderModels.list(.openAICompatible, credentials: Self.key(extras: ["baseUrl": .string("https://example.invalid/v1"), "defaultModel": .string("custom-model")])) == ["custom-model"])
         #expect(!ProviderModels.usesAPIKey(.githubCopilot, credentials: oauth) && ProviderModels.usesAPIKey(.anthropic, credentials: oauth))
 
+        for (base, expected) in [
+            ("https://relay.example/v1/responses", "https://relay.example/v1/models"),
+            ("https://relay.example/v1/responses/", "https://relay.example/v1/models"),
+            ("https://relay.example/responses", "https://relay.example/v1/models"),
+            ("https://relay.example/api/paas/v4/responses", "https://relay.example/api/paas/v4/models"),
+            ("https://relay.example/my-responses", "https://relay.example/my-responses/models"),
+            ("https://relay.example/v1", "https://relay.example/v1/models"),
+            ("https://relay.example", "https://relay.example/v1/models"),
+        ] {
+            let req = try #require(ProviderModels.modelRequest(.openAICompatible, credentials: Self.key(extras: ["baseUrl": .string(base)])))
+            #expect(req.url?.absoluteString == expected, "\(base)")
+        }
+
         let relayed = await ProviderModels.automaticLimits(.openAICompatible, credentials: Self.key(extras: ["baseUrl": .string("https://relay.example/v1"), "defaultModel": .string("relay-model")]), models: ["relay-model", "other"])
         let dsLimits = await ProviderModels.automaticLimits(.openAICompatible, credentials: Self.key(extras: ["baseUrl": .string("https://api.deepseek.com"), "defaultModel": .string("deepseek-v4-pro")]), models: ["deepseek-v4-pro"])
         let claudeLimits = await ProviderModels.automaticLimits(.anthropic, credentials: Self.key(), models: ["unknown-claude"])
@@ -151,15 +164,204 @@ struct ProviderSignInTests {
         #expect(images.count == 3 && images.allSatisfy { ($0["image_url"] as? [String: String])?["url"] == "data:image/png;base64," + Self.png })
         #expect(!String(decoding: data, as: UTF8.self).contains("image omitted") && root["model"] as? String == "deepseek-flash")
     }
+
+    @Test
+    func `Responses URL builder handles bare host, versioned paths, and explicit responses endpoints`() throws {
+        let fallback = try #require(URL(string: "https://api.openai.com"))
+        let cases: [(String, String)] = [
+            ("", "https://api.openai.com/v1/responses"),
+            ("https://api.openai.com", "https://api.openai.com/v1/responses"),
+            ("https://api.openai.com/", "https://api.openai.com/v1/responses"),
+            ("https://api.openai.com/v1", "https://api.openai.com/v1/responses"),
+            ("https://api.openai.com/v1/", "https://api.openai.com/v1/responses"),
+            ("https://open.bigmodel.cn/api/paas/v4", "https://open.bigmodel.cn/api/paas/v4/responses"),
+            ("https://open.bigmodel.cn/api/paas/v4/", "https://open.bigmodel.cn/api/paas/v4/responses"),
+            ("https://relay.example.com/proxy", "https://relay.example.com/proxy/v1/responses"),
+            ("https://relay.example.com/v1/responses", "https://relay.example.com/v1/responses"),
+            ("https://relay.example.com/v1/responses/", "https://relay.example.com/v1/responses"),
+            ("https://relay.example.com/responses", "https://relay.example.com/responses"),
+            ("https://relay.example.com/my-responses", "https://relay.example.com/my-responses/v1/responses"),
+        ]
+        for (base, expected) in cases {
+            #expect(ProviderRegistration.responsesURL(baseURL: base, fallback: fallback).absoluteString == expected, "\(base)")
+        }
+    }
+
+    @Test(arguments: [AgentProvider.openAICompatible, .openAICompatibleEndpoint(2)])
+    func `Responses API key verification posts to v1 responses and rejects errors or empty answers without leaking secrets`(provider: AgentProvider) async throws {
+        let answer = """
+        data: {"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}
+
+        data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[]}}
+
+        data: {"type":"response.content_part.added","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}
+
+        data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"OK"}
+
+        data: {"type":"response.content_part.done","output_index":0,"content_index":0,"part":{"type":"output_text","text":"OK"}}
+
+        data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message"}}
+
+        data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":5,"output_tokens":1}}}
+
+        """
+        let empty = """
+        data: {"type":"response.created","response":{"id":"resp_2","status":"in_progress"}}
+
+        data: {"type":"response.completed","response":{"id":"resp_2","status":"completed","usage":{"input_tokens":5,"output_tokens":0}}}
+
+        """
+        for (status, body, succeeds) in [(200, answer, true), (200, empty, false), (401, "{\"error\":{\"message\":\"candidate-secret\"}}", false)] {
+            let params = NWParameters.tcp; params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+            let server = try NWListener(using: params); defer { server.cancel() }
+            let (ports, ready) = AsyncStream<UInt16>.makeStream()
+            server.stateUpdateHandler = { state in
+                switch state {
+                case .ready: if let p = server.port {
+                        ready.yield(p.rawValue)
+                    }; ready.finish()
+                case .waiting, .failed, .cancelled: ready.finish()
+                default: break
+                }
+            }
+            server.newConnectionHandler = { conn in conn.start(queue: DispatchQueue(label: "verify-responses-conn")); Self.respondResponses(conn, status: status, body: body) }
+            server.start(queue: DispatchQueue(label: "verify-responses-listener"))
+            let port = try #require(await ports.first { _ in true })
+            let creds = Self.key("candidate-secret", extras: [
+                "baseUrl": .string("http://127.0.0.1:\(port)/v1"),
+                "defaultModel": .string("verification-model"),
+                "apiFormat": .string(AgentOpenAICompatibleAPI.responses.rawValue),
+            ])
+            if succeeds {
+                try await ProviderKeyVerification.verify(provider, creds)
+            } else {
+                do { try await ProviderKeyVerification.verify(provider, creds); Issue.record("verification accepted error/empty") }
+                catch let error as ApelinError { #expect(error.code == .unavailable && !error.message.contains("candidate-secret")) }
+            }
+        }
+    }
+
+    private static func respondResponses(_ conn: NWConnection, status: Int, body: String, received: Data = Data()) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, ended, error in
+            let req = received + (data ?? Data())
+            let sep = req.range(of: Data("\r\n\r\n".utf8))
+            let header = sep.map { String(decoding: req[..<$0.lowerBound], as: UTF8.self) } ?? ""
+            let len = header.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("content-length:") }.flatMap { Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) } ?? 0
+            guard let sep, req.count - sep.upperBound >= len else {
+                if ended || error != nil {
+                    conn.cancel()
+                } else {
+                    respondResponses(conn, status: status, body: body, received: req)
+                }
+                return
+            }
+            #expect(header.hasPrefix("POST /v1/responses HTTP/1.1") && header.lowercased().contains("authorization: bearer candidate-secret"))
+            let payload = try? JSONSerialization.jsonObject(with: Data(req[sep.upperBound...])) as? [String: Any]
+            #expect(payload?["model"] as? String == "verification-model" && payload?["stream"] as? Bool == true && payload?["input"] != nil)
+            let resp = "HTTP/1.1 \(status) Test\r\nContent-Type: text/event-stream\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+            conn.send(content: Data(resp.utf8), completion: .contentProcessed { _ in conn.cancel() })
+        }
+    }
+
+    @Test
+    func `Responses API supports multi-turn tool calls, disables WebSocket, and isolates concurrent Completions and Responses endpoints`() async throws {
+        let completionsStoreID = CredentialProviderID.openAICompatible
+        let responsesStoreID = CredentialProviderID.openAICompatibleEndpoint(2)
+        let source = DeliveredCredentialSource([
+            completionsStoreID: Self.key("completions-secret", extras: [
+                "baseUrl": .string("https://completions.example/v1"),
+                "defaultModel": .string("chat-model"),
+            ]),
+            responsesStoreID: Self.key("responses-secret", extras: [
+                "baseUrl": .string("https://responses.example/api/paas/v4"),
+                "defaultModel": .string("resp-model"),
+                "apiFormat": .string(AgentOpenAICompatibleAPI.responses.rawValue),
+                "reasoning": .bool(true),
+                "contextWindow": .int(200_000),
+                "maxTokens": .int(64000),
+            ]),
+        ])
+        let manager = OAuthManager(source: source)
+        let completions = try #require(try await ProviderRegistration.resolve(storeID: completionsStoreID, manager: manager))
+        let responses = try #require(try await ProviderRegistration.resolve(storeID: responsesStoreID, manager: manager))
+
+        #expect(completions.model.api == "openai-completions" && completions.model.provider == CredentialProviderID.openAICompatible)
+        #expect(responses.model.api == "openai-responses" && responses.model.provider == CredentialProviderID.openAICompatible)
+        #expect(responses.model.reasoning && responses.model.contextWindow == 200_000 && responses.model.maxTokens == 64000 && responses.model.input == [.text, .image])
+
+        let completionsToken = try await completions.authResolver?(completions.model, nil)?.token
+        let responsesToken = try await responses.authResolver?(responses.model, nil)?.token
+        #expect(completionsToken == "completions-secret" && responsesToken == "responses-secret")
+
+        let registeredCompletions = await APIRegistry.shared.provider(scope: CredentialProviderID.openAICompatible, api: "openai-completions")
+        let registeredResponses = try #require(await APIRegistry.shared.provider(scope: CredentialProviderID.openAICompatible, api: "openai-responses") as? OpenAIResponsesProvider)
+        #expect(registeredCompletions != nil && registeredResponses.webSocketClient == nil)
+
+        // Verify multi-turn tool call + tool result + follow-up encoding over OpenAIResponsesProvider.
+        let responsesSSE = """
+        data: {"type":"response.created","response":{"id":"resp_t","status":"in_progress"}}
+
+        data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_t","role":"assistant","content":[]}}
+
+        data: {"type":"response.content_part.added","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}
+
+        data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"Done"}
+
+        data: {"type":"response.content_part.done","output_index":0,"content_index":0,"part":{"type":"output_text","text":"Done"}}
+
+        data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message"}}
+
+        data: {"type":"response.completed","response":{"id":"resp_t","status":"completed","usage":{"input_tokens":10,"output_tokens":2}}}
+
+        """
+        let client = ImageRequestCapture(reply: responsesSSE)
+        let provider = OpenAIResponsesProvider(
+            api: "openai-responses",
+            client: client,
+            webSocketClient: nil,
+            defaultAPIKey: "wrong-key",
+            urlBuilder: { model, _, fallback in
+                ProviderRegistration.responsesURL(baseURL: model.baseURL, fallback: fallback)
+            },
+        )
+        let assistant = AssistantMessage(
+            content: [.toolCall(ToolCall(id: "call_1", name: "calc", arguments: .object(["a": .int(1)])))],
+            api: "openai-responses",
+            provider: CredentialProviderID.openAICompatible,
+            model: responses.model.id,
+            stopReason: .toolUse,
+        )
+        let context = Context(messages: [
+            .user(UserMessage(text: "Compute 1 + 1.")),
+            .assistant(assistant),
+            .toolResult(ToolResultMessage(toolCallId: "call_1", toolName: "calc", content: [.text(TextContent(text: "2"))])),
+            .user(UserMessage(text: "Confirm the result.")),
+        ])
+        let auth = try #require(try await responses.authResolver?(responses.model, nil))
+        let stream = provider.stream(model: responses.model, context: context, options: StreamOptions(maxTokens: 32, resolvedAuth: auth, verbose: false))
+        for await _ in stream {}
+        let result = await stream.result()
+        let req = try #require(await client.request), data = try #require(req.body)
+        let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let input = try #require(root["input"] as? [[String: Any]])
+        #expect(result.stopReason == .stop && req.url.absoluteString == "https://responses.example/api/paas/v4/responses" && req.headers["Authorization"] == "Bearer responses-secret")
+        #expect(root["model"] as? String == "resp-model")
+        #expect(input.contains { $0["type"] as? String == "function_call" && $0["call_id"] as? String == "call_1" })
+        #expect(input.contains { $0["type"] as? String == "function_call_output" && $0["call_id"] as? String == "call_1" })
+    }
 }
 
 private actor ImageRequestCapture: HTTPClient {
     struct Request: Sendable { var url: URL; var headers: [String: String]; var body: Data? }
+    let reply: String
     var request: Request?
+    init(reply: String = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n") {
+        self.reply = reply
+    }
+
     func stream(url: URL, method: String, headers: [String: String], body: Data?, cancellation _: CancellationHandle?) async throws -> (HTTPURLResponse, AsyncThrowingStream<Data, Error>) {
         #expect(method == "POST"); request = Request(url: url, headers: headers, body: body)
         let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["content-type": "text/event-stream"]))
-        let reply = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
         return (response, AsyncThrowingStream { $0.yield(Data(reply.utf8)); $0.finish() })
     }
 }

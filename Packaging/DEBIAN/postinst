@@ -47,45 +47,78 @@ done
 # handed the wrong label and its errors are no longer silenced.
 label=wiki.qaq.apelind
 launch_plist="@PREFIX@/Library/LaunchDaemons/$label.plist"
-# A successful bootstrap reply alone does not prove a job was registered.
+# A successful bootstrap reply alone does not prove a job was registered, and
+# a stub or non-standard launchctl can exit 0 on `print` for an absent service.
+# Confirm both exit status and a real launchd service header (`<label> = {`).
 loaded() {
     for domain in system user/501 gui/501; do
-        if "$launchctl" print "$domain/$label" >/dev/null 2>&1; then
-            return 0
-        fi
+        out="$("$launchctl" print "$domain/$label" 2>/dev/null)" || continue
+        case "$out" in
+            *"$label = {"*) return 0 ;;
+        esac
     done
     return 1
 }
 
-if launchctl="$(find_tool launchctl)"; then
+bootout_existing() {
     # Roothide redirects system + plist to the foreground user's domain.
     # Use the same path form for bootout; the service-label form does not
-    # make that redirection. Also clear labels left by previous versions.
+    # always make that redirection. Also clear labels left by previous versions.
     "$launchctl" bootout system "$launch_plist" 2>/dev/null || true
+    "$launchctl" bootout user/501 "$launch_plist" 2>/dev/null || true
     "$launchctl" bootout "system/$label" 2>/dev/null || true
+    "$launchctl" bootout "user/foreground/$label" 2>/dev/null || true
     "$launchctl" bootout "user/501/$label" 2>/dev/null || true
     "$launchctl" bootout "gui/501/$label" 2>/dev/null || true
-    "$launchctl" enable "system/$label" 2>/dev/null || true
-    waited=0
-    while loaded; do
-        if [ "$waited" -ge 15 ]; then
-            echo "error: Apelin's background service ($label) did not finish unloading. Try installing again." >&2
-            exit 1
+}
+
+if launchctl="$(find_tool launchctl)"; then
+    # Verify `launchctl print` fails for an absent probe label before trusting
+    # it to wait on unloading or confirm registration.
+    can_probe=1
+    if "$launchctl" print "system/$label.probe.$$" >/dev/null 2>&1; then
+        can_probe=0
+    fi
+
+    if [ "$can_probe" -eq 1 ]; then
+        if loaded; then
+            bootout_existing
+            waited=0
+            while loaded; do
+                if [ "$waited" -eq 5 ]; then
+                    bootout_existing
+                    "$launchctl" remove "$label" 2>/dev/null || true
+                fi
+                if [ "$waited" -ge 15 ]; then
+                    echo "error: Apelin's background service ($label) did not finish unloading. Try installing again." >&2
+                    exit 1
+                fi
+                waited=$((waited + 1))
+                sleep 1
+            done
         fi
-        waited=$((waited + 1))
-        sleep 1
-    done
-    # Bootout returns before launchd finishes tearing down the old service.
-    # EALREADY during this interval can still leave no registered job.
-    attempt=0
-    while [ "$attempt" -lt 15 ]; do
-        failure="$("$launchctl" bootstrap system "$launch_plist" 2>&1)" || true
-        if loaded; then exit 0; fi
-        failure="$("$launchctl" bootstrap user/501 "$launch_plist" 2>&1)" || true
-        if loaded; then exit 0; fi
-        attempt=$((attempt + 1))
-        if [ "$attempt" -lt 15 ]; then sleep 1; fi
-    done
+        "$launchctl" enable "system/$label" 2>/dev/null || true
+        # Bootout returns before launchd finishes tearing down the old service.
+        # EALREADY during this interval can still leave no registered job.
+        attempt=0
+        while [ "$attempt" -lt 15 ]; do
+            failure="$("$launchctl" bootstrap system "$launch_plist" 2>&1)" || true
+            if loaded; then exit 0; fi
+            failure="$("$launchctl" bootstrap user/501 "$launch_plist" 2>&1)" || true
+            if loaded; then exit 0; fi
+            attempt=$((attempt + 1))
+            if [ "$attempt" -lt 15 ]; then sleep 1; fi
+        done
+    else
+        bootout_existing
+        "$launchctl" enable "system/$label" 2>/dev/null || true
+        if failure="$("$launchctl" bootstrap system "$launch_plist" 2>&1)"; then
+            exit 0
+        fi
+        if failure="$("$launchctl" bootstrap user/501 "$launch_plist" 2>&1)"; then
+            exit 0
+        fi
+    fi
     echo "error: Apelin's background service ($label) could not be registered: ${failure:-launchctl gave no reason}. Try installing again." >&2
     exit 1
 else

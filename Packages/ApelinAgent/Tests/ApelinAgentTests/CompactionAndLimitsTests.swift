@@ -155,6 +155,52 @@ struct CompactionAndLimitsTests {
         #expect(ContextNote.removing(text, from: output + [.text(TextContent(text: text))]) == output && ContextNote.removing(text, from: output) == output)
     }
 
+    @Test
+    func `model limits reasoning overrides model reasoning, completions compat, and title reasoning`() {
+        var existingCompat = ModelCompat()
+        existingCompat.supportsStore = false
+        let relay = Model(
+            id: "custom-reasoner",
+            api: "openai-completions",
+            provider: "openai-compatible",
+            baseURL: "https://api.together.xyz/v1",
+            reasoning: false,
+            compat: existingCompat,
+        )
+        let enabled = AgentModelLimits(reasoning: true).applied(to: relay)
+        #expect(enabled.reasoning == true)
+        #expect(enabled.compat?.supportsReasoningEffort == true)
+        #expect(enabled.compat?.supportsStore == false)
+
+        var pinnedOffCompat = ModelCompat()
+        pinnedOffCompat.supportsReasoningEffort = false
+        let pinnedOff = Model(id: "grok-custom", api: "openai-completions", provider: "xai", baseURL: "https://api.x.ai/v1", reasoning: false, compat: pinnedOffCompat)
+        let pinnedEnabled = AgentModelLimits(reasoning: true).applied(to: pinnedOff)
+        #expect(pinnedEnabled.reasoning == true)
+        #expect(pinnedEnabled.compat?.supportsReasoningEffort == false)
+
+        let responses = Model(id: "custom-responses", api: "openai-responses", provider: "openai-compatible", baseURL: "https://relay.example/v1", reasoning: false)
+        let responsesEnabled = AgentModelLimits(reasoning: true).applied(to: responses)
+        #expect(responsesEnabled.reasoning == true)
+        #expect(responsesEnabled.compat == nil)
+
+        let catalogReasoning = Model(
+            id: "gpt-5.4",
+            api: "openai-responses",
+            provider: "openai",
+            reasoning: true,
+            thinkingLevelMap: ["off": "none", "minimal": nil, "low": "low", "high": "high"],
+        )
+        let disabled = AgentModelLimits(reasoning: false).applied(to: catalogReasoning)
+        #expect(disabled.reasoning == false)
+        #expect(disabled.compat == nil)
+
+        #expect(AgentSession.titleReasoning(for: relay) == nil)
+        #expect(AgentSession.titleReasoning(for: enabled) == .low)
+        #expect(AgentSession.titleReasoning(for: catalogReasoning) == .minimal)
+        #expect(AgentSession.titleReasoning(for: disabled) == nil)
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func `session applies live model limits and attaches hidden context-usage notes to tool results`() async throws {
         let home = try TemporaryHome()
