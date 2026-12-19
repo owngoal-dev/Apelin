@@ -24,6 +24,33 @@ struct ComposerModelSelection: Codable, Equatable {
         ModelLimitsStore.limits(for: provider, model: model)
     }
 
+    static let customReasoningEfforts: [AgentReasoningEffort] = [.off, .low, .medium, .high]
+
+    static func catalogEfforts(for model: String, in account: AgentAccount) -> [AgentReasoningEffort] {
+        (account.reasoningEfforts?[model] ?? []).filter { [.low, .high, .max].contains($0) }
+    }
+
+    static func supportedEfforts(for model: String, in account: AgentAccount, limits: AgentModelLimits?) -> [AgentReasoningEffort] {
+        if limits?.reasoning == false {
+            return []
+        }
+        let catalog = catalogEfforts(for: model, in: account)
+        if !catalog.isEmpty {
+            return catalog
+        }
+        return limits?.reasoning == true ? customReasoningEfforts : []
+    }
+
+    static func selection(of model: String, in account: AgentAccount, in defaults: UserDefaults = .standard) -> Self {
+        let limits = ModelLimitsStore.limits(for: account.provider, model: model, in: defaults)
+        return Self(
+            provider: account.provider,
+            model: model,
+            supportedEfforts: supportedEfforts(for: model, in: account, limits: limits),
+            supportedTiers: account.serviceTiers?[model] ?? [],
+        )
+    }
+
     static var current: Self? {
         get { UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(Self.self, from: $0) } }
         set {

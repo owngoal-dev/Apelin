@@ -74,19 +74,19 @@ final class ModelActivationController: FormTableController, UISearchResultsUpdat
                 updateRows()
             }
             guard usesAPIKey else { return .checkmark(model, title: model, selected: isSelected, onSelect: onSelect) }
-            let limited = ModelLimitsStore.limits(for: account.provider, model: model) != nil
-            // Leading checkmark keeps names aligned; trailing button opens token limits (#68).
+            let limits = ModelLimitsStore.limits(for: account.provider, model: model)
+            // Leading checkmark keeps names aligned; trailing button opens model settings (#68, #91).
             return .value(
-                model, title: model, detail: limited ? String(localized: "Custom token limits") : nil, style: .plain,
+                model, title: model, detail: Self.detail(for: limits), style: .plain,
                 image: .symbol(systemName: "checkmark", .semibold), tint: isSelected ? .tintColor : .clear, detailColor: .secondaryLabel, textLines: 0,
                 accessoryView: { [weak self] in
                     UIButton(type: .detailDisclosure, primaryAction: UIAction { [weak self] _ in self?.showLimits(of: model) }).then {
-                        $0.accessibilityLabel = String(localized: "Token Limits")
+                        $0.accessibilityLabel = String(localized: "Model Settings")
                     }
                 },
                 a11y: FormAccessibility(
                     traits: isSelected ? [.button, .selected] : [.button],
-                    customActions: [FormA11yAction(name: String(localized: "Token Limits")) { [weak self] in self?.showLimits(of: model); return true }],
+                    customActions: [FormA11yAction(name: String(localized: "Model Settings")) { [weak self] in self?.showLimits(of: model); return true }],
                 ),
                 swipe: { [weak self] in
                     guard let self, usesAPIKey, !saving else { return nil }
@@ -110,9 +110,27 @@ final class ModelActivationController: FormTableController, UISearchResultsUpdat
         )])
     }
 
+    private static func detail(for limits: AgentModelLimits?) -> String? {
+        guard let limits else { return nil }
+        let hasTokenLimits = limits.contextWindow != nil || limits.maxOutputTokens != nil
+        switch (hasTokenLimits, limits.reasoning) {
+        case (true, nil): return String(localized: "Custom token limits")
+        case (false, true): return String(localized: "Thinking levels on")
+        case (false, false): return String(localized: "Thinking levels off")
+        case (true, _): return String(localized: "Custom model settings")
+        case (false, nil): return nil
+        }
+    }
+
     @objc private dynamic func showLimits(of model: String) {
         guard !saving else { return }
-        let page = ModelLimitsController(provider: account.provider, model: model, automatic: automaticLimits[model])
+        let catalogSupportsReasoning = !ComposerModelSelection.catalogEfforts(for: model, in: account).isEmpty
+        let page = ModelLimitsController(
+            provider: account.provider,
+            model: model,
+            automatic: automaticLimits[model],
+            catalogSupportsReasoning: catalogSupportsReasoning,
+        )
         page.onSave = { [weak self] in self?.updateRows() }
         navigationController?.pushViewController(page, animated: true)
     }

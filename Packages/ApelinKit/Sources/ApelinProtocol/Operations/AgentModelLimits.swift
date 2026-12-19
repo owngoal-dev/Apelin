@@ -3,6 +3,7 @@ import Foundation
 public struct AgentModelLimits: Codable, Sendable, Hashable {
     public var contextWindow: Int?
     public var maxOutputTokens: Int?
+    public var reasoning: Bool?
 
     public static let contextWindowRange = 1024 ... 10_000_000
     public static let maxOutputRange = 1 ... 1_000_000
@@ -10,12 +11,12 @@ public struct AgentModelLimits: Codable, Sendable, Hashable {
     public static let smallMaxOutput = 1024
     public static let automaticOutputShare = 4
 
-    public init(contextWindow: Int? = nil, maxOutputTokens: Int? = nil) {
-        self.contextWindow = contextWindow; self.maxOutputTokens = maxOutputTokens
+    public init(contextWindow: Int? = nil, maxOutputTokens: Int? = nil, reasoning: Bool? = nil) {
+        self.contextWindow = contextWindow; self.maxOutputTokens = maxOutputTokens; self.reasoning = reasoning
     }
 
     public var isAutomatic: Bool {
-        contextWindow == nil && maxOutputTokens == nil
+        contextWindow == nil && maxOutputTokens == nil && reasoning == nil
     }
 
     public static func automaticOutput(_ automatic: Int?, window: Int?) -> Int? {

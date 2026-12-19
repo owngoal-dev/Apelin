@@ -350,6 +350,38 @@ final class ProtocolDomainRuleTests: XCTestCase {
         XCTAssertLessThan(AgentContextBudget.compactionFloor, AgentContextBudget.suggestions[0])
     }
 
+    func testAgentModelLimitsReasoning() throws {
+        let on = AgentModelLimits(reasoning: true)
+        let off = AgentModelLimits(reasoning: false)
+        XCTAssertFalse(on.isAutomatic)
+        XCTAssertFalse(off.isAutomatic)
+        XCTAssertEqual(on.problems(), [])
+        XCTAssertEqual(off.problems(), [])
+        XCTAssertEqual(on.warnings(), [])
+        XCTAssertEqual(off.warnings(), [])
+        XCTAssertEqual(on.sanitized, on)
+        XCTAssertEqual(off.sanitized, off)
+        XCTAssertEqual(AgentModelLimits(contextWindow: 10, reasoning: true).sanitized, on)
+        XCTAssertEqual(AgentModelLimits(maxOutputTokens: 0, reasoning: false).sanitized, off)
+
+        let decodedLegacy = try JSONDecoder().decode(AgentModelLimits.self, from: Data(#"{"contextWindow":20000,"maxOutputTokens":4096}"#.utf8))
+        XCTAssertEqual(decodedLegacy, AgentModelLimits(contextWindow: 20000, maxOutputTokens: 4096))
+        XCTAssertNil(decodedLegacy.reasoning)
+        let decodedEmpty = try JSONDecoder().decode(AgentModelLimits.self, from: Data("{}".utf8))
+        XCTAssertTrue(decodedEmpty.isAutomatic)
+
+        let automaticEncoded = try String(decoding: JSONEncoder().encode(AgentModelLimits(contextWindow: 20000)), as: UTF8.self)
+        XCTAssertFalse(automaticEncoded.contains("reasoning"))
+        for limits in [on, off, AgentModelLimits(contextWindow: 64000, maxOutputTokens: 8192, reasoning: true)] {
+            let data = try JSONEncoder().encode(limits)
+            XCTAssertEqual(try JSONDecoder().decode(AgentModelLimits.self, from: data), limits)
+            let open = try JSONEncoder().encode(AgentOpenRequest(provider: .openAICompatible, model: "m", modelLimits: limits))
+            XCTAssertEqual(try JSONDecoder().decode(AgentOpenRequest.self, from: open).modelLimits, limits)
+            let prompt = try JSONEncoder().encode(AgentPromptRequest(sessionID: "s", text: "hi", modelLimits: limits))
+            XCTAssertEqual(try JSONDecoder().decode(AgentPromptRequest.self, from: prompt).modelLimits, limits)
+        }
+    }
+
     func testAgentToolNames() throws {
         let rule = try NSRegularExpression(pattern: "^[a-z][a-z0-9]*(_[a-z0-9]+)*$")
         for tool in AgentToolName.allCases {
