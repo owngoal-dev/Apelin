@@ -244,4 +244,97 @@ struct GitToolsDomainTests {
             #expect(h2.asked.isEmpty)
         }
     }
+
+    // MARK: GitHub fork, issue comments & Actions workflows
+
+    @Test
+    func `fork, issue comment, and workflow tools validate, gate, and forward wire requests`() async throws {
+        func wireGitHub(_ fake: FakeHost) {
+            fake.on(.gitRepositoryFork) {
+                let r = try $0.decode(GitRepositoryForkRequest.self)
+                let owner = r.organization ?? "someone"
+                let repoName = r.name ?? String(r.repository.split(separator: "/").last ?? "repo")
+                let full = "\(owner)/\(repoName)"
+                return (GitRepositoryForkResponse(fullName: full, url: "https://github.com/\(full)", cloneURL: "https://github.com/\(full).git", defaultBranch: "main", isPrivate: false), [])
+            }
+            fake.on(.gitIssueComment) {
+                let r = try $0.decode(GitIssueCommentRequest.self)
+                return (GitIssueCommentResponse(id: 901, url: "https://github.com/\(r.repository)/issues/\(r.issueNumber)#issuecomment-901", repository: r.repository, issueNumber: r.issueNumber), [])
+            }
+            fake.on(.gitWorkflowList) {
+                let r = try $0.decode(GitWorkflowListRequest.self)
+                return (GitWorkflowListResponse(repository: r.repository, workflows: [
+                    GitWorkflowSummary(id: 101, name: "CI", path: ".github/workflows/ci.yml", state: "active", url: "https://github.com/\(r.repository)/actions/workflows/ci.yml"),
+                ]), [])
+            }
+            fake.on(.gitWorkflowRun) {
+                let r = try $0.decode(GitWorkflowRunRequest.self)
+                return (GitWorkflowRunResponse(repository: r.repository, workflow: r.workflow, ref: r.ref, dispatched: true, actionsURL: "https://github.com/\(r.repository)/actions"), [])
+            }
+            fake.on(.gitWorkflowRunList) {
+                let r = try $0.decode(GitWorkflowRunListRequest.self)
+                return (GitWorkflowRunListResponse(repository: r.repository, runs: [
+                    GitWorkflowRunSummary(id: 5001, name: "CI", displayTitle: "Run CI", status: "completed", conclusion: "success", event: "workflow_dispatch", branch: r.branch ?? "main", sha: "abc1234", url: "https://github.com/\(r.repository)/actions/runs/5001"),
+                ]), [])
+            }
+        }
+
+        let h = try ToolHarness(mode: .confirm, decision: .approve(.once))
+        defer { h.remove() }
+        wireGitHub(h.fake)
+
+        // Read-only workflow listing runs without asking in Confirm
+        let listedOut = try await h.text(.gitListWorkflows, ["repository": "owngoal-dev/Apelin"])
+        let runsOut = try await h.text(.gitListWorkflowRuns, ["repository": "owngoal-dev/Apelin", "workflow": "ci.yml", "branch": "main", "limit": 5])
+        #expect(listedOut.contains(".github/workflows/ci.yml") && runsOut.contains("5001") && h.asked.isEmpty)
+
+        // Validation errors rejected before asking or hitting host
+        await #expect(throws: ToolArgumentError.self) { _ = try await h.run(.gitForkRepository, ["repository": "not-a-repo"]) }
+        await #expect(throws: ToolArgumentError.self) { _ = try await h.run(.gitForkRepository, ["repository": "a/b", "organization": "-bad"]) }
+        await #expect(throws: ToolArgumentError.self) { _ = try await h.run(.gitCommentIssue, ["repository": "a/b", "issue_number": 0, "body": "Hi"]) }
+        await #expect(throws: ToolArgumentError.self) { _ = try await h.run(.gitCommentIssue, ["repository": "a/b", "issue_number": 1, "body": "   "]) }
+        await #expect(throws: ToolArgumentError.self) { _ = try await h.run(.gitCommentIssue, ["repository": "a/b", "issue_number": 1, "body": .string("Token ghp_" + String(repeating: "a", count: 36))]) }
+        await #expect(throws: ToolArgumentError.self) { _ = try await h.run(.gitListWorkflows, ["repository": "bad"]) }
+        await #expect(throws: ToolArgumentError.self) { _ = try await h.run(.gitRunWorkflow, ["repository": "a/b", "workflow": "../ci.yml", "ref": "main"]) }
+        await #expect(throws: ToolArgumentError.self) { _ = try await h.run(.gitRunWorkflow, ["repository": "a/b", "workflow": "ci.yml", "ref": "bad ref"]) }
+        await #expect(throws: ToolArgumentError.self) { _ = try await h.run(.gitListWorkflowRuns, ["repository": "a/b", "workflow": "dir/ci.yml"]) }
+        #expect(h.asked.isEmpty)
+
+        // Fork asks with non-session scope and mentions async creation
+        let forkOut = try await h.text(.gitForkRepository, ["repository": "Lakr233/Irisin", "organization": "OwnGoal", "name": "Irisin-Fork", "default_branch_only": true])
+        #expect(forkOut.contains("OwnGoal/Irisin-Fork") && forkOut.contains("asynchronously"))
+        #expect(h.asked.last?.allowsSessionScope == false)
+        #expect(h.fake.requests(GitRepositoryForkRequest.self).last == GitRepositoryForkRequest(repository: "Lakr233/Irisin", organization: "OwnGoal", name: "Irisin-Fork", defaultBranchOnly: true))
+
+        // Issue comment asks with non-session scope (and allows owngoal-dev/Apelin)
+        let commentOut = try await h.text(.gitCommentIssue, ["repository": "owngoal-dev/Apelin", "issue_number": 93, "body": "Ready for review."])
+        #expect(commentOut.contains("issuecomment-901") && h.asked.last?.allowsSessionScope == false)
+        #expect(h.fake.requests(GitIssueCommentRequest.self).last == GitIssueCommentRequest(repository: "owngoal-dev/Apelin", issueNumber: 93, body: "Ready for review."))
+
+        // Workflow dispatch asks with non-session scope, normalizes inputs, and sends wire request
+        let runJSON = try await h.json(.gitRunWorkflow, ["repository": "owngoal-dev/Apelin", "workflow": "ci.yml", "ref": "main", "inputs": ["dry_run": true, "flavor": "roothide"]])
+        #expect(runJSON["dispatched"] as? Bool == true && h.asked.last?.allowsSessionScope == false)
+        #expect(h.fake.requests(GitWorkflowRunRequest.self).last == GitWorkflowRunRequest(repository: "owngoal-dev/Apelin", workflow: "ci.yml", ref: "main", inputs: ["dry_run": "true", "flavor": "roothide"]))
+
+        // Declined calls never hit host
+        h.fake.clearRequests()
+        h.setDecision(.deny(reason: "no"))
+        await #expect(throws: ToolDeniedError.self) { _ = try await h.run(.gitForkRepository, ["repository": "Lakr233/Irisin"]) }
+        await #expect(throws: ToolDeniedError.self) { _ = try await h.run(.gitCommentIssue, ["repository": "owngoal-dev/Apelin", "issue_number": 93, "body": "Hi"]) }
+        await #expect(throws: ToolDeniedError.self) { _ = try await h.run(.gitRunWorkflow, ["repository": "owngoal-dev/Apelin", "workflow": "ci.yml", "ref": "main"]) }
+        #expect(h.fake.requests(GitRepositoryForkRequest.self).isEmpty)
+        #expect(h.fake.requests(GitIssueCommentRequest.self).isEmpty)
+        #expect(h.fake.requests(GitWorkflowRunRequest.self).isEmpty)
+
+        // Relaxed and Full run without asking
+        for mode in [ApprovalMode.relaxed, .full] {
+            let h2 = try ToolHarness(mode: mode)
+            defer { h2.remove() }
+            wireGitHub(h2.fake)
+            _ = try await h2.run(.gitForkRepository, ["repository": "Lakr233/Irisin"])
+            _ = try await h2.run(.gitCommentIssue, ["repository": "owngoal-dev/Apelin", "issue_number": 93, "body": "Looks good"])
+            _ = try await h2.run(.gitRunWorkflow, ["repository": "owngoal-dev/Apelin", "workflow": "ci.yml", "ref": "main"])
+            #expect(h2.asked.isEmpty)
+        }
+    }
 }

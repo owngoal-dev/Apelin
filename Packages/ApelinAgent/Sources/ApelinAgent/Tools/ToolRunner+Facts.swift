@@ -1,10 +1,15 @@
 import enum ApelinCore.ProjectDisplayName
 import enum ApelinProtocol.AgentToolName
 import enum ApelinProtocol.FeedbackRules
+import struct ApelinProtocol.GitIssueCommentRequest
 import struct ApelinProtocol.GitIssueCreateRequest
 import struct ApelinProtocol.GitRepositoryCreateRequest
+import struct ApelinProtocol.GitRepositoryForkRequest
 import enum ApelinProtocol.GitRepositoryVisibility
 import struct ApelinProtocol.GitStatusResponse
+import struct ApelinProtocol.GitWorkflowListRequest
+import struct ApelinProtocol.GitWorkflowRunListRequest
+import struct ApelinProtocol.GitWorkflowRunRequest
 import Foundation
 import KWWKAI
 
@@ -113,6 +118,22 @@ extension ToolRunner {
                 throw ToolArgumentError("Not created: \(problem)")
             }
             facts.detail = .repositoryCreate(RepositoryCreateApproval(owner: request.owner, name: request.name, visibility: request.visibility, description: request.description))
+        case .gitForkRepository:
+            let request = try GitRepositoryForkRequest(
+                repository: arguments.requireString("repository").trimmingCharacters(in: .whitespaces),
+                organization: arguments.argNonEmptyString("organization")?.trimmingCharacters(in: .whitespaces),
+                name: arguments.argNonEmptyString("name")?.trimmingCharacters(in: .whitespaces),
+                defaultBranchOnly: arguments.argBool("default_branch_only"),
+            )
+            if let problem = request.problem {
+                throw ToolArgumentError("Not forked: \(problem)")
+            }
+            facts.detail = .repositoryFork(RepositoryForkApproval(
+                repository: request.repository,
+                organization: request.organization,
+                name: request.name,
+                defaultBranchOnly: request.defaultBranchOnly,
+            ))
         case .gitCreateIssue:
             let request = try GitIssueCreateRequest(
                 repository: arguments.requireString("repository").trimmingCharacters(in: .whitespaces),
@@ -129,6 +150,72 @@ extension ToolRunner {
                 throw ToolArgumentError("Nothing was posted: \(refusal.explanation).")
             }
             facts.detail = .issueCreate(IssueCreateApproval(repository: request.repository, title: request.title, body: request.body))
+        case .gitCommentIssue:
+            guard let issueNumber = arguments.argInt("issue_number") else {
+                throw ToolArgumentError("Nothing was posted: missing integer argument 'issue_number'.")
+            }
+            let request = try GitIssueCommentRequest(
+                repository: arguments.requireString("repository").trimmingCharacters(in: .whitespaces),
+                issueNumber: issueNumber,
+                body: arguments.requireString("body"),
+            )
+            if let problem = request.problem {
+                throw ToolArgumentError("Nothing was posted: \(problem)")
+            }
+            if let refusal = FeedbackRules.editRefusal(title: nil, body: request.body) {
+                throw ToolArgumentError("Nothing was posted: \(refusal.explanation).")
+            }
+            facts.detail = .issueComment(IssueCommentApproval(repository: request.repository, issueNumber: request.issueNumber, body: request.body))
+        case .gitListWorkflows:
+            let request = try GitWorkflowListRequest(repository: arguments.requireString("repository").trimmingCharacters(in: .whitespaces))
+            if let problem = request.problem {
+                throw ToolArgumentError(problem)
+            }
+        case .gitRunWorkflow:
+            var inputs: [String: String]?
+            if case let .object(fields) = arguments, let rawInputs = fields["inputs"], rawInputs != .null {
+                guard case let .object(dict) = rawInputs else {
+                    throw ToolArgumentError("Nothing was dispatched: inputs must be an object mapping strings to strings.")
+                }
+                var parsed: [String: String] = [:]
+                for (key, value) in dict {
+                    switch value {
+                    case let .string(text): parsed[key] = text
+                    case let .bool(flag): parsed[key] = flag ? "true" : "false"
+                    case let .int(number): parsed[key] = String(number)
+                    case let .double(number): parsed[key] = String(number)
+                    default: throw ToolArgumentError("Nothing was dispatched: workflow input '\(key)' must be a string.")
+                    }
+                }
+                if !parsed.isEmpty {
+                    inputs = parsed
+                }
+            }
+            let request = try GitWorkflowRunRequest(
+                repository: arguments.requireString("repository").trimmingCharacters(in: .whitespaces),
+                workflow: arguments.requireString("workflow").trimmingCharacters(in: .whitespaces),
+                ref: arguments.requireString("ref").trimmingCharacters(in: .whitespaces),
+                inputs: inputs,
+            )
+            if let problem = request.problem {
+                throw ToolArgumentError("Nothing was dispatched: \(problem)")
+            }
+            facts.detail = .workflowDispatch(WorkflowDispatchApproval(
+                repository: request.repository,
+                workflow: request.workflow,
+                ref: request.ref,
+                inputs: request.inputs,
+            ))
+        case .gitListWorkflowRuns:
+            let request = try GitWorkflowRunListRequest(
+                repository: arguments.requireString("repository").trimmingCharacters(in: .whitespaces),
+                workflow: arguments.argNonEmptyString("workflow")?.trimmingCharacters(in: .whitespaces),
+                branch: arguments.argNonEmptyString("branch")?.trimmingCharacters(in: .whitespaces),
+                limit: arguments.argInt("limit"),
+            )
+            if let problem = request.problem {
+                throw ToolArgumentError(problem)
+            }
         case .packageConfirmLoaded where arguments.argBool("respring") == true:
             facts.tool = .local(.deviceRespring)
         case .conversationCreate, .conversationSend, .conversationList, .conversationRead:

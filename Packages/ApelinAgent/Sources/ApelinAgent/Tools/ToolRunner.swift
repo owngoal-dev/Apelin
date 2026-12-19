@@ -194,8 +194,9 @@ actor ToolRunner {
             guard case let .local(name) = tool else { return true }
             return ![
                 .packageRemove, .gitPush, .toolchainSetup, .sdkImport, .skillSave, .skillRemove,
-                .feedbackSend, .gitCreateRepository, .projectDelete, .packagePublish, .packageRelease,
-                .feedbackEdit, .gitCreateIssue, .gitSquash, .gitResetToRemote,
+                .feedbackSend, .gitCreateRepository, .gitForkRepository, .projectDelete, .packagePublish,
+                .packageRelease, .feedbackEdit, .gitCreateIssue, .gitCommentIssue, .gitRunWorkflow,
+                .gitSquash, .gitResetToRemote,
             ].contains(name)
         default: return false
         }
@@ -384,9 +385,29 @@ actor ToolRunner {
         case .gitCreateRepository:
             guard case let .repositoryCreate(repo) = facts.detail else { throw ToolDeniedError(message: "the repository to create could not be read") }
             return try await json(host.createRepository(repo))
+        case .gitForkRepository:
+            guard case let .repositoryFork(fork) = facts.detail else { throw ToolDeniedError(message: "the repository to fork could not be read") }
+            return try await json(host.forkRepository(fork))
         case .gitCreateIssue:
             guard case let .issueCreate(issue) = facts.detail else { throw ToolDeniedError(message: "the issue to open could not be read") }
             return try await json(host.createIssue(repository: issue.repository, title: issue.title, body: issue.body))
+        case .gitCommentIssue:
+            guard case let .issueComment(comment) = facts.detail else { throw ToolDeniedError(message: "the issue comment to post could not be read") }
+            return try await json(host.commentIssue(comment))
+        case .gitListWorkflows:
+            let repository = try arguments.requireString("repository").trimmingCharacters(in: .whitespaces)
+            return try await json(host.listWorkflows(repository: repository))
+        case .gitRunWorkflow:
+            guard case let .workflowDispatch(dispatch) = facts.detail else { throw ToolDeniedError(message: "the workflow to run could not be read") }
+            return try await json(host.runWorkflow(dispatch))
+        case .gitListWorkflowRuns:
+            let repository = try arguments.requireString("repository").trimmingCharacters(in: .whitespaces)
+            return try await json(host.listWorkflowRuns(
+                repository: repository,
+                workflow: arguments.argNonEmptyString("workflow")?.trimmingCharacters(in: .whitespaces),
+                branch: arguments.argNonEmptyString("branch")?.trimmingCharacters(in: .whitespaces),
+                limit: arguments.argInt("limit"),
+            ))
         case .conversationCreate:
             let prompt = try arguments.requireString("prompt")
             guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

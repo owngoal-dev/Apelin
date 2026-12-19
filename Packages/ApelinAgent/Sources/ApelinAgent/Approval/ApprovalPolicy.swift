@@ -151,7 +151,10 @@ struct ApprovalPolicy: Sendable, Hashable {
         case .feedbackSend: "The feedback to send could not be read."
         case .feedbackEdit: "The edit to make could not be read."
         case .gitCreateRepository: "The repository to create could not be read."
+        case .gitForkRepository: "The repository to fork could not be read."
         case .gitCreateIssue: "The issue to open could not be read."
+        case .gitCommentIssue: "The issue comment to post could not be read."
+        case .gitRunWorkflow: "The workflow to run could not be read."
         case .packagePublish: "The packages to publish could not be read."
         case .packageRelease: "The packages to release could not be read."
         case .packageRemove: "The package to remove could not be identified."
@@ -183,7 +186,14 @@ struct ApprovalPolicy: Sendable, Hashable {
         case let .feedback(f): return "Posts this title and body as a public issue on \(f.repository) under your GitHub account, where anyone can read it; Apelin adds its version, the iOS version and the bootstrap below it. Each one needs your approval."
         case let .feedbackEdit(e): return "Replaces the \([e.title.map { _ in "title" }, e.body.map { _ in "body" }].compactMap(\.self).joined(separator: " and ")) of issue #\(e.number) on \(e.repository), which your GitHub account opened and anyone can read, with the text below; the line Apelin added below the body stays as it is. Each edit needs your approval."
         case let .repositoryCreate(r): return "Creates the empty \(r.visibility.rawValue) repository \(r.owner.map { "\($0)/\(r.name) on GitHub" } ?? "\(r.name) on your GitHub account"), where \(r.visibility == .public ? "anyone can see it" : "only people given access can see it"). Each repository needs your approval."
+        case let .repositoryFork(f):
+            let destination = f.organization.map { "into organization \($0)" } ?? "to your GitHub account"
+            let renamed = f.name.map { " as \($0)" } ?? ""
+            let branchNote = f.defaultBranchOnly == true ? " (default branch only)" : ""
+            return "Forks \(f.repository) \(destination)\(renamed)\(branchNote) on GitHub. Each fork needs your approval."
         case let .issueCreate(i): return "Opens this issue on \(i.repository) under your GitHub account, where everyone who can see that repository can read it; Apelin adds its version, the iOS version and the bootstrap below it. Each one needs your approval."
+        case let .issueComment(c): return "Posts this comment on issue #\(c.issueNumber) of \(c.repository) under your GitHub account, where everyone who can see that repository can read it; Apelin adds its version, the iOS version and the bootstrap below it. Each comment needs your approval."
+        case let .workflowDispatch(w): return "Runs GitHub Actions workflow \(w.workflow) on \(w.repository) at ref \(w.ref) under your GitHub account. Each workflow dispatch needs your approval."
         case let .packagePublish(pub):
             let (what, builds, pronoun, list) = packageSummary(pub.packages)
             return "Publishes \(what) to your package repository \(pub.repository) on GitHub, as \(builds) made \(pronoun): \(list). Anyone who adds its source\(pub.sourceURL.map { " (\($0))" } ?? "") can install \(pronoun), and a version published there cannot be published again with other contents. Each publication needs your approval."

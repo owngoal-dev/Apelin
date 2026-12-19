@@ -197,6 +197,80 @@ enum AgentIssueCreateRules {
     }
 }
 
+enum AgentForkRepositoryRules {
+    static let detailKey = "repositoryFork"
+
+    static func covers(_ fork: GitRepositoryForkRequest, asked: JSONValue) -> Bool {
+        guard let detail = AgentApprovals.detail(asked, tool: .gitForkRepository, key: detailKey) else { return false }
+        let askedDefaultBranchOnly: Bool? = detail["defaultBranchOnly"]?.boolValue
+        let matchesDefaultBranchOnly = (askedDefaultBranchOnly ?? false) == (fork.defaultBranchOnly ?? false)
+            && (detail["defaultBranchOnly"] == nil || askedDefaultBranchOnly != nil)
+        return matchesDefaultBranchOnly && matches(detail, [
+            ("repository", fork.repository), ("organization", fork.organization), ("name", fork.name),
+        ])
+    }
+
+    static func authorize(_ fork: GitRepositoryForkRequest, session: String?, registry: TaskRegistry) async -> ApelinError? {
+        await AgentApprovals.requireApproval(
+            session, registry,
+            covers: { _, asked in covers(fork, asked: asked) },
+            refusal: "approval required: the user has not approved forking \(fork.repository) on GitHub",
+        )
+    }
+}
+
+enum AgentIssueCommentRules {
+    static let detailKey = "issueComment"
+
+    static func covers(_ comment: GitIssueCommentRequest, asked: JSONValue) -> Bool {
+        guard let detail = AgentApprovals.detail(asked, tool: .gitCommentIssue, key: detailKey),
+              detail["issueNumber"]?.doubleValue == Double(comment.issueNumber)
+        else { return false }
+        return matches(detail, [("repository", comment.repository), ("body", comment.body)])
+    }
+
+    static func authorize(_ comment: GitIssueCommentRequest, session: String?, registry: TaskRegistry) async -> ApelinError? {
+        await AgentApprovals.requireApproval(
+            session, registry,
+            covers: { _, asked in covers(comment, asked: asked) },
+            refusal: "approval required: the user has not approved commenting on issue #\(comment.issueNumber) of \(comment.repository)",
+        )
+    }
+}
+
+enum AgentWorkflowDispatchRules {
+    static let detailKey = "workflowDispatch"
+
+    static func covers(_ run: GitWorkflowRunRequest, asked: JSONValue) -> Bool {
+        guard let detail = AgentApprovals.detail(asked, tool: .gitRunWorkflow, key: detailKey) else { return false }
+        let requestedInputs = run.inputs ?? [:]
+        let askedInputs: [String: String]
+        if case let .object(obj)? = detail["inputs"] {
+            var parsed: [String: String] = [:]
+            for (key, value) in obj {
+                guard let text = value.stringValue else { return false }
+                parsed[key] = text
+            }
+            askedInputs = parsed
+        } else if detail["inputs"] == nil {
+            askedInputs = [:]
+        } else {
+            return false
+        }
+        return askedInputs == requestedInputs && matches(detail, [
+            ("repository", run.repository), ("workflow", run.workflow), ("ref", run.ref),
+        ])
+    }
+
+    static func authorize(_ run: GitWorkflowRunRequest, session: String?, registry: TaskRegistry) async -> ApelinError? {
+        await AgentApprovals.requireApproval(
+            session, registry,
+            covers: { _, asked in covers(run, asked: asked) },
+            refusal: "approval required: the user has not approved running workflow \(run.workflow) on \(run.repository) at \(run.ref)",
+        )
+    }
+}
+
 enum AgentProjectDeleteRules {
     static let detailKey = "projectDelete"
 

@@ -191,7 +191,12 @@ struct GitTaskToolResponse: Sendable, Hashable, Codable {
 }
 
 struct RepositoryCreateToolResponse: Sendable, Hashable, Codable { var fullName, cloneURL, url, next: String }
+struct RepositoryForkToolResponse: Sendable, Hashable, Codable { var fullName, url, cloneURL: String; var defaultBranch: String?; var isPrivate: Bool; var note: String }
 struct GitHubIssueResponse: Sendable, Hashable, Codable { var repository: String; var issue: Int; var url: String }
+struct GitHubIssueCommentResponse: Sendable, Hashable, Codable { var id: Int; var url, repository: String; var issueNumber: Int }
+struct WorkflowListToolResponse: Sendable, Hashable, Codable { var repository: String; var workflows: [GitWorkflowSummary] }
+struct WorkflowRunToolResponse: Sendable, Hashable, Codable { var repository, workflow, ref: String; var dispatched: Bool; var actionsURL, next: String }
+struct WorkflowRunListToolResponse: Sendable, Hashable, Codable { var repository: String; var runs: [GitWorkflowRunSummary] }
 struct GitSquashToolResponse: Sendable, Hashable, Encodable { var squashed: GitSquashResponse; var note: String }
 struct GitResetPreviewToolResponse: Sendable, Hashable, Codable { var approval: ResetToRemoteApproval; var upToDate: Bool }
 struct GitResetToolResponse: Sendable, Hashable, Codable { var remote, branch, commit: String; var previousHead, backupBranch, projectFile: String? }

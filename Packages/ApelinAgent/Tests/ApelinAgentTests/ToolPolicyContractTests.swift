@@ -19,8 +19,9 @@ struct ToolPolicyContractTests {
         let sensitiveReadsExpected: Set<AgentToolName> = [.screenCapture, .screenReadTree, .webFetch]
         let neverSessionScope: Set<AgentToolName> = [
             .packageRemove, .gitPush, .toolchainSetup, .sdkImport, .skillSave, .skillRemove,
-            .feedbackSend, .gitCreateRepository, .projectDelete, .packagePublish, .packageRelease,
-            .feedbackEdit, .gitCreateIssue, .gitSquash, .gitResetToRemote,
+            .feedbackSend, .gitCreateRepository, .gitForkRepository, .projectDelete, .packagePublish,
+            .packageRelease, .feedbackEdit, .gitCreateIssue, .gitCommentIssue, .gitRunWorkflow,
+            .gitSquash, .gitResetToRemote,
         ]
 
         for tool in AgentToolName.allCases {
@@ -67,7 +68,10 @@ struct ToolPolicyContractTests {
             .feedback(IssueCreateApproval(repository: "r", title: "t", body: "b")),
             .feedbackEdit(FeedbackEditApproval(repository: "r", number: 1, url: "u", title: "t", body: nil, currentTitle: "o", currentBody: "b")),
             .repositoryCreate(RepositoryCreateApproval(owner: nil, name: "n", visibility: .public, description: nil)),
+            .repositoryFork(RepositoryForkApproval(repository: "a/b", organization: nil, name: nil, defaultBranchOnly: nil)),
             .issueCreate(IssueCreateApproval(repository: "r", title: "t", body: "b")),
+            .issueComment(IssueCommentApproval(repository: "r", issueNumber: 1, body: "b")),
+            .workflowDispatch(WorkflowDispatchApproval(repository: "r", workflow: "ci.yml", ref: "main", inputs: nil)),
             .projectDelete(ProjectDeleteApproval(projectID: "p2", folder: "F", displayName: "F")),
             .packagePublish(PackagePublishApproval(repository: "r", sourceURL: nil, packages: [pkg])),
             .packageRelease(PackageReleaseApproval(projectID: "p", repository: "r", tag: "v1", commit: "a", notes: nil, packages: [pkg])),

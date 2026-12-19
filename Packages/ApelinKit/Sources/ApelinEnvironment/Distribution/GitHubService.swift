@@ -89,6 +89,104 @@ public struct GitHubService: Sendable {
         return GitIssueCreateResponse(number: issue.number, url: issue.htmlUrl, repository: request.repository)
     }
 
+    public func forkRepository(_ request: GitRepositoryForkRequest) async throws -> GitRepositoryForkResponse {
+        if let problem = request.problem {
+            throw ApelinError(.badRequest, problem)
+        }
+        let forked = try await api().forkRepository(
+            request.repository,
+            organization: request.organization,
+            name: request.name,
+            defaultBranchOnly: request.defaultBranchOnly,
+        )
+        return GitRepositoryForkResponse(
+            fullName: forked.fullName,
+            url: forked.htmlUrl,
+            cloneURL: forked.cloneUrl,
+            defaultBranch: forked.defaultBranch,
+            isPrivate: forked.private,
+        )
+    }
+
+    public func commentIssue(_ request: GitIssueCommentRequest) async throws -> GitIssueCommentResponse {
+        if let problem = request.problem {
+            throw ApelinError(.badRequest, problem)
+        }
+        if let problem = report.editProblem(title: nil, body: request.body) {
+            throw ApelinError(.badRequest, problem)
+        }
+        let comment = try await api().commentIssue(
+            request.repository,
+            number: request.issueNumber,
+            body: FeedbackRules.issueBody(request.body, footer: report.footer()),
+        )
+        return GitIssueCommentResponse(
+            id: comment.id,
+            url: comment.htmlUrl,
+            repository: request.repository,
+            issueNumber: request.issueNumber,
+        )
+    }
+
+    public func listWorkflows(_ request: GitWorkflowListRequest) async throws -> GitWorkflowListResponse {
+        if let problem = request.problem {
+            throw ApelinError(.badRequest, problem)
+        }
+        let workflows = try await api().listWorkflows(request.repository)
+        return GitWorkflowListResponse(
+            repository: request.repository,
+            workflows: workflows.map {
+                GitWorkflowSummary(
+                    id: $0.id,
+                    name: $0.name,
+                    path: $0.path,
+                    state: $0.state,
+                    url: $0.htmlUrl ?? "https://github.com/\(request.repository)/actions",
+                )
+            },
+        )
+    }
+
+    public func runWorkflow(_ request: GitWorkflowRunRequest) async throws -> GitWorkflowRunResponse {
+        if let problem = request.problem {
+            throw ApelinError(.badRequest, problem)
+        }
+        try await api().dispatchWorkflow(request.repository, workflow: request.workflow, ref: request.ref, inputs: request.inputs)
+        return GitWorkflowRunResponse(
+            repository: request.repository,
+            workflow: request.workflow,
+            ref: request.ref,
+            dispatched: true,
+            actionsURL: "https://github.com/\(request.repository)/actions",
+        )
+    }
+
+    public func listWorkflowRuns(_ request: GitWorkflowRunListRequest) async throws -> GitWorkflowRunListResponse {
+        if let problem = request.problem {
+            throw ApelinError(.badRequest, problem)
+        }
+        let limit = min(GitWorkflowRunListRequest.maximumLimit, max(1, request.limit ?? GitWorkflowRunListRequest.defaultLimit))
+        let runs = try await api().listWorkflowRuns(request.repository, workflow: request.workflow, branch: request.branch, limit: limit)
+        return GitWorkflowRunListResponse(
+            repository: request.repository,
+            runs: runs.map {
+                GitWorkflowRunSummary(
+                    id: $0.id,
+                    name: $0.name ?? "",
+                    displayTitle: $0.displayTitle,
+                    status: $0.status ?? "unknown",
+                    conclusion: $0.conclusion,
+                    event: $0.event ?? "",
+                    branch: $0.headBranch,
+                    sha: $0.headSha ?? "",
+                    url: $0.htmlUrl,
+                    createdAt: $0.createdAt,
+                    updatedAt: $0.updatedAt,
+                )
+            },
+        )
+    }
+
     private func api() throws -> GitHubAPI {
         try GitHubAPI.signedIn(credentials, exchange: exchange)
     }

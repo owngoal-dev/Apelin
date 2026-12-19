@@ -22,6 +22,7 @@ enum ApprovalDetail: Sendable, Hashable, Codable {
     case projectRename(ProjectRenameApproval), projectDelete(ProjectDeleteApproval), otherProject(OtherProjectApproval), externalBuild(ExternalBuildApproval)
     case skillChange(SkillChangeApproval), screenControl(ScreenControlApproval)
     case feedback(IssueCreateApproval), feedbackEdit(FeedbackEditApproval), repositoryCreate(RepositoryCreateApproval), issueCreate(IssueCreateApproval)
+    case repositoryFork(RepositoryForkApproval), issueComment(IssueCommentApproval), workflowDispatch(WorkflowDispatchApproval)
 }
 
 enum ScreenControlApproval: Sendable, Hashable, Codable {
@@ -49,6 +50,25 @@ struct RepositoryCreateApproval: Sendable, Hashable, Codable {
 }
 
 struct IssueCreateApproval: Sendable, Hashable, Codable { var repository, title, body: String }
+
+struct RepositoryForkApproval: Sendable, Hashable, Codable {
+    var repository: String
+    var organization: String?
+    var name: String?
+    var defaultBranchOnly: Bool?
+}
+
+struct IssueCommentApproval: Sendable, Hashable, Codable {
+    var repository: String
+    var issueNumber: Int
+    var body: String
+}
+
+struct WorkflowDispatchApproval: Sendable, Hashable, Codable {
+    var repository, workflow, ref: String
+    var inputs: [String: String]?
+}
+
 struct ProjectDeleteApproval: Sendable, Hashable, Codable { var projectID, folder, displayName: String }
 struct ProjectRenameApproval: Sendable, Hashable, Codable { var projectID, folder, currentName, displayName: String }
 struct SDKImportApproval: Sendable, Hashable, Codable { var source, url, branch, version: String }

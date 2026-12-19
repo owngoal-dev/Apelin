@@ -47,7 +47,9 @@ typealias HostReply = (WireReply, [OwnedDescriptor])
 /// Exhaustively routes requests after checking `CallerPolicy` and per-operation agent/Confirm authorization.
 enum Dispatcher {
     private static let unscopedGit: Set<AppOperation> = [
-        .gitSettings, .gitAuthorSet, .gitCredentialSet, .gitCredentialRemove, .gitRepositoryCreate, .gitIssueCreate,
+        .gitSettings, .gitAuthorSet, .gitCredentialSet, .gitCredentialRemove,
+        .gitRepositoryCreate, .gitRepositoryFork, .gitIssueCreate, .gitIssueComment,
+        .gitWorkflowList, .gitWorkflowRun, .gitWorkflowRunList,
     ]
 
     static func handle(_ request: HostRequest, host: SessionHost) async -> HostReply {
@@ -70,7 +72,7 @@ enum Dispatcher {
         case .toolchainStatus, .toolchainCatalog, .toolchainSetDefault, .sdkList, .sdkRemove, .transferInspect,
              .distributionRepositoryList, .distributionRepositoryUnlink, .feedbackRead, .feedbackStarState, .feedbackStar,
              .gitStatus, .gitDiff, .gitStage, .gitUnstage, .gitCommit, .gitInit, .gitRemoteList, .gitRemoteSet, .gitRemoteRemove,
-             .gitSettings, .gitAuthorSet, .gitCredentialSet, .gitCredentialRemove:
+             .gitSettings, .gitAuthorSet, .gitCredentialSet, .gitCredentialRemove, .gitWorkflowList, .gitWorkflowRunList:
             return await host.forward(request, to: .environment)
         case .toolchainSetup, .toolchainRemove, .sdkImport:
             if let refusal = await environmentAgentRefusal(request, host: host) {
@@ -97,10 +99,16 @@ enum Dispatcher {
             return await envForward(request, GitSquashRequest.self, host: host) { await AgentSquashRules.authorize($0, session: $1, registry: host.registry) }
         case .gitRepositoryCreate:
             return await envForward(request, GitRepositoryCreateRequest.self, host: host) { await AgentRepositoryCreateRules.authorize($0, session: $1, registry: host.registry) }
+        case .gitRepositoryFork:
+            return await envForward(request, GitRepositoryForkRequest.self, host: host) { await AgentForkRepositoryRules.authorize($0, session: $1, registry: host.registry) }
         case .gitResetToRemote:
             return await envTask(request, GitResetToRemoteRequest.self, host: host) { await AgentResetToRemoteRules.authorize($0, session: $1, registry: host.registry) }
         case .gitIssueCreate:
             return await envForward(request, GitIssueCreateRequest.self, host: host) { await AgentIssueCreateRules.authorize($0, session: $1, registry: host.registry) }
+        case .gitIssueComment:
+            return await envForward(request, GitIssueCommentRequest.self, host: host) { await AgentIssueCommentRules.authorize($0, session: $1, registry: host.registry) }
+        case .gitWorkflowRun:
+            return await envForward(request, GitWorkflowRunRequest.self, host: host) { await AgentWorkflowDispatchRules.authorize($0, session: $1, registry: host.registry) }
         case .distributionPublish:
             return await envTask(request, DistributionPublishRequest.self, host: host) { await AgentPublishRules.authorize($0, session: $1, registry: host.registry, artifacts: host.artifacts) }
         case .distributionRelease:

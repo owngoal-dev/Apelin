@@ -48,6 +48,32 @@ final class FakeGitHub: @unchecked Sendable {
         var author = "someone", state = "open"; var isPullRequest = false
     }
 
+    struct Workflow {
+        var id: Int; var name, path: String; var state = "active"
+        func json(_ fullName: String) -> [String: Any] {
+            ["id": id, "name": name, "path": path, "state": state, "html_url": "https://github.com/\(fullName)/actions/workflows/\((path as NSString).lastPathComponent)"]
+        }
+    }
+
+    struct WorkflowRun {
+        var id: Int; var name, displayTitle, status: String; var conclusion: String?
+        var event = "workflow_dispatch", branch = "main", sha = "abcdef1234567890"
+        var workflowID: Int?
+        var workflowFile: String?
+        func json(_ fullName: String) -> [String: Any] {
+            var obj: [String: Any] = [
+                "id": id, "name": name, "display_title": displayTitle, "status": status,
+                "event": event, "head_branch": branch, "head_sha": sha,
+                "html_url": "https://github.com/\(fullName)/actions/runs/\(id)",
+                "created_at": "2026-04-01T10:00:00Z", "updated_at": "2026-04-01T10:05:00Z",
+            ]
+            if let conclusion {
+                obj["conclusion"] = conclusion
+            }
+            return obj
+        }
+    }
+
     struct Asset {
         var id: Int; var name: String; var state = "uploaded", contentType = "application/octet-stream"
         var bytes: Data; var digested = true
@@ -85,7 +111,8 @@ final class FakeGitHub: @unchecked Sendable {
     var expectedToken = FakeGitHub.defaultToken, login = "someone", forcedMessage = "Bad credentials"
     var organizations: [String: Bool] = [:], repositories: [String: [String: Any]] = [:], pages: [String: [String: Any]] = [:]
     var refusePages = false; var starred: Set<String> = []; var issues: [String: [Int: Issue]] = [:]
-    var nextIssue = 42; var tags: [String: (type: String, sha: String)] = [:]; var tagObjects: [String: String] = [:]
+    var nextIssue = 42; var nextComment = 900; var tags: [String: (type: String, sha: String)] = [:]; var tagObjects: [String: String] = [:]
+    var workflows: [String: [Workflow]] = [:]; var workflowRuns: [String: [WorkflowRun]] = [:]
     var releases: [Release] = []; var latestTag: String?; var forcedStatus: Int?; var forcedErrors: [[String: String]] = []
     private var nextID = 100
     private(set) var requests: [Request] = [], downloads: [Int] = []
@@ -183,7 +210,42 @@ final class FakeGitHub: @unchecked Sendable {
                     object["pull_request"] = ["url": "https://api.github.com/repos/\(fullName)/pulls/\(n)"]
                 }
                 return reply(request, 200, object)
+            case let ("POST", 3, "issues", raw, "comments"):
+                guard let n = Int(raw) else { return notFound }
+                let id = nextComment; nextComment += 1
+                return reply(request, 201, ["id": id, "html_url": "https://github.com/\(fullName)/issues/\(n)#issuecomment-\(id)"])
             case (_, _, "issues", _, _): return notFound
+            case ("POST", 1, "forks", _, _):
+                guard let source = repositories[fullName] else { return notFound }
+                let targetOwner = (body?["organization"] as? String) ?? login
+                let targetName = (body?["name"] as? String) ?? (source["name"] as? String ?? parts[2])
+                let defaultBranch = source["default_branch"] as? String ?? "main"
+                let isPrivate = source["private"] as? Bool ?? false
+                let forked = addRepo(targetName, owner: targetOwner, defaultBranch: defaultBranch, isPrivate: isPrivate)
+                return reply(request, 202, forked)
+            case ("GET", 2, "actions", "workflows", _):
+                guard let list = workflows[fullName] else { return notFound }
+                return reply(request, 200, ["total_count": list.count, "workflows": list.map { $0.json(fullName) }])
+            case let ("POST", 4, "actions", "workflows", wf) where sub[3] == "dispatches":
+                guard let list = workflows[fullName],
+                      list.contains(where: { String($0.id) == wf || ($0.path as NSString).lastPathComponent == wf })
+                else { return notFound }
+                return reply(request, 204)
+            case ("GET", 2, "actions", "runs", _):
+                guard let list = workflowRuns[fullName] else { return notFound }
+                let branchFilter = query.first { $0.name == "branch" }?.value
+                let limit = Int(query.first { $0.name == "per_page" }?.value ?? "30") ?? 30
+                let filtered = list.filter { branchFilter == nil || $0.branch == branchFilter }.prefix(limit)
+                return reply(request, 200, ["total_count": filtered.count, "workflow_runs": filtered.map { $0.json(fullName) }])
+            case let ("GET", 4, "actions", "workflows", wf) where sub[3] == "runs":
+                guard let list = workflowRuns[fullName] else { return notFound }
+                let branchFilter = query.first { $0.name == "branch" }?.value
+                let limit = Int(query.first { $0.name == "per_page" }?.value ?? "30") ?? 30
+                let filtered = list.filter {
+                    (branchFilter == nil || $0.branch == branchFilter)
+                        && ($0.workflowFile == wf || $0.workflowID.map(String.init) == wf)
+                }.prefix(limit)
+                return reply(request, 200, ["total_count": filtered.count, "workflow_runs": filtered.map { $0.json(fullName) }])
             default: break
             }
             guard let repo = repositories[fullName] else { return notFound }
@@ -472,6 +534,112 @@ final class GitHubServiceTests: XCTestCase {
         for (req, code, words) in repoCases {
             await check(code, words: [words]) { try await svc.createRepository(req) }
         }
+    }
+
+    func testForkCommentAndActionsWorkflows() async throws {
+        let home = try TemporaryHome(self); try installApp(home.layout.installRoot, version: "0.3.0", build: "23")
+        let github = FakeGitHub()
+        github.addRepo("Irisin", owner: "Lakr233", defaultBranch: "main", isPrivate: false)
+        github.workflows["owngoal-dev/Apelin"] = [
+            .init(id: 101, name: "CI", path: ".github/workflows/ci.yml"),
+            .init(id: 102, name: "Release", path: ".github/workflows/release.yml", state: "disabled_manually"),
+        ]
+        github.workflowRuns["owngoal-dev/Apelin"] = [
+            .init(id: 5001, name: "CI", displayTitle: "Add actions tools", status: "completed", conclusion: "success", event: "push", branch: "main", sha: "1111111", workflowID: 101, workflowFile: "ci.yml"),
+            .init(id: 5002, name: "Release", displayTitle: "Manual release", status: "in_progress", conclusion: nil, event: "workflow_dispatch", branch: "release", sha: "2222222", workflowID: 102, workflowFile: "release.yml"),
+        ]
+        let svc = try service(home, github: github)
+
+        // Fork to personal account and to organization with custom name & default_branch_only
+        let personalFork = try await svc.forkRepository(.init(repository: "Lakr233/Irisin"))
+        XCTAssertEqual(personalFork, .init(fullName: "someone/Irisin", url: "https://github.com/someone/Irisin", cloneURL: "https://github.com/someone/Irisin.git", defaultBranch: "main", isPrivate: false))
+        XCTAssertEqual(github.requests.last?.path, "/repos/Lakr233/Irisin/forks")
+        XCTAssertEqual(github.requests.last?.body?.isEmpty, true)
+
+        let orgFork = try await svc.forkRepository(.init(repository: "Lakr233/Irisin", organization: "OwnGoal", name: "Irisin-Custom", defaultBranchOnly: true))
+        XCTAssertEqual(orgFork.fullName, "OwnGoal/Irisin-Custom")
+        let forkBody = try XCTUnwrap(github.requests.last?.body)
+        XCTAssertEqual(forkBody["organization"] as? String, "OwnGoal")
+        XCTAssertEqual(forkBody["name"] as? String, "Irisin-Custom")
+        XCTAssertEqual(forkBody["default_branch_only"] as? Bool, true)
+
+        // Issue comment appends Apelin footer
+        let comment = try await svc.commentIssue(.init(repository: "owngoal-dev/Apelin", issueNumber: 93, body: "Implemented in this branch.\n"))
+        XCTAssertEqual(comment, .init(id: 900, url: "https://github.com/owngoal-dev/Apelin/issues/93#issuecomment-900", repository: "owngoal-dev/Apelin", issueNumber: 93))
+        XCTAssertEqual(github.requests.last?.path, "/repos/owngoal-dev/Apelin/issues/93/comments")
+        XCTAssertEqual(github.requests.last?.body as? [String: String], ["body": "Implemented in this branch.\n\n---\nSent with Apelin 0.3.0 (23) · iOS 17.3.1 · rootless"])
+
+        // List workflows
+        let listed = try await svc.listWorkflows(.init(repository: "owngoal-dev/Apelin"))
+        XCTAssertEqual(listed.workflows.count, 2)
+        XCTAssertEqual(listed.workflows[0].path, ".github/workflows/ci.yml")
+        XCTAssertEqual(github.requests.last?.url.absoluteString, "https://api.github.com/repos/owngoal-dev/Apelin/actions/workflows?per_page=100")
+
+        // Dispatch workflow (without inputs omits inputs key; with inputs sends inputs; handles 204 No Content)
+        let dispatched1 = try await svc.runWorkflow(.init(repository: "owngoal-dev/Apelin", workflow: "ci.yml", ref: "main"))
+        XCTAssertEqual(dispatched1, .init(repository: "owngoal-dev/Apelin", workflow: "ci.yml", ref: "main", dispatched: true, actionsURL: "https://github.com/owngoal-dev/Apelin/actions"))
+        XCTAssertEqual(github.requests.last?.path, "/repos/owngoal-dev/Apelin/actions/workflows/ci.yml/dispatches")
+        let dispatchBody = try XCTUnwrap(github.requests.last?.body)
+        XCTAssertEqual(Set(dispatchBody.keys), ["ref"])
+
+        _ = try await svc.runWorkflow(.init(repository: "owngoal-dev/Apelin", workflow: "102", ref: "release", inputs: ["flavor": "roothide"]))
+        XCTAssertEqual(github.requests.last?.path, "/repos/owngoal-dev/Apelin/actions/workflows/102/dispatches")
+        XCTAssertEqual(github.requests.last?.body?["inputs"] as? [String: String], ["flavor": "roothide"])
+
+        // List workflow runs (all, filtered by workflow & branch, clamped limits)
+        let allRuns = try await svc.listWorkflowRuns(.init(repository: "owngoal-dev/Apelin", limit: 99))
+        XCTAssertEqual(allRuns.runs.map(\.id), [5001, 5002])
+        XCTAssertTrue(github.requests.last?.url.absoluteString.contains("per_page=30") == true)
+
+        let filteredRuns = try await svc.listWorkflowRuns(.init(repository: "owngoal-dev/Apelin", workflow: "ci.yml", branch: "main", limit: 0))
+        XCTAssertEqual(filteredRuns.runs.map(\.id), [5001])
+        XCTAssertEqual(github.requests.last?.path, "/repos/owngoal-dev/Apelin/actions/workflows/ci.yml/runs")
+        XCTAssertTrue(github.requests.last?.url.absoluteString.contains("per_page=1") == true)
+        XCTAssertTrue(github.requests.last?.url.absoluteString.contains("branch=main") == true)
+
+        // Signed-out and validation refusals reach nobody
+        let signedOutGitHub = FakeGitHub()
+        let signedOut = try service(home, github: signedOutGitHub, signedIn: false)
+        for op in [
+            { try await signedOut.forkRepository(.init(repository: "Lakr233/Irisin")) },
+            { try await signedOut.commentIssue(.init(repository: "Lakr233/Irisin", issueNumber: 1, body: "Hello")) },
+            { try await signedOut.listWorkflows(.init(repository: "Lakr233/Irisin")) },
+            { try await signedOut.runWorkflow(.init(repository: "Lakr233/Irisin", workflow: "ci.yml", ref: "main")) },
+            { try await signedOut.listWorkflowRuns(.init(repository: "Lakr233/Irisin")) },
+        ] as [() async throws -> Any] {
+            await assertApelinErrorAsync(.denied, reason: .authenticationRequired, containing: "Settings ▸ Git") { try await op() }
+        }
+        // Invalid inputs rejected before reading credentials
+        await assertApelinErrorAsync(.badRequest) { try await signedOut.forkRepository(.init(repository: "bad")) }
+        await assertApelinErrorAsync(.badRequest) { try await signedOut.forkRepository(.init(repository: "Lakr233/Irisin", organization: "-bad")) }
+        await assertApelinErrorAsync(.badRequest) { try await signedOut.forkRepository(.init(repository: "Lakr233/Irisin", name: "bad.git")) }
+        await assertApelinErrorAsync(.badRequest) { try await signedOut.commentIssue(.init(repository: "Lakr233/Irisin", issueNumber: 0, body: "Hi")) }
+        await assertApelinErrorAsync(.badRequest) { try await signedOut.commentIssue(.init(repository: "Lakr233/Irisin", issueNumber: 1, body: " \n ")) }
+        await assertApelinErrorAsync(.badRequest) { try await signedOut.commentIssue(.init(repository: "Lakr233/Irisin", issueNumber: 1, body: "On Adas-iPhone at 192.168.1.20")) }
+        await assertApelinErrorAsync(.badRequest) { try await signedOut.commentIssue(.init(repository: "Lakr233/Irisin", issueNumber: 1, body: "token ghp_" + String(repeating: "A1b2", count: 9))) }
+        await assertApelinErrorAsync(.badRequest) { try await signedOut.runWorkflow(.init(repository: "Lakr233/Irisin", workflow: "../secret.yml", ref: "main")) }
+        await assertApelinErrorAsync(.badRequest) { try await signedOut.runWorkflow(.init(repository: "Lakr233/Irisin", workflow: "a/b.yml", ref: "main")) }
+        await assertApelinErrorAsync(.badRequest) { try await signedOut.runWorkflow(.init(repository: "Lakr233/Irisin", workflow: "ci.yml", ref: "bad ref")) }
+        await assertApelinErrorAsync(.badRequest) { try await signedOut.listWorkflowRuns(.init(repository: "Lakr233/Irisin", workflow: "../ci.yml")) }
+        XCTAssertTrue(signedOutGitHub.requests.isEmpty)
+
+        // Worker serves all 5 new operations
+        let worker = EnvironmentWorker(layout: home.layout, backend: FakeBackend(), installer: FakeInstaller()) { _, _, _ in }
+        worker.github = svc
+        func send<R: OperationRequest>(_ req: R) async throws -> R.Response {
+            let (reply, _) = try await worker.handle(ChannelRequest(request: WireRequest(req), descriptors: [], taskID: nil))
+            return try JSONCoding.decode(R.Response.self, from: reply.result.get())
+        }
+        let wFork = try await send(GitRepositoryForkRequest(repository: "Lakr233/Irisin"))
+        let wComment = try await send(GitIssueCommentRequest(repository: "owngoal-dev/Apelin", issueNumber: 93, body: "Done"))
+        let wWorkflows = try await send(GitWorkflowListRequest(repository: "owngoal-dev/Apelin"))
+        let wDispatch = try await send(GitWorkflowRunRequest(repository: "owngoal-dev/Apelin", workflow: "ci.yml", ref: "main"))
+        let wRuns = try await send(GitWorkflowRunListRequest(repository: "owngoal-dev/Apelin"))
+        XCTAssertEqual(wFork.fullName, "someone/Irisin")
+        XCTAssertEqual(wComment.issueNumber, 93)
+        XCTAssertEqual(wWorkflows.workflows.count, 2)
+        XCTAssertTrue(wDispatch.dispatched)
+        XCTAssertEqual(wRuns.runs.count, 2)
     }
 
     func testWorkerServesAllOperationsAndWireRules() async throws {

@@ -122,7 +122,9 @@ extension HostClient {
     // MARK: GitHub repositories, issues & feedback
 
     static let repositorySignInNeeded = "Nothing was created: GitHub authorization is needed. Ask the user to Sign In with GitHub in Settings ▸ Git, then try again."
+    static let forkSignInNeeded = "Nothing was forked: GitHub authorization is needed. Ask the user to Sign In with GitHub in Settings ▸ Git, then try again."
     static let issueSignInNeededToPost = "Nothing was posted: GitHub authorization is needed. Ask the user to Sign In with GitHub in Settings ▸ Git, then try again."
+    static let workflowDispatchSignInNeeded = "Nothing was dispatched: GitHub authorization is needed. Ask the user to Sign In with GitHub in Settings ▸ Git, then try again."
     static let gitHubSignInNeeded = "Nothing was posted: GitHub authorization is needed. Ask the user to Sign In with GitHub in Settings ▸ Git, then send again."
     static let issueSignInNeeded = "GitHub authorization is needed. Ask the user to Sign In with GitHub in Settings ▸ Git, then try again."
 
@@ -136,6 +138,21 @@ extension HostClient {
         )
     }
 
+    func forkRepository(_ approval: RepositoryForkApproval) async throws -> RepositoryForkToolResponse {
+        let r = try await gitHub(Self.forkSignInNeeded) {
+            try await service.gitRepositoryFork(GitRepositoryForkRequest(
+                repository: approval.repository,
+                organization: approval.organization,
+                name: approval.name,
+                defaultBranchOnly: approval.defaultBranchOnly,
+            ))
+        }
+        return RepositoryForkToolResponse(
+            fullName: r.fullName, url: r.url, cloneURL: r.cloneURL, defaultBranch: r.defaultBranch, isPrivate: r.isPrivate,
+            note: "GitHub creates forks asynchronously, so cloning immediately may need a brief retry. Give the user the fork's link.",
+        )
+    }
+
     func createIssue(repository: String, title: String, body: String) async throws -> GitHubIssueResponse {
         let r = try await mapError({ error in
             if error.reason == .authenticationRequired {
@@ -145,6 +162,51 @@ extension HostClient {
             return ToolFailure(message: "Nothing was posted on \(repository): \(words) Tell the user what blocks it; never post it to another repository, or through a browser or the screen, instead.")
         }) { try await service.gitIssueCreate(repository: repository, title: title, body: body) }
         return GitHubIssueResponse(repository: r.repository, issue: r.number, url: r.url)
+    }
+
+    func commentIssue(_ approval: IssueCommentApproval) async throws -> GitHubIssueCommentResponse {
+        let r = try await mapError({ error in
+            if error.reason == .authenticationRequired {
+                return ToolFailure(message: Self.issueSignInNeededToPost)
+            }
+            let words = error.message.hasSuffix(".") ? error.message : error.message + "."
+            return ToolFailure(message: "Nothing was posted on \(approval.repository) #\(approval.issueNumber): \(words) Tell the user what blocks it; never post it elsewhere, or through a browser or the screen, instead.")
+        }) { try await service.gitIssueComment(GitIssueCommentRequest(repository: approval.repository, issueNumber: approval.issueNumber, body: approval.body)) }
+        return GitHubIssueCommentResponse(id: r.id, url: r.url, repository: r.repository, issueNumber: r.issueNumber)
+    }
+
+    func listWorkflows(repository: String) async throws -> WorkflowListToolResponse {
+        let r = try await gitHub(Self.issueSignInNeeded) {
+            try await service.gitWorkflowList(repository: repository)
+        }
+        return WorkflowListToolResponse(repository: r.repository, workflows: r.workflows)
+    }
+
+    func runWorkflow(_ approval: WorkflowDispatchApproval) async throws -> WorkflowRunToolResponse {
+        let r = try await gitHub(Self.workflowDispatchSignInNeeded) {
+            try await service.gitWorkflowRun(GitWorkflowRunRequest(
+                repository: approval.repository,
+                workflow: approval.workflow,
+                ref: approval.ref,
+                inputs: approval.inputs,
+            ))
+        }
+        return WorkflowRunToolResponse(
+            repository: r.repository, workflow: r.workflow, ref: r.ref, dispatched: r.dispatched, actionsURL: r.actionsURL,
+            next: "The workflow run starts asynchronously on GitHub Actions; inspect progress with apelin_git_list_workflow_runs or open \(r.actionsURL).",
+        )
+    }
+
+    func listWorkflowRuns(repository: String, workflow: String?, branch: String?, limit: Int?) async throws -> WorkflowRunListToolResponse {
+        let r = try await gitHub(Self.issueSignInNeeded) {
+            try await service.gitWorkflowRunList(GitWorkflowRunListRequest(
+                repository: repository,
+                workflow: workflow,
+                branch: branch,
+                limit: limit,
+            ))
+        }
+        return WorkflowRunListToolResponse(repository: r.repository, runs: r.runs)
     }
 
     func sendFeedback(title: String, body: String) async throws -> GitHubIssueResponse {
