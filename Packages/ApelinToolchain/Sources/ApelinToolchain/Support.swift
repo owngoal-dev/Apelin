@@ -114,6 +114,18 @@ public enum CommandLineToolsSupport {
     /// Reviewed releases, newest first. Parsed by Scripts/check-apple-catalog.py and Scripts/old-runtime/check.sh.
     public static let releases: [CommandLineToolsRelease] = [
         .init(
+            version: "27.3", newestSDK: "27",
+            swift: .init(version: "6.4.4", minimumHost: "26.0", cpuFeatures: ["FEAT_LRCPC", "FEAT_SHA3", "FEAT_DotProd"], minimumHostBasis: "runtime-semantics", verifiedHosts: []),
+            swiftImportRenames: swiftImportRenames, recommendedSDK: "27.0",
+            verifiedSDKs: ["27.0"], verifiedSwiftSDKs: [],
+            packages: [.init(
+                productID: "142-28105", sha256: "79e98a9a124171de68b51f0bad7ae9fef2dd285a556d9ca54a6177db7bb9608e",
+                url: "https://swcdn.apple.com/content/downloads/08/36/142-28105-A_F0FG4R1Z8A/izhlhjech0hbdntjjczgxtbxekul3hbw4l/CLTools_Executables.pkg",
+                size: 355_046_523, upstreamDigest: "2d5db52055e90878163a1fb128a1b3acca595ba5",
+            )],
+            staticInstructionFeatures: ["FEAT_LRCPC", "FEAT_SHA3", "FEAT_DotProd"], requiredLibcxxSymbols: ["_ZNSt3__122__libcpp_verbose_abortEPKcz"],
+        ),
+        .init(
             version: "27.2", newestSDK: "27",
             swift: .init(version: "6.4.2", minimumHost: "26.0", cpuFeatures: ["FEAT_LRCPC", "FEAT_SHA3", "FEAT_DotProd"], minimumHostBasis: "runtime-semantics", verifiedHosts: ["26.4", "27.0.1"]),
             swiftImportRenames: swiftImportRenames, recommendedSDK: "27.0",
@@ -122,6 +134,8 @@ public enum CommandLineToolsSupport {
                 productID: "142-50405", sha256: "fd76ca5e74717a4640c38422199216a1b6c60f7bf740c19254afdf793d3f4a47",
                 url: "https://swcdn.apple.com/content/downloads/53/49/142-50405-A_WOBLDDXP4W/wk3d2yw94ir1jieuddcu9b9tffxrb09bq8/CLTools_Executables.pkg",
                 size: 351_228_115, upstreamDigest: "3c54411a49b25492e548c7778deaf32846ebac47",
+                // Apple dropped 27.2 from its catalog when 27.3 shipped (#110).
+                withdrawn: true,
             )],
             staticInstructionFeatures: ["FEAT_LRCPC", "FEAT_SHA3", "FEAT_DotProd"], requiredLibcxxSymbols: ["_ZNSt3__122__libcpp_verbose_abortEPKcz"],
         ),
