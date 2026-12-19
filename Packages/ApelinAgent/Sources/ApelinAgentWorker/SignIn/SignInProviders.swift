@@ -89,7 +89,12 @@ enum SignInKeyForms {
         Form(provider: .openCodeGo, fields: [KeyField(field: .apiKey, required: true, placeholder: "oc_sk_…"), KeyField(field: .defaultModel, required: false, placeholder: "glm-5.3")]),
         Form(provider: .openCodeZen, fields: [KeyField(field: .apiKey, required: true, placeholder: "oc_sk_…"), KeyField(field: .defaultModel, required: false, placeholder: "claude-sonnet-5")]),
         Form(provider: .openRouter, fields: [KeyField(field: .apiKey, required: true, placeholder: "sk-or-v1-…"), KeyField(field: .defaultModel, required: false, placeholder: "anthropic/claude-sonnet-5")]),
-        Form(provider: .openAICompatible, fields: [KeyField(field: .apiKey, required: true), KeyField(field: .baseURL, required: true, placeholder: "https://…"), KeyField(field: .defaultModel, required: true)]),
+        Form(provider: .openAICompatible, fields: [
+            KeyField(field: .apiKey, required: true),
+            KeyField(field: .baseURL, required: true, placeholder: "https://…"),
+            KeyField(field: .defaultModel, required: true),
+            KeyField(field: .apiFormat, required: false, defaultValue: AgentOpenAICompatibleAPI.chatCompletions.rawValue),
+        ]),
     ]
 
     static func fields(for provider: AgentProvider) -> [KeyField]? {

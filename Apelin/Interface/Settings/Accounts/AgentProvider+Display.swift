@@ -7,7 +7,7 @@ extension AgentProvider {
         case .githubCopilot: (String(localized: "GitHub Copilot"), "ProviderGitHubCopilot", String(localized: "Sign in with the GitHub account that has your Copilot subscription."))
         case .anthropicOAuth: (String(localized: "Claude Code"), "ProviderClaude", String(localized: "Sign in with your Claude Pro or Max plan."))
         case .anthropic: (String(localized: "Anthropic API"), "ProviderAnthropicAPI", String(localized: "Use an API key from the Anthropic Console."))
-        case .openAICompatible, .openAICompatibleEndpoint: (String(localized: "OpenAI-Compatible API"), "ProviderOpenAICompatible", String(localized: "Use an endpoint that supports the OpenAI Chat Completions API."))
+        case .openAICompatible, .openAICompatibleEndpoint: (String(localized: "OpenAI-Compatible API"), "ProviderOpenAICompatible", String(localized: "Use an endpoint that supports the OpenAI Chat Completions or Responses API."))
         case .openAICodex: (String(localized: "ChatGPT Codex"), "ProviderChatGPTCodex", String(localized: "Sign in with your ChatGPT Plus or Pro plan."))
         case .cursor: (String(localized: "Cursor"), "ProviderCursor", String(localized: "Sign in with your Cursor subscription."))
         case .devin: (String(localized: "Devin"), "ProviderDevin", String(localized: "Sign in with your Devin or Windsurf subscription."))
@@ -64,6 +64,16 @@ extension AgentSignInField {
         case .baseURL: String(localized: "Base URL")
         case .defaultModel: String(localized: "Model")
         case .callbackURL: String(localized: "Redirect Address")
+        case .apiFormat: String(localized: "API Format")
+        }
+    }
+}
+
+extension AgentOpenAICompatibleAPI {
+    var title: String {
+        switch self {
+        case .chatCompletions: String(localized: "Chat Completions")
+        case .responses: String(localized: "Responses")
         }
     }
 }

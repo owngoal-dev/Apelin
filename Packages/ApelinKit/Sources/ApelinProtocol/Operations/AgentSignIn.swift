@@ -18,10 +18,15 @@ public struct AgentCredentialImportResponse: Codable, Sendable, Equatable {
 
 public enum AgentSignInMethod: String, Codable, Sendable { case deviceCode, browser, apiKey }
 
+public enum AgentOpenAICompatibleAPI: String, Codable, Sendable, CaseIterable {
+    case chatCompletions
+    case responses
+}
+
 public enum AgentSignInField: String, Codable, Sendable, CaseIterable {
     case apiKey
     case baseURL = "baseUrl"
-    case defaultModel, callbackURL
+    case defaultModel, callbackURL, apiFormat
 }
 
 public struct AgentAccount: Codable, Sendable, Equatable {

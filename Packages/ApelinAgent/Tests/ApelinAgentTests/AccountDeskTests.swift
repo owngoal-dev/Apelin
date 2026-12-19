@@ -103,7 +103,12 @@ struct AccountDeskTests {
     static let silent: OAuthLoopbackFactory = { SilentListener(host: $0, port: $1, path: $2) }
     static let issued = OAuthCredentials(access: "tok-access-SECRET", refresh: "tok-refresh-SECRET", expires: 4_102_444_800_000)
     static let neverCalled: SignInLogin = { _, _, _ in Issue.record("an API-key sign-in ran a kwwk flow"); throw CancellationError() }
-    static let openAICompatibleFields: ApelinCore.JSONValue = .array([fieldJSON("apiKey", secure: true), fieldJSON("baseUrl", placeholder: "https://…"), fieldJSON("defaultModel")])
+    static let openAICompatibleFields: ApelinCore.JSONValue = .array([
+        fieldJSON("apiKey", secure: true),
+        fieldJSON("baseUrl", placeholder: "https://…"),
+        fieldJSON("defaultModel"),
+        fieldJSON("apiFormat", required: false, defaultValue: AgentOpenAICompatibleAPI.chatCompletions.rawValue),
+    ])
 
     static func creds(_ access: String, extras: [String: KWWKAI.JSONValue] = [:]) -> OAuthCredentials {
         OAuthCredentials(access: access, refresh: "", expires: .max, extras: extras)
@@ -227,6 +232,8 @@ struct AccountDeskTests {
             [.apiKey: "sk-SECRET", .baseURL: "https://user:pw@example.invalid", .defaultModel: "m"],
             [.apiKey: "sk SECRET", .baseURL: "https://example.invalid", .defaultModel: "m"],
             [.apiKey: "sk-SECRET", .baseURL: "https://example.invalid", .defaultModel: "m", .callbackURL: "x"],
+            [.apiKey: "sk-SECRET", .baseURL: "https://example.invalid", .defaultModel: "m", .apiFormat: "invalid-SECRET"],
+            [.apiKey: "sk-SECRET", .baseURL: "https://example.invalid", .defaultModel: "m", .apiFormat: "chat_completions"],
         ]
         for values in refusals {
             do { try await Self.respond(desk, "t3", values); Issue.record("accepted \(values.keys.map(\.rawValue))") }
@@ -236,7 +243,8 @@ struct AccountDeskTests {
         try await Self.finish(desk, "t3", [.apiKey: " sk-SECRET\n", .baseURL: "https://llm.example.invalid/v1", .defaultModel: "test-model"], rec: rec)
         let stored = try #require(await store.credentials(for: "openai-compatible"))
         #expect(rec.state == .succeeded && stored.access == "sk-SECRET" && stored.refresh.isEmpty && stored.expires == .max && !rec.transcript.contains("SECRET"))
-        #expect(stored.extras["baseUrl"] == .string("https://llm.example.invalid/v1") && stored.extras["defaultModel"] == .string("test-model"))
+        #expect(stored.extras["baseUrl"] == .string("https://llm.example.invalid/v1") && stored.extras["defaultModel"] == .string("test-model") && stored.extras["apiFormat"] == nil)
+        #expect(try await desk.apiConfiguration(for: .openAICompatible).values["apiFormat"] == AgentOpenAICompatibleAPI.chatCompletions.rawValue)
         let account = await desk.list().accounts.first { $0.provider == .openAICompatible }
         #expect(account?.signedIn == true && account?.account == "llm.example.invalid" && account?.models == ["test-model"])
         await #expect(throws: ApelinError.self) { try await Self.respond(desk, "t3", [.apiKey: "again"]) }
@@ -244,6 +252,55 @@ struct AccountDeskTests {
         let afterCreds = await store.credentials(for: "openai-compatible"), afterAccounts = await desk.list().accounts
         #expect(afterCreds == nil && afterAccounts.allSatisfy { !$0.signedIn })
         try await desk.signOut(.openAICompatible)
+    }
+
+    @Test
+    func `OpenAI-compatible API format persists Responses selection, defaults when omitted, and rejects unknown values`() async throws {
+        let store = DeliveredCredentialSource(), desk = Self.makeDesk(store: store)
+        let rec1 = try await Self.start(desk, .openAICompatible, id: "fmt-1")
+        try await Self.finish(desk, "fmt-1", [
+            .apiKey: "sk-resp-SECRET",
+            .baseURL: "https://resp.example.invalid/v1",
+            .defaultModel: "gpt-5",
+            .apiFormat: AgentOpenAICompatibleAPI.responses.rawValue,
+        ], rec: rec1)
+        let saved1 = try #require(await store.credentials(for: CredentialProviderID.openAICompatible))
+        #expect(rec1.state == .succeeded && !rec1.transcript.contains("SECRET") && saved1.extras["apiFormat"] == .string("responses"))
+        #expect(try await desk.apiConfiguration(for: .openAICompatible).values["apiFormat"] == "responses")
+
+        // Editing back to Chat Completions updates the stored format.
+        let rec2 = try await Self.start(desk, .openAICompatible, id: "fmt-2")
+        try await Self.finish(desk, "fmt-2", [
+            .apiKey: "sk-resp-SECRET",
+            .baseURL: "https://resp.example.invalid/v1",
+            .defaultModel: "gpt-5",
+            .apiFormat: AgentOpenAICompatibleAPI.chatCompletions.rawValue,
+        ], rec: rec2)
+        let saved2 = try #require(await store.credentials(for: CredentialProviderID.openAICompatible))
+        #expect(rec2.state == .succeeded && saved2.extras["apiFormat"] == .string("chatCompletions"))
+        #expect(try await desk.apiConfiguration(for: .openAICompatible).values["apiFormat"] == "chatCompletions")
+
+        // Empty apiFormat is treated as omitted and defaults to chatCompletions on read.
+        let rec3 = try await Self.start(desk, .openAICompatible, id: "fmt-3")
+        try await Self.finish(desk, "fmt-3", [
+            .apiKey: "sk-resp-SECRET",
+            .baseURL: "https://resp.example.invalid/v1",
+            .defaultModel: "gpt-5",
+            .apiFormat: "   ",
+        ], rec: rec3)
+        let saved3 = try #require(await store.credentials(for: CredentialProviderID.openAICompatible))
+        #expect(rec3.state == .succeeded && saved3.extras["apiFormat"] == nil)
+        #expect(try await desk.apiConfiguration(for: .openAICompatible).values["apiFormat"] == "chatCompletions")
+
+        // Legacy or corrupted stored apiFormat falls back to chatCompletions in apiConfiguration.
+        await store.store(Self.creds("sk-legacy", extras: ["baseUrl": .string("https://legacy.example.invalid/v1"), "apiFormat": .string("unknown")]), for: CredentialProviderID.openAICompatible)
+        #expect(try await desk.apiConfiguration(for: .openAICompatible).values["apiFormat"] == "chatCompletions")
+
+        // Other API-key providers reject apiFormat.
+        let antRec = try await Self.start(desk, .anthropic, id: "fmt-ant")
+        await #expect(throws: ApelinError.self) { try await Self.respond(desk, "fmt-ant", [.apiKey: "sk-ant-1", .apiFormat: "responses"]) }
+        #expect(await desk.cancel(TaskID("fmt-ant")))
+        try await antRec.waitDone()
     }
 
     @Test

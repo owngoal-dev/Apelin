@@ -18,8 +18,14 @@ final class OperationTableTests: XCTestCase {
     }
 
     func testSignInAndProviderWireNames() throws {
-        let typed = AgentSignInRespondRequest(taskID: TaskID("t"), fields: [.apiKey: "k", .baseURL: "u", .defaultModel: "m"])
-        XCTAssertEqual(typed.values, ["apiKey": "k", "baseUrl": "u", "defaultModel": "m"])
+        let typed = AgentSignInRespondRequest(taskID: TaskID("t"), fields: [.apiKey: "k", .baseURL: "u", .defaultModel: "m", .apiFormat: AgentOpenAICompatibleAPI.responses.rawValue])
+        XCTAssertEqual(typed.values, ["apiKey": "k", "baseUrl": "u", "defaultModel": "m", "apiFormat": "responses"])
+        XCTAssertEqual(AgentSignInField.apiFormat.rawValue, "apiFormat")
+        XCTAssertEqual(AgentOpenAICompatibleAPI.allCases.map(\.rawValue), ["chatCompletions", "responses"])
+        for format in AgentOpenAICompatibleAPI.allCases {
+            XCTAssertEqual(try JSONCoding.decode(AgentOpenAICompatibleAPI.self, from: JSONCoding.encode(format)), format)
+        }
+        XCTAssertThrowsError(try JSONCoding.decode(AgentOpenAICompatibleAPI.self, from: Data(#""unknown""#.utf8)))
         let decoded = try JSONCoding.decode(AgentSignInRespondRequest.self, from: Data(#"{"taskID":"t","values":{"callbackURL":"http://localhost:53692/callback?code=c"}}"#.utf8))
         XCTAssertEqual(decoded.values[AgentSignInField.callbackURL.rawValue], "http://localhost:53692/callback?code=c")
         let signIn = try JSONCoding.decode(AgentSignInRequest.self, from: Data(#"{"provider":"anthropicOAuth"}"#.utf8))
