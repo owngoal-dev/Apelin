@@ -95924,6 +95924,82 @@
           }
         }
       }
+    },
+    "Import a folder that holds a SKILL.md or a Markdown file from Files, or skills from a public repository on GitHub. Turn off skills you do not need; when many skills are enabled, chats keep the prompt compact and search additional skills on demand." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "استورد مجلداً يحتوي على SKILL.md أو ملف Markdown من «الملفات»، أو مهارات من مستودع عام على GitHub. عطّل المهارات التي لا تحتاجها؛ وعند تفعيل مهارات كثيرة، تحافظ المحادثات على إيجاز السياق وتبحث عن المهارات الإضافية عند الحاجة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importiere einen Ordner mit einer SKILL.md oder eine Markdown-Datei aus „Dateien“ oder Skills aus einem öffentlichen GitHub-Repository. Deaktiviere nicht benötigte Skills; sind viele aktiv, halten Chats den Prompt kompakt und suchen weitere Skills bei Bedarf."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importa desde Archivos una carpeta que contenga un SKILL.md o un archivo Markdown, o habilidades desde un repositorio público de GitHub. Desactiva las que no necesites; cuando hay muchas activadas, los chats mantienen el contexto compacto y buscan habilidades adicionales bajo demanda."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importez un dossier contenant un SKILL.md ou un fichier Markdown depuis Fichiers, ou des compétences depuis un dépôt GitHub public. Désactivez celles dont vous n’avez pas besoin ; lorsque de nombreuses compétences sont activées, les discussions gardent un contexte compact et recherchent les autres à la demande."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importa da File una cartella con un SKILL.md o un file Markdown, oppure skill da un repository pubblico su GitHub. Disattiva le skill che non ti servono; quando ne sono attive molte, le chat mantengono il contesto compatto e cercano le altre su richiesta."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「ファイル」から SKILL.md を含むフォルダや Markdown ファイル、または GitHub の公開リポジトリからスキルを読み込みます。不要なスキルはオフにできます。多数のスキルが有効な場合でも、チャットはプロンプトを簡潔に保ち、必要に応じて追加スキルを検索します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "파일에서 SKILL.md가 포함된 폴더나 Markdown 파일, 또는 공개 GitHub 저장소의 스킬을 가져옵니다. 필요 없는 스킬은 끌 수 있으며, 많은 스킬이 켜져 있어도 대화는 프롬프트를 간결하게 유지하고 필요할 때 추가 스킬을 검색합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importe uma pasta com um SKILL.md ou um arquivo Markdown em Arquivos, ou habilidades de um repositório público no GitHub. Desative as que não precisa; quando muitas estiverem ativas, as conversas mantêm o contexto compacto e buscam habilidades adicionais sob demanda."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Импортируйте папку с SKILL.md или файл Markdown из «Файлов», либо навыки из публичного репозитория на GitHub. Отключайте ненужные навыки: если включено много навыков, чаты сохраняют контекст компактным и находят остальные по запросу."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nhập thư mục chứa SKILL.md hoặc tệp Markdown từ Tệp, hoặc kỹ năng từ kho GitHub công khai. Tắt những kỹ năng bạn không cần; khi bật nhiều kỹ năng, cuộc trò chuyện vẫn giữ ngữ cảnh gọn nhẹ và tìm thêm kỹ năng khi cần."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从“文件”导入包含 SKILL.md 的文件夹或 Markdown 文件，或从 GitHub 公开仓库导入 Skill。可随时停用不需要的 Skill；当启用数量较多时，对话会保持系统提示精简，并按需检索其余 Skill。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "從「檔案」匯入包含 SKILL.md 的資料夾或 Markdown 檔案，或從 GitHub 公開儲存庫匯入 Skill。可隨時停用不需要的 Skill；當啟用數量較多時，對話會保持系統提示精簡，並按需檢索其餘 Skill。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
