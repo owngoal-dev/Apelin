@@ -2,7 +2,7 @@ import ApelinProtocol
 import UIKit
 
 final class ComposerApprovalSection: ComposerSectionView {
-    var onDecision: ((ChatMessage, ApprovalDecision) -> Void)?
+    var onDecision: ((ChatMessage, ApprovalDecision, _ alwaysAllowScreen: Bool) -> Void)?
     private var request: ChatMessage?
     @objc dynamic var isPresentingRequest: Bool {
         request != nil
@@ -14,6 +14,23 @@ final class ComposerApprovalSection: ComposerSectionView {
     private let textScroll = UIScrollView()
     @objc private dynamic lazy var approveButton = makeActionButton(title: String(localized: "Approve"), filled: true, decision: .approve)
     @objc private dynamic lazy var denyButton = makeActionButton(title: String(localized: "Deny"), filled: false, decision: .deny)
+    @objc private dynamic lazy var alwaysAllowScreenButton = makeAlwaysAllowScreenButton()
+    private var permissionObserver: NSObjectProtocol?
+
+    deinit {
+        if let permissionObserver {
+            NotificationCenter.default.removeObserver(permissionObserver)
+        }
+    }
+
+    private func showsAlwaysAllowScreen(for message: ChatMessage?) -> Bool {
+        guard let message else { return false }
+        return message.isScreenControl && !message.runsAsRoot && AgentPermissions.mode != .confirm
+    }
+
+    private var showsAlwaysAllowScreen: Bool {
+        showsAlwaysAllowScreen(for: request)
+    }
 
     @objc override dynamic func initializeViews() {
         super.initializeViews()
@@ -23,19 +40,39 @@ final class ComposerApprovalSection: ComposerSectionView {
             label.contentMode = .topLeft
             textScroll.addSubview(label)
         }
-        [textScroll, denyButton, approveButton].forEach(addSubview)
+        alwaysAllowScreenButton.isHidden = true
+        [textScroll, denyButton, approveButton, alwaysAllowScreenButton].forEach(addSubview)
         alpha = 0
         isUserInteractionEnabled = false
         accessibilityElementsHidden = true
+        permissionObserver = NotificationCenter.default.addObserver(forName: .agentPermissionsChanged, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.permissionsDidChange()
+            }
+        }
+    }
+
+    private func permissionsDidChange() {
+        guard request != nil else { return }
+        let wasShowingAlways = !alwaysAllowScreenButton.isHidden
+        let nowShowingAlways = showsAlwaysAllowScreen
+        guard wasShowingAlways != nowShowingAlways else { return }
+        performAnimated { [self] in
+            preferredHeight = layoutContent(revealAlwaysWithoutFrameAnimation: !wasShowingAlways && nowShowingAlways)
+            superview?.setNeedsLayout()
+        }
     }
 
     func show(_ message: ChatMessage?) {
         guard request != message else { return }
         let replacing = request != nil
+        let wasShowingAlways = showsAlwaysAllowScreen
+        let nowShowingAlways = showsAlwaysAllowScreen(for: message)
         if let message, !replacing {
             UIView.performWithoutAnimation {
                 setText(of: message)
-                layoutContent()
+                alwaysAllowScreenButton.alpha = 1
+                layoutContent(for: message)
             }
         }
         performAnimated { [self] in
@@ -48,7 +85,7 @@ final class ComposerApprovalSection: ComposerSectionView {
             alpha = visible ? 1 : 0
             isUserInteractionEnabled = visible
             accessibilityElementsHidden = !visible
-            preferredHeight = visible ? layoutContent() : 0
+            preferredHeight = visible ? layoutContent(revealAlwaysWithoutFrameAnimation: replacing && !wasShowingAlways && nowShowingAlways) : 0
             superview?.setNeedsLayout()
         }
     }
@@ -62,11 +99,33 @@ final class ComposerApprovalSection: ComposerSectionView {
         config.cornerStyle = .medium
         config.title = title
         config.titleLineBreakMode = .byTruncatingTail
-        config.titleTextAttributesTransformer = ComposerButton.titleAttributes(font: .preferredFont(forTextStyle: .headline))
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+            var out = $0
+            out.font = .preferredFont(forTextStyle: .headline)
+            return out
+        }
         let button = UIButton(configuration: config)
         button.addAction(UIAction { [weak self] _ in
             guard let self, let request else { return }
-            onDecision?(request, decision)
+            onDecision?(request, decision, false)
+        }, for: .touchUpInside)
+        return button
+    }
+
+    private func makeAlwaysAllowScreenButton() -> UIButton {
+        var config = UIButton.Configuration.tinted()
+        config.cornerStyle = .medium
+        config.title = String(localized: "Always Allow Screen Control")
+        config.titleLineBreakMode = .byTruncatingTail
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+            var out = $0
+            out.font = .preferredFont(forTextStyle: .subheadline)
+            return out
+        }
+        let button = UIButton(configuration: config)
+        button.addAction(UIAction { [weak self] _ in
+            guard let self, let request, showsAlwaysAllowScreen else { return }
+            onDecision?(request, .approve, true)
         }, for: .touchUpInside)
         return button
     }
@@ -112,7 +171,8 @@ final class ComposerApprovalSection: ComposerSectionView {
     }
 
     @discardableResult
-    @objc private dynamic func layoutContent() -> CGFloat {
+    private func layoutContent(for message: ChatMessage? = nil, revealAlwaysWithoutFrameAnimation: Bool = false) -> CGFloat {
+        let target = message ?? request
         let width = max(1, bounds.width)
         let spacing = ChatMarkdownView.blockSpacing
         func fit(_ view: UIView, y: CGFloat) -> CGFloat {
@@ -138,6 +198,25 @@ final class ComposerApprovalSection: ComposerSectionView {
         let row = CGRect(x: 0, y: actionY, width: width, height: buttonHeight)
         denyButton.frame = directionalFrame(CGRect(x: 0, y: actionY, width: buttonWidth, height: buttonHeight), across: row)
         approveButton.frame = directionalFrame(CGRect(x: buttonWidth + spacing, y: actionY, width: buttonWidth, height: buttonHeight), across: row)
+        let showsAlways = showsAlwaysAllowScreen(for: target)
+        if showsAlways {
+            let alwaysHeight = max(44, ceil(UIFont.preferredFont(forTextStyle: .subheadline).lineHeight + 18))
+            let targetFrame = CGRect(x: 0, y: approveButton.frame.maxY + 8, width: width, height: alwaysHeight)
+            if revealAlwaysWithoutFrameAnimation {
+                UIView.performWithoutAnimation {
+                    alwaysAllowScreenButton.isHidden = false
+                    alwaysAllowScreenButton.frame = targetFrame
+                    alwaysAllowScreenButton.alpha = 0
+                }
+                alwaysAllowScreenButton.alpha = 1
+            } else {
+                alwaysAllowScreenButton.isHidden = false
+                alwaysAllowScreenButton.frame = targetFrame
+                alwaysAllowScreenButton.alpha = 1
+            }
+            return targetFrame.maxY + spacing
+        }
+        alwaysAllowScreenButton.isHidden = true
         return approveButton.frame.maxY + spacing
     }
 }

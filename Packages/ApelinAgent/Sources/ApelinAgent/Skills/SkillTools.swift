@@ -1,6 +1,7 @@
 import struct ApelinCore.SkillFolder
 import struct ApelinCore.SkillManifest
 import ApelinProtocol
+import Darwin
 import Foundation
 import KWWKAgent
 import KWWKAI
@@ -9,6 +10,10 @@ import KWWKAI
 struct SkillTools {
     static let maximumNameLength = SkillManifest.maximumNameLength
     static let maximumDescriptionLength = SkillManifest.maximumDescriptionLength
+    static let defaultListLimit = 30
+    static let maximumListLimit = 100
+    static let maximumListDescriptionLength = 240
+    static let maximumListProblems = 20
 
     let directory: URL
 
@@ -18,7 +23,6 @@ struct SkillTools {
             var description: String
             var source: String
             var location: String?
-            var files: [String]
         }
 
         struct Problem: Encodable {
@@ -26,8 +30,13 @@ struct SkillTools {
             var message: String
         }
 
+        var total: Int
+        var returned: Int
+        var offset: Int
+        var hasMore: Bool
         var skills: [Skill]
         var problems: [Problem]
+        var omittedProblems: Int?
     }
 
     struct Saved: Encodable {
@@ -42,11 +51,57 @@ struct SkillTools {
         var location: String
     }
 
-    func list() -> Listing {
-        let listing = SkillCatalog.listing(userDirectory: directory)
+    func list(_ arguments: KWWKAI.JSONValue = .object([:])) throws -> Listing {
+        let catalog = SkillCatalog.loadMetadata(userDirectory: directory)
+        var filtered = catalog.skills
+
+        if let source = arguments.argNonEmptyString("source") {
+            switch source {
+            case "all": break
+            case "built_in": filtered = filtered.filter { !$0.isUserSkill }
+            case "user": filtered = filtered.filter(\.isUserSkill)
+            default: throw ToolArgumentError("source must be all, built_in, or user.")
+            }
+        }
+
+        if let query = arguments.argNonEmptyString("query") {
+            let terms = query
+                .split(whereSeparator: \.isWhitespace)
+                .map { $0.lowercased() }
+            if !terms.isEmpty {
+                filtered = filtered.filter { skill in
+                    let haystack = (skill.name + "\n" + skill.description).lowercased()
+                    return terms.allSatisfy(haystack.contains)
+                }
+            }
+        }
+
+        let limit = min(Self.maximumListLimit, max(1, arguments.argInt("limit") ?? Self.defaultListLimit))
+        let offset = max(0, arguments.argInt("offset") ?? 0)
+        let total = filtered.count
+        let page = offset < total ? Array(filtered[offset ..< min(total, offset + limit)]) : []
+        let hasMore = offset + page.count < total
+
+        let problems = catalog.diagnostics.prefix(Self.maximumListProblems).map {
+            Listing.Problem(location: $0.location, message: $0.message)
+        }
+        let omittedCount = catalog.diagnostics.count - problems.count
+
         return Listing(
-            skills: listing.skills.map { Listing.Skill(name: $0.name, description: $0.description, source: $0.source.rawValue, location: $0.location, files: $0.files) },
-            problems: listing.problems.map { Listing.Problem(location: $0.location, message: $0.message) },
+            total: total,
+            returned: page.count,
+            offset: offset,
+            hasMore: hasMore,
+            skills: page.map { skill in
+                Listing.Skill(
+                    name: skill.name,
+                    description: SkillCatalog.promptDescription(skill.description, limit: Self.maximumListDescriptionLength),
+                    source: skill.isUserSkill ? "user" : "built_in",
+                    location: skill.location,
+                )
+            },
+            problems: problems,
+            omittedProblems: omittedCount > 0 ? omittedCount : nil,
         )
     }
 
@@ -80,7 +135,7 @@ struct SkillTools {
 
     func change(removing arguments: KWWKAI.JSONValue) throws -> SkillChangeApproval {
         let name = try arguments.requireString("name").trimmingCharacters(in: .whitespaces)
-        let skills = SkillCatalog.load(userDirectory: directory).skills
+        let skills = SkillCatalog.loadMetadata(userDirectory: directory, includeDisabled: true).skills
         guard let skill = skills.first(where: { $0.name == name }) else {
             throw ToolArgumentError("No skill is named \(name); apelin_skill_list names them.")
         }
@@ -94,7 +149,7 @@ struct SkillTools {
         guard change.action == "save", let text = change.text else { throw ToolDeniedError(message: "not a skill to save") }
         do {
             try SkillFolder(root: directory).write(text, named: change.location, replacing: change.replacing) { staged in
-                let loaded = Skills.load(directories: [staged.deletingLastPathComponent().path], useIndex: false)
+                let loaded = SkillCatalog.loadFolder(staged.deletingLastPathComponent(), loadBodies: false)
                 if let diagnostic = loaded.diagnostics.first {
                     throw ToolArgumentError("The skill would not be offered: \(diagnostic.message).")
                 }
@@ -105,12 +160,14 @@ struct SkillTools {
         } catch SkillFolder.Failure.exists {
             throw ToolArgumentError("The skills folder already holds \(change.name); pass replace: true to replace it.")
         }
+        SkillCatalog.invalidate(userDirectory: directory)
         return Saved(name: change.name, location: change.location, replaced: change.replacing)
     }
 
     func remove(_ change: SkillChangeApproval) throws -> Removed {
         guard change.action == "remove" else { throw ToolDeniedError(message: "not a skill to remove") }
         try SkillFolder(root: directory).remove(change.location)
+        SkillCatalog.invalidate(userDirectory: directory)
         return Removed(name: change.name, location: change.location)
     }
 
@@ -132,14 +189,18 @@ struct SkillReader {
     static let maxBodyBytes = 64 * 1024
     static let maxFileBytes = 256 * 1024
     static let maxListedFiles = 100
+    private static let maximumInlineMissingList = 25
 
     let userDirectory: URL
 
     func read(_ arguments: KWWKAI.JSONValue) throws -> String {
         let asked = try arguments.requireString("name")
-        let skills = SkillCatalog.load(userDirectory: userDirectory).skills
+        let skills = SkillCatalog.loadMetadata(userDirectory: userDirectory).skills
         let name = skills.contains { $0.name == asked } ? asked : BuiltInSkills.legacyNames[asked] ?? asked
         guard let skill = skills.first(where: { $0.name == name }) else {
+            if skills.count > Self.maximumInlineMissingList {
+                throw ToolArgumentError("No skill named \(name). Call apelin_skill_list with query to find available skills.")
+            }
             throw ToolArgumentError("No skill named \(name). Skills: \(skills.map(\.name).joined(separator: ", ")).")
         }
         if let file = arguments.argNonEmptyString("file") {
@@ -154,12 +215,39 @@ struct SkillReader {
             }
             return try readFile(file, in: directory)
         }
-        var text = Self.bounded(Data(skill.body.utf8), Self.maxBodyBytes)
+        let bodyText: String = if skill.isUserSkill, skill.body.isEmpty, let filePath = skill.filePath {
+            try Self.readBody(at: filePath)
+        } else {
+            skill.body
+        }
+        var text = Self.bounded(Data(bodyText.utf8), Self.maxBodyBytes)
         let files = skill.files.keys.sorted() + (skill.directory.map(Self.files(in:)) ?? [])
         if !files.isEmpty {
             text += "\n\nFiles in this skill's folder (apelin_skill_read with file): " + files.joined(separator: ", ")
         }
         return text
+    }
+
+    private static func readBody(at filePath: String) throws -> String {
+        let url = URL(fileURLWithPath: filePath)
+        var info = stat()
+        guard stat(filePath, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            throw ToolArgumentError("Could not read skill file.")
+        }
+        if info.st_size > Int64(maxBodyBytes + 65536),
+           let chunk = SkillManifest.readHeaderChunk(at: url, maxBytes: maxBodyBytes + 65536)
+        {
+            let body = SkillManifest(chunk.text).body
+            if body.utf8.count > maxBodyBytes {
+                return body
+            }
+        }
+        do {
+            let raw = try String(contentsOf: url, encoding: .utf8)
+            return SkillManifest(raw).body
+        } catch {
+            throw ToolArgumentError("Could not read skill file.")
+        }
     }
 
     private func readFile(_ relative: String, in directory: String) throws -> String {
@@ -202,20 +290,46 @@ struct SkillReader {
 }
 
 extension SkillCatalog {
-    static func listing(userDirectory: URL) -> AgentSkillListResponse {
-        let catalog = load(userDirectory: userDirectory)
+    static func listing(
+        userDirectory: URL,
+        includeBodies: Bool = true,
+        includeDisabled: Bool = true,
+        named filterName: String? = nil,
+    ) -> AgentSkillListResponse {
+        let catalog = (includeBodies && filterName == nil)
+            ? load(userDirectory: userDirectory, includeDisabled: includeDisabled)
+            : loadMetadata(userDirectory: userDirectory, includeDisabled: includeDisabled)
+        let matched = if let filterName {
+            catalog.skills.filter { $0.name == filterName }
+        } else {
+            catalog.skills
+        }
         return AgentSkillListResponse(
-            skills: catalog.skills.map { skill in
-                AgentSkill(
+            skills: matched.map { skill in
+                let resolvedBody: String = if includeBodies {
+                    if !skill.body.isEmpty || skill.filePath == nil {
+                        SkillReader.bounded(Data(skill.body.utf8), SkillReader.maxBodyBytes)
+                    } else if let path = skill.filePath, let raw = try? String(contentsOfFile: path, encoding: .utf8) {
+                        SkillReader.bounded(Data(SkillManifest(raw).body.utf8), SkillReader.maxBodyBytes)
+                    } else {
+                        ""
+                    }
+                } else {
+                    ""
+                }
+                return AgentSkill(
                     name: skill.name,
                     description: skill.description,
                     source: skill.isUserSkill ? .user : .builtIn,
-                    body: SkillReader.bounded(Data(skill.body.utf8), SkillReader.maxBodyBytes),
-                    files: skill.files.keys.sorted() + (skill.directory.map(SkillReader.files(in:)) ?? []),
+                    body: resolvedBody,
+                    files: includeBodies ? (skill.files.keys.sorted() + (skill.directory.map(SkillReader.files(in:)) ?? [])) : [],
                     location: skill.location,
+                    isEnabled: skill.isEnabled,
                 )
             },
-            problems: catalog.diagnostics.map { AgentSkillProblem(location: $0.location, message: $0.message) },
+            problems: filterName == nil
+                ? catalog.diagnostics.map { AgentSkillProblem(location: $0.location, message: $0.message) }
+                : [],
         )
     }
 }

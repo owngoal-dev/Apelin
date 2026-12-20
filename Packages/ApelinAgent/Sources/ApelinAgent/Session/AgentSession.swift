@@ -50,6 +50,7 @@ actor AgentSession {
     private var runFailure: ApelinError.Reason?
 
     static let maximumTitleMisses = 3
+    static let maximumSkillProblemEvents = 3
     static let ownChangeTools: Set<AgentToolName> = [.memorySave, .memoryDelete, .skillSave, .skillRemove]
     static let maximumAttachmentBytes = 32 * 1024 * 1024
     private static let repositoryStatusWait: Double = 3
@@ -119,7 +120,7 @@ actor AgentSession {
         )
         let toolExtensions = ToolExtensionOffer.read(installRoot: configuration.installRoot, policy: configuration.toolExtensionPolicy)
         toolExtensions.logLeftOut()
-        let skills = SkillCatalog.load(userDirectory: configuration.dataRoot.skills)
+        let skills = SkillCatalog.loadMetadata(userDirectory: configuration.dataRoot.skills)
         let snapshot = PromptState.read(configuration, root: root, skills: skills.skills, toolExtensions: toolExtensions.extensions)
         let agent = Agent(options: AgentOptions(
             initialState: AgentInitialState(
@@ -156,8 +157,8 @@ actor AgentSession {
         self.toolExtensions = toolExtensions
         submitted = log.opened.userMessageIDs
         hasTitle = log.opened.hasTitle
-        for diagnostic in skills.diagnostics {
-            _ = try? await log.append(.error(message: "A skill has a problem. \(diagnostic)"))
+        for message in Self.skillProblemMessages(from: skills.diagnostics) {
+            _ = try? await log.append(.error(message: message))
         }
         unsubscribe = agent.subscribe { [weak self] event, _ in await self?.handle(event) }
         agent.betweenTurns = { [weak self] context, cancellation in await self?.compactIfAsked(context, cancellation: cancellation) ?? nil }
@@ -219,7 +220,18 @@ actor AgentSession {
     }
 
     private func currentState() -> PromptState {
-        PromptState.read(configuration, root: workspace, skills: SkillCatalog.load(userDirectory: configuration.dataRoot.skills).skills, toolExtensions: toolExtensions.extensions)
+        PromptState.read(configuration, root: workspace, skills: SkillCatalog.loadMetadata(userDirectory: configuration.dataRoot.skills).skills, toolExtensions: toolExtensions.extensions)
+    }
+
+    static func skillProblemMessages(from diagnostics: [SkillProblem], limit: Int = maximumSkillProblemEvents) -> [String] {
+        guard !diagnostics.isEmpty else { return [] }
+        var messages = diagnostics.prefix(limit).map { "A skill has a problem. \($0)" }
+        let remaining = diagnostics.count - limit
+        if remaining > 0 {
+            let noun = remaining == 1 ? "problem" : "problems"
+            messages.append("and \(remaining) more skill \(noun); check Settings ▸ Skills")
+        }
+        return messages
     }
 
     /// Refreshes extension tools only between runs and compactions so an active run keeps stable tools.

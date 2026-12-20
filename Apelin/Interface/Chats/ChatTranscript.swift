@@ -147,6 +147,7 @@ struct ChatTranscript {
                 let callReason = payload?["toolCallID"]?.stringValue.flatMap { callReasons[$0] }
                 var request = ChatMessage(id: rowID, role: .approval(nil), text: title + "\n\n" + ApprovalCardText.detail(payload, title: title, callReason: callReason))
                 request.runsAsRoot = ApprovalCardText.isRoot(payload)
+                request.isScreenControl = payload?["detail"]?[ScreenConsent.detailKey] != nil
                 request.approvalSections = ApprovalCardText.sections(payload, title: title, callReason: callReason)
                 add(request)
             case "approvalResolved":

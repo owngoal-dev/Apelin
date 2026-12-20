@@ -1,6 +1,7 @@
 @testable import ApelinAgentWorker
 import ApelinCore
 import enum ApelinProtocol.AgentToolName
+import enum ApelinProtocol.TokenEstimate
 import Foundation
 import KWWKAgent
 import KWWKAI
@@ -32,10 +33,11 @@ struct SkillAndPromptTests {
         ("blank-description", "---\nname: blank-description\ndescription:   \n---\nBody"),
     ]
 
-    private func writeSkill(_ home: TemporaryHome, folder: String, name: String, body: String, files: [String: String] = [:]) throws {
+    private func writeSkill(_ home: TemporaryHome, folder: String, name: String, description: String? = nil, body: String, files: [String: String] = [:]) throws {
         let dir = home.dataRoot.skills.appendingPathComponent(folder, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try "---\nname: \(name)\ndescription: Use for \(name) work.\n---\n\(body)\n".write(to: dir.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+        let summary = description ?? "Use for \(name) work."
+        try "---\nname: \(name)\ndescription: \(summary)\n---\n\(body)\n".write(to: dir.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
         for (path, content) in files {
             let url = dir.appendingPathComponent(path)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -308,6 +310,254 @@ struct SkillAndPromptTests {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try? Data("---\n---\nNothing above.\n".utf8).write(to: folder.appendingPathComponent("SKILL.md"))
             _ = Skills.load(directories: [root.path], useIndex: false)
+        }
+    }
+
+    @Test
+    func `75+ user skills stay within prompt count and token budgets and emit skills_overflow`() throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+
+        let largeBody = String(repeating: "body-secret-marker-", count: 700)
+        let longDescription = "Detailed instructions for handling complex device tasks " + String(repeating: "a", count: 200)
+        for index in 1 ... 75 {
+            let name = String(format: "user-skill-%02d", index)
+            try writeSkill(home, folder: name, name: name, description: longDescription, body: largeBody)
+        }
+
+        let catalog = SkillCatalog.loadMetadata(userDirectory: home.dataRoot.skills)
+        #expect(catalog.diagnostics.isEmpty)
+        let userSkills = catalog.skills.filter(\.isUserSkill)
+        #expect(userSkills.count == 75)
+        #expect(userSkills.allSatisfy { $0.body.isEmpty && $0.filePath != nil })
+
+        let prompt = SystemPrompt.make(project: home.project, projectRoot: home.projectURL.path, skills: catalog.skills)
+        #expect(prompt.hasSuffix("</available_skills>"))
+        #expect(!prompt.contains("body-secret-marker"))
+        for builtIn in BuiltInSkills.all {
+            #expect(prompt.contains("<skill name=\"\(builtIn.name)\">"), "missing built-in \(builtIn.name)")
+        }
+
+        let section = SkillCatalog.promptSection(catalog.skills)
+        let userLines = section.components(separatedBy: "\n").filter { $0.contains("source=\"user\"") }
+        #expect(userLines.count == SkillCatalog.maximumPromptUserSkills)
+        #expect(section.contains("<skills_overflow remaining=\"55\">55 more user skills are available."))
+        #expect(section.contains("apelin_skill_list") && section.contains("apelin_skill_read"))
+
+        let userTokens = userLines.reduce(0.0) { $0 + TokenEstimate.tokens(in: $1) + 0.25 }
+        #expect(userTokens <= SkillCatalog.maximumPromptUserTokens)
+        for line in userLines {
+            guard let open = line.range(of: ">"), let close = line.range(of: "</skill>") else {
+                Issue.record("malformed skill line: \(line)")
+                continue
+            }
+            let rendered = String(line[open.upperBound ..< close.lowerBound])
+            #expect(rendered.count <= SkillCatalog.maximumPromptUserDescriptionLength)
+            #expect(rendered.hasSuffix("…"))
+        }
+
+        // CJK user skills hit the token budget before the 20-skill count cap.
+        let cjkSkills = BuiltInSkills.all + (1 ... 20).map { index in
+            SkillDocument(
+                name: String(format: "cjk-skill-%02d", index),
+                description: String(repeating: "技", count: 180),
+                body: "",
+                isUserSkill: true,
+            )
+        }
+        let cjkSection = SkillCatalog.promptSection(cjkSkills)
+        let cjkLines = cjkSection.components(separatedBy: "\n").filter { $0.contains("source=\"user\"") }
+        #expect(cjkLines.count < SkillCatalog.maximumPromptUserSkills)
+        let cjkTokens = cjkLines.reduce(0.0) { $0 + TokenEstimate.tokens(in: $1) + 0.25 }
+        #expect(cjkTokens <= SkillCatalog.maximumPromptUserTokens)
+        #expect(cjkSection.contains("<skills_overflow remaining=\"\(20 - cjkLines.count)\">"))
+        #expect(cjkSection.hasSuffix("</available_skills>"))
+
+        // Small user skill sets render identically without an overflow tag.
+        let smallSection = SkillCatalog.promptSection(BuiltInSkills.all + [
+            SkillDocument(name: "tiny-tip", description: "Short tip.", body: "", isUserSkill: true),
+        ])
+        #expect(smallSection.contains("<skill name=\"tiny-tip\" source=\"user\">Short tip.</skill>"))
+        #expect(!smallSection.contains("<skills_overflow"))
+    }
+
+    @Test
+    func `SkillPreferences excludes disabled user skills from catalog and prompt and restores on re-enable`() throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+
+        for name in ["alpha-skill", "beta-skill", "gamma-skill"] {
+            try writeSkill(home, folder: name, name: name, body: "Body of \(name).")
+        }
+
+        let dataRoot = home.dataRoot.url
+        let settingsURL = SkillPreferences.fileURL(in: dataRoot)
+        #expect(!settingsURL.path.hasPrefix(home.dataRoot.skills.path + "/"))
+        #expect(SkillPreferences.disabledNames(in: dataRoot).isEmpty)
+
+        try SkillPreferences.setEnabled(false, name: "beta-skill", in: dataRoot)
+        #expect(SkillPreferences.isDisabled("beta-skill", in: dataRoot))
+        #expect(!SkillPreferences.isDisabled("alpha-skill", in: dataRoot))
+
+        let enabledOnly = SkillCatalog.load(userDirectory: home.dataRoot.skills)
+        #expect(enabledOnly.skills.contains { $0.name == "alpha-skill" })
+        #expect(enabledOnly.skills.contains { $0.name == "gamma-skill" })
+        #expect(!enabledOnly.skills.contains { $0.name == "beta-skill" })
+        #expect(BuiltInSkills.all.allSatisfy { builtIn in enabledOnly.skills.contains { $0.name == builtIn.name } })
+
+        let prompt = SystemPrompt.make(project: home.project, projectRoot: home.projectURL.path, skills: enabledOnly.skills)
+        #expect(prompt.contains("alpha-skill") && prompt.contains("gamma-skill") && !prompt.contains("beta-skill"))
+
+        let withDisabled = SkillCatalog.loadMetadata(userDirectory: home.dataRoot.skills, includeDisabled: true)
+        #expect(withDisabled.skills.first { $0.name == "beta-skill" }?.isEnabled == false)
+        #expect(withDisabled.skills.first { $0.name == "alpha-skill" }?.isEnabled == true)
+
+        let metaListing = SkillCatalog.listing(userDirectory: home.dataRoot.skills, includeBodies: false, includeDisabled: true)
+        #expect(metaListing.skills.contains { $0.name == "beta-skill" && $0.body.isEmpty && $0.files.isEmpty })
+
+        try SkillPreferences.setAllEnabled(false, names: ["alpha-skill", "gamma-skill"], in: dataRoot)
+        #expect(SkillCatalog.load(userDirectory: home.dataRoot.skills).skills.filter(\.isUserSkill).isEmpty)
+        #expect(SkillCatalog.load(userDirectory: home.dataRoot.skills).skills.count == BuiltInSkills.all.count)
+
+        try SkillPreferences.setEnabled(true, name: "beta-skill", in: dataRoot)
+        #expect(SkillCatalog.load(userDirectory: home.dataRoot.skills).skills.filter(\.isUserSkill).map(\.name) == ["beta-skill"])
+
+        try SkillPreferences.setAllEnabled(true, names: ["alpha-skill", "gamma-skill"], in: dataRoot)
+        #expect(Set(SkillCatalog.load(userDirectory: home.dataRoot.skills).skills.filter(\.isUserSkill).map(\.name)) == ["alpha-skill", "beta-skill", "gamma-skill"])
+
+        // Corrupt settings file must throw on loadState rather than silently swallowing decode errors.
+        try Data("{corrupt".utf8).write(to: settingsURL)
+        #expect(throws: (any Error).self) {
+            _ = try SkillPreferences.loadState(in: dataRoot)
+        }
+        #expect(SkillPreferences.disabledNames(in: dataRoot).isEmpty)
+    }
+
+    @Test
+    func `apelin_skill_list supports query, source, limit, offset pagination and compact output`() async throws {
+        let h = try ToolHarness(mode: .confirm)
+        defer { h.remove() }
+
+        let longDesc = "SpringBoard layout assistant " + String(repeating: "z", count: 300)
+        try writeSkill(
+            h.home,
+            folder: "springboard-helper",
+            name: "springboard-helper",
+            description: longDesc,
+            body: "Full springboard body.",
+            files: ["references/guide.md": "Guide text."],
+        )
+        for index in 1 ... 34 {
+            let name = String(format: "extra-tool-%02d", index)
+            try writeSkill(h.home, folder: name, name: name, body: "Body \(index).", files: ["notes/info.txt": "info"])
+        }
+        for index in 1 ... 25 {
+            let dir = h.home.dataRoot.skills.appendingPathComponent(String(format: "broken-%02d", index), isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try Data("---\n---\nEmpty.\n".utf8).write(to: dir.appendingPathComponent("SKILL.md"))
+        }
+
+        let defaultPage = try await h.json(.skillList)
+        #expect(defaultPage["total"] as? Int == BuiltInSkills.all.count + 35)
+        #expect(defaultPage["returned"] as? Int == 30)
+        #expect(defaultPage["offset"] as? Int == 0)
+        #expect(defaultPage["hasMore"] as? Bool == true)
+        let defaultSkills = try #require(defaultPage["skills"] as? [[String: Any]])
+        #expect(defaultSkills.count == 30)
+        #expect(defaultSkills.allSatisfy { $0["files"] == nil })
+        let problems = try #require(defaultPage["problems"] as? [[String: Any]])
+        #expect(problems.count == 20)
+        #expect(defaultPage["omittedProblems"] as? Int == 5)
+
+        let userPage = try await h.json(.skillList, ["source": "user", "limit": 10, "offset": 10])
+        #expect(userPage["total"] as? Int == 35)
+        #expect(userPage["returned"] as? Int == 10)
+        #expect(userPage["offset"] as? Int == 10)
+        #expect(userPage["hasMore"] as? Bool == true)
+        let userItems = try #require(userPage["skills"] as? [[String: Any]])
+        #expect(userItems.allSatisfy { $0["source"] as? String == "user" })
+
+        let builtInPage = try await h.json(.skillList, ["source": "built_in", "limit": 100])
+        #expect(builtInPage["total"] as? Int == BuiltInSkills.all.count)
+        #expect(builtInPage["hasMore"] as? Bool == false)
+        let builtInItems = try #require(builtInPage["skills"] as? [[String: Any]])
+        #expect(builtInItems.allSatisfy { $0["source"] as? String == "built_in" })
+
+        let queried = try await h.json(.skillList, ["query": "SPRINGBOARD layout"])
+        #expect(queried["total"] as? Int == 1)
+        let matched = try #require((queried["skills"] as? [[String: Any]])?.first)
+        #expect(matched["name"] as? String == "springboard-helper")
+        let renderedDesc = try #require(matched["description"] as? String)
+        #expect(renderedDesc.count <= SkillTools.maximumListDescriptionLength && renderedDesc.hasSuffix("…"))
+
+        // apelin_skill_read still reads the full body and lists files on demand.
+        let readText = try await h.text(.skillRead, ["name": "springboard-helper"])
+        #expect(readText.contains("Full springboard body.") && readText.contains("references/guide.md"))
+
+        // Missing skill error stays concise when many skills are installed.
+        do {
+            _ = try await h.run(.skillRead, ["name": "does-not-exist"])
+            Issue.record("expected missing skill error")
+        } catch let error as ToolArgumentError {
+            #expect(error.message.contains("apelin_skill_list"))
+            #expect(!error.message.contains("extra-tool-20"))
+        }
+
+        // AgentSession coalesces > 3 skill diagnostics into 3 events + summary.
+        let sampleProblems = (1 ... 10).map { SkillProblem(path: "/p/\($0)", location: "s\($0)", message: "description is required") }
+        let coalesced = AgentSession.skillProblemMessages(from: sampleProblems)
+        #expect(coalesced.count == 4)
+        #expect(coalesced[3].contains("and 7 more skill problems; check Settings ▸ Skills"))
+    }
+
+    @Test
+    func `SkillCatalog cache invalidates immediately on add, modify, remove, and disable`() throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+
+        let largeV1 = "alpha-body-v1\n" + String(repeating: "x", count: 16 * 1024)
+        try writeSkill(home, folder: "alpha", name: "alpha", description: "Alpha v1.", body: largeV1)
+
+        let first = SkillCatalog.loadMetadata(userDirectory: home.dataRoot.skills)
+        let second = SkillCatalog.loadMetadata(userDirectory: home.dataRoot.skills)
+        #expect(first.skills == second.skills)
+        #expect(first.skills.first { $0.name == "alpha" }?.description == "Alpha v1.")
+        #expect(first.skills.first { $0.name == "alpha" }?.body == "")
+        let reader = SkillReader(userDirectory: home.dataRoot.skills)
+        #expect(try reader.read(["name": "alpha"]).contains("alpha-body-v1"))
+
+        // Modify existing SKILL.md (both description and body).
+        try writeSkill(home, folder: "alpha", name: "alpha", description: "Alpha v2.", body: "alpha-body-v2")
+        let modified = SkillCatalog.loadMetadata(userDirectory: home.dataRoot.skills)
+        #expect(modified.skills.first { $0.name == "alpha" }?.description == "Alpha v2.")
+        #expect(try reader.read(["name": "alpha"]).contains("alpha-body-v2"))
+
+        // Add new skill.
+        try writeSkill(home, folder: "beta", name: "beta", description: "Beta skill.", body: "beta-body")
+        let added = SkillCatalog.loadMetadata(userDirectory: home.dataRoot.skills)
+        #expect(added.skills.contains { $0.name == "beta" })
+
+        // Disable via SkillPreferences.
+        try SkillPreferences.setEnabled(false, name: "beta", in: home.dataRoot.url)
+        let disabled = SkillCatalog.loadMetadata(userDirectory: home.dataRoot.skills)
+        #expect(!disabled.skills.contains { $0.name == "beta" })
+
+        // Re-enable via SkillPreferences.
+        try SkillPreferences.setEnabled(true, name: "beta", in: home.dataRoot.url)
+        let reenabled = SkillCatalog.loadMetadata(userDirectory: home.dataRoot.skills)
+        #expect(reenabled.skills.contains { $0.name == "beta" })
+
+        // Remove skill directory.
+        try FileManager.default.removeItem(at: home.dataRoot.skills.appendingPathComponent("alpha"))
+        let removed = SkillCatalog.loadMetadata(userDirectory: home.dataRoot.skills)
+        #expect(!removed.skills.contains { $0.name == "alpha" })
+
+        // SkillManifest.readHeader safely handles a multi-byte UTF-8 sequence split at maxBytes.
+        let cjkFile = home.home.appendingPathComponent("cjk-header.md")
+        try "---\nname: cjk\ndescription: 中文测试技能描述\n---\n正文内容。\n".write(to: cjkFile, atomically: true, encoding: .utf8)
+        for limit in [25, 26, 27, 28, 29, 30] {
+            let prefix = try #require(SkillManifest.readHeader(at: cjkFile, maxBytes: limit))
+            #expect(prefix.hasPrefix("---\nname: cjk"))
         }
     }
 }

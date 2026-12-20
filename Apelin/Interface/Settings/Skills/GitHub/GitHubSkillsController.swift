@@ -187,7 +187,7 @@ final class GitHubSkillsController: FormTableController {
             defer { isWorking = false; updateRows() }
             do {
                 let (listing, scan) = try await ProgressCard.run(title: String(localized: "Finding Skills…"), message: link.fullName, cancellable: true, from: self) { update in
-                    let listing = await known == nil ? (try? ApelinService.app.agentSkillList()) : known
+                    let listing = await known == nil ? (try? ApelinService.app.agentSkillList(includeBodies: false)) : known
                     let builtIns = Set((listing?.skills ?? []).filter { $0.source == .builtIn }.map(\.name))
                     let scan = try await scanner.scan(link, builtInNames: builtIns) { read, total in
                         await update(ProgressCard.Status(

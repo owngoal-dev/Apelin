@@ -10,6 +10,7 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
     private struct SidebarRow: Equatable {
         let id: UUID
         let title: String
+        let subtitle: String?
         let status: ChatRowStatusView.Status?
     }
 
@@ -34,6 +35,15 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
     private var chats: [ChatSummary] = []
     @objc private dynamic var query = ""
     @objc private dynamic var selectedID: UUID?
+    @objc private dynamic var showingAllChats = false {
+        didSet {
+            UserDefaults.standard.set(showingAllChats, forKey: "chat.showingAllChats")
+            showProject()
+            guard oldValue != showingAllChats else { return }
+            dataSource.resetPacing()
+            refresh()
+        }
+    }
 
     private var project: ProjectSummary? {
         didSet {
@@ -53,12 +63,14 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
         $0.accessibilityLabel = String(localized: "Projects")
     }
 
+    private let defaultEmptyView = EmptyStateView(symbolName: "bubble.left.and.bubble.right.fill", text: String(localized: "No chats yet. Tap “New Chat” to start one."), showsText: false)
+    private let searchEmptyView = EmptyStateView(symbolName: "magnifyingglass", text: String(localized: "No matching conversations"), showsText: true)
+
     private let tableView = FirstFillTableView(frame: .zero, style: .insetGrouped).then {
         $0.backgroundColor = .panelBackground
         $0.selectionFollowsFocus = false
         $0.alwaysBounceVertical = true
         $0.register(UITableViewCell.self, forCellReuseIdentifier: "chat")
-        $0.backgroundView = EmptyStateView(symbolName: "bubble.left.and.bubble.right.fill", text: String(localized: "No chats yet. Tap “New Chat” to start one."), showsText: false)
     }
 
     private lazy var dataSource = TableDataSource<Section, UUID, SidebarRow>(tableView: tableView, identifier: \.id) { table, indexPath, row in
@@ -66,6 +78,12 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
         var content = UIListContentConfiguration.cell()
         content.text = row.title
         content.textProperties.numberOfLines = 1
+        if let subtitle = row.subtitle {
+            content.secondaryText = subtitle
+            content.secondaryTextProperties.numberOfLines = 1
+            content.secondaryTextProperties.font = .preferredFont(forTextStyle: .footnote)
+            content.secondaryTextProperties.color = .secondaryLabel
+        }
         cell.contentConfiguration = content
         let statusView = row.status != nil ? (cell.accessoryView as? ChatRowStatusView ?? ChatRowStatusView()) : nil
         (statusView ?? cell.accessoryView as? ChatRowStatusView)?.show(row.status)
@@ -86,6 +104,7 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        showingAllChats = UserDefaults.standard.bool(forKey: "chat.showingAllChats")
         projectMonitor.start()
         view.backgroundColor = .panelBackground
         navigationItem.style = .editor
@@ -124,6 +143,7 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
             UIBarButtonItem(image: UIImage(systemName: "gearshape"), primaryAction: UIAction { [weak self] _ in self?.presentPageAsFormSheet(SettingsViewController()) })
                 .then { $0.accessibilityLabel = String(localized: "Settings") },
         ]
+        tableView.backgroundView = defaultEmptyView
         tableView.delegate = self
         view.addSubview(tableView)
         setContentScrollView(tableView)
@@ -147,7 +167,7 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
     }
 
     func select(_ summary: ChatSummary) {
-        if project?.name != summary.projectName {
+        if !showingAllChats, project?.name != summary.projectName {
             project = summary.projectName.map { name in projects.first { $0.name == name } ?? ProjectSummary(name: name, kind: .workspace) }
         }
         UserDefaults.standard.set(summary.projectName, forKey: "chat.selectedProject")
@@ -156,16 +176,23 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
 
     @objc dynamic func refresh() {
         let previous = Dictionary(uniqueKeysWithValues: chats.map { ($0.id, $0.isPinned) })
-        chats = runtime.summaries.filter { $0.projectName == project?.name }
+        chats = showingAllChats ? runtime.summaries : runtime.summaries.filter { $0.projectName == project?.name }
         guard isViewLoaded else { return }
         let pinChanged = chats.contains { chat in previous[chat.id].map { $0 != chat.isPinned } ?? false }
         applySnapshot(animatingDifferences: pinChanged ? (tableView.window != nil && !UIAccessibility.isReduceMotionEnabled) : nil)
     }
 
     private func switchProject(to candidate: ProjectSummary?) {
-        guard candidate?.name != project?.name else { project = candidate; return }
+        let wasAll = showingAllChats
+        showingAllChats = false
+        guard wasAll || candidate?.name != project?.name else { project = candidate; return }
         project = candidate
         pick(SidebarOrder.newest(chats))
+    }
+
+    private func showAllChatsMode() {
+        guard !showingAllChats else { return }
+        showingAllChats = true
     }
 
     private func pick(_ chat: ChatSummary?, picked: Bool = false) {
@@ -175,21 +202,56 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
     }
 
     private func chat(at indexPath: IndexPath) -> ChatSummary? {
-        dataSource.itemIdentifier(for: indexPath).flatMap { id in chats.first { $0.id == id } }
+        guard let id = dataSource.itemIdentifier(for: indexPath) else { return nil }
+        return chats.first { $0.id == id } ?? runtime.records[id]?.summary
     }
 
     private func applySnapshot(select: Bool = false, animatingDifferences: Bool? = nil) {
-        let shown = query.isEmpty ? chats : chats.filter { $0.displayTitle.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        let projectTitles = Dictionary(projects.map { ($0.name, $0.displayTitle) }) { first, _ in first }
+        let searching = !query.isEmpty
+        let shown: [ChatSummary] = if searching {
+            runtime.summaries.filter { chat in
+                if chat.displayTitle.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil {
+                    return true
+                }
+                if let name = chat.projectName {
+                    let title = projectTitles[name] ?? name
+                    if title.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil {
+                        return true
+                    }
+                }
+                return runtime.searchPreview(for: chat.id).range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            }
+        } else {
+            chats
+        }
+        let showProjectSubtitle = searching || showingAllChats
         let order = SidebarOrder.sections(of: shown)
         let byID = Dictionary(uniqueKeysWithValues: shown.map { ($0.id, $0) })
         let rows = { (ids: [UUID]) in
-            ids.compactMap { byID[$0] }.map {
-                SidebarRow(id: $0.id, title: $0.displayTitle, status: $0.isWorking ? .working : ($0.showsUnread ? .unread : nil))
+            ids.compactMap { byID[$0] }.map { chat in
+                let subtitle: String? = showProjectSubtitle
+                    ? (chat.projectName.map { projectTitles[$0] ?? $0 } ?? String(localized: "General Chat"))
+                    : nil
+                return SidebarRow(
+                    id: chat.id,
+                    title: chat.displayTitle,
+                    subtitle: subtitle,
+                    status: chat.isWorking ? .working : (chat.showsUnread ? .unread : nil),
+                )
             }
         }
         // Keep .pinned in the snapshot so pinning animates as a move rather than a section fade.
         let sections: [(Section, [SidebarRow])] = [(.pinned, rows(order.pinned))] + order.days.map { (.day($0.start), rows($0.chats)) }
-        tableView.backgroundView?.isHidden = !shown.isEmpty
+        if shown.isEmpty {
+            let emptyView = searching ? searchEmptyView : defaultEmptyView
+            if tableView.backgroundView !== emptyView {
+                tableView.backgroundView = emptyView
+            }
+            emptyView.isHidden = false
+        } else {
+            tableView.backgroundView?.isHidden = true
+        }
         dataSource.update(sections, reconfigure: true, animatingDifferences: animatingDifferences) { [weak self] in
             guard let self, select else { return }
             dataSource.select(selectedID)
@@ -197,8 +259,9 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
     }
 
     @objc dynamic func startNewChat(picked: Bool = true) {
-        let chat = runtime.newChat(project: project?.name, preferring: selectedID)
-        chats = runtime.summaries.filter { $0.projectName == project?.name }
+        let targetProject = showingAllChats ? nil : project?.name
+        let chat = runtime.newChat(project: targetProject, preferring: selectedID)
+        chats = showingAllChats ? runtime.summaries : runtime.summaries.filter { $0.projectName == project?.name }
         pick(chat, picked: picked)
         if let indexPath = dataSource.indexPath(for: chat.id), tableView.indexPathsForVisibleRows?.contains(indexPath) != true {
             tableView.scrollToRow(at: indexPath, at: .none, animated: !UIAccessibility.isReduceMotionEnabled)
@@ -247,19 +310,26 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
     }
 
     @objc private dynamic func showProject() {
+        if showingAllChats {
+            title = String(localized: "All Chats")
+            projectMenuButton.image = UIImage(systemName: "tray.2")
+            projectMenuButton.accessibilityValue = String(localized: "All Chats")
+            return
+        }
         title = project?.displayTitle ?? String(localized: "Apelin")
         projectMenuButton.image = project.flatMap { ProjectIcon.menuImage(for: $0) } ?? UIImage(systemName: "folder")
         projectMenuButton.accessibilityValue = project?.displayTitle ?? String(localized: "General Chat")
     }
 
     @objc private dynamic func projectMenu() -> UIMenu {
-        let open = project?.name
+        let open = showingAllChats ? nil : project?.name
         let byName = Dictionary(projects.map { ($0.name, $0) }) { first, _ in first }
         let order = ProjectMenuOrder.split(projects.map(\.name), created: byName.compactMapValues(\.created), chats: runtime.summaries, open: open)
         let unread = ChatUnread.Counts(runtime.summaries)
+        let totalUnread = unread.general + unread.projects.values.reduce(0, +)
         let switchAction = { [weak self] (name: String) -> UIAction? in
             byName[name].map { candidate in
-                UIAction(title: ChatUnread.menuTitle(candidate.displayTitle, unread: unread.projects[name] ?? 0), state: name == open ? .on : .off) { [weak self] _ in self?.switchProject(to: candidate) }
+                UIAction(title: ChatUnread.menuTitle(candidate.displayTitle, unread: unread.projects[name] ?? 0), state: !((self?.showingAllChats) ?? false) && name == open ? .on : .off) { [weak self] _ in self?.switchProject(to: candidate) }
             }
         }
         var switches: [UIMenuElement] = order.top.compactMap(switchAction)
@@ -267,23 +337,30 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
             switches.append(UIMenu(title: ChatUnread.menuTitle(String(localized: "More Projects"), unread: unread.total(of: order.more)), children: order.more.compactMap(switchAction)))
         }
         return UIMenu(children: [
-            UIMenu(options: .displayInline, children: [UIAction(title: ChatUnread.menuTitle(String(localized: "General Chat"), unread: unread.general), state: project == nil ? .on : .off) { [weak self] _ in self?.switchProject(to: nil) }]),
+            UIMenu(options: .displayInline, children: [
+                UIAction(title: ChatUnread.menuTitle(String(localized: "All Chats"), unread: totalUnread), state: showingAllChats ? .on : .off) { [weak self] _ in self?.showAllChatsMode() },
+                UIAction(title: ChatUnread.menuTitle(String(localized: "General Chat"), unread: unread.general), state: !showingAllChats && project == nil ? .on : .off) { [weak self] _ in self?.switchProject(to: nil) },
+            ]),
             UIMenu(options: .displayInline, children: switches),
             UIMenu(options: .displayInline, children: [UIAction(title: String(localized: "All Projects…")) { [weak self] _ in self?.openProjectPicker() }]),
         ])
     }
 
     @objc private dynamic func projectsChanged() {
-        Task { await refreshProjects() }
+        Task { await refreshProjects(forceRefresh: true) }
     }
 
-    private func refreshProjects() async {
+    private func refreshProjects(forceRefresh: Bool = false) async {
         do {
-            projects = try await ProjectSummary.load()
+            projects = try await ProjectSummary.load(forceRefresh: forceRefresh)
             let deleted = await runtime.forgetDeletedProjects()
             CustomInstructionsUpkeep.removeGoneProjects()
             if let name = project?.name, deleted.contains(name) {
-                switchProject(to: nil)
+                if showingAllChats {
+                    project = nil
+                } else {
+                    switchProject(to: nil)
+                }
             } else if let name = project?.name, let resolved = projects.first(where: { $0.name == name }), resolved != project {
                 project = resolved
             } else if let name = UserDefaults.standard.string(forKey: "chat.selectedProject"),
@@ -292,6 +369,9 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
                 project = saved
             }
             showProject()
+            if isViewLoaded, showingAllChats || !query.isEmpty {
+                applySnapshot(select: true)
+            }
             if !hasLoadedProjects {
                 hasLoadedProjects = true
                 onProjectsLoaded?()
@@ -300,6 +380,8 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
     }
 
     func openCreatedProject(_ project: ProjectSummary, firstPrompt: String? = nil) {
+        ProjectSummary.invalidateCache()
+        showingAllChats = false
         projects.removeAll { $0.name == project.name }
         projects.append(project)
         self.project = project
@@ -310,15 +392,20 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
     }
 
     @objc private dynamic func openProjectPicker() {
-        let picker = ProjectPickerController(projects: projects, current: project?.name)
+        let picker = ProjectPickerController(projects: projects, current: showingAllChats ? nil : project?.name)
         picker.onPick = { [weak self] in self?.switchProject(to: $0) }
         picker.onCreate = { [weak self] project, firstPrompt in self?.openCreatedProject(project, firstPrompt: firstPrompt) }
         picker.onDelete = { [weak self] project in
             guard let self else { return }
             try await runtime.deleteProject(project.name)
+            ProjectSummary.invalidateCache()
             projects.removeAll { $0.name == project.name }
             if self.project?.name == project.name {
-                switchProject(to: nil)
+                if showingAllChats {
+                    self.project = nil
+                } else {
+                    switchProject(to: nil)
+                }
             }
             showProject()
             NotificationCenter.default.post(name: .apelinProjectsChanged, object: nil)
@@ -331,7 +418,7 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
         guard text != query else { return }
         query = text
         dataSource.resetPacing()
-        applySnapshot()
+        applySnapshot(select: query.isEmpty)
     }
 
     @objc dynamic func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
@@ -345,6 +432,12 @@ final class SidebarController: UIViewController, UISearchResultsUpdating, UITabl
     @objc dynamic func tableView(_: UITableView, didSelectRowAt indexPath: IndexPath) {
         let picked = chat(at: indexPath)
         selectedID = picked?.id
+        if let picked {
+            if !showingAllChats, project?.name != picked.projectName {
+                project = picked.projectName.map { name in projects.first { $0.name == name } ?? ProjectSummary(name: name, kind: .workspace) }
+            }
+            UserDefaults.standard.set(picked.projectName, forKey: "chat.selectedProject")
+        }
         onSelect?(picked, true)
     }
 

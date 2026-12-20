@@ -101,6 +101,13 @@ final class OperationTableTests: XCTestCase {
         XCTAssertNil(mobile.asRoot)
         XCTAssertEqual(try WireRequest(AgentApproveRequest(sessionID: "s", approvalID: "a", decision: .approve, ownerVerified: true)).decode(AgentApproveRequest.self).ownerVerified, true)
         XCTAssertNil(try JSONCoding.decode(AgentApproveRequest.self, from: Data(#"{"sessionID":"s","approvalID":"a","decision":"approve"}"#.utf8)).ownerVerified)
+        let pol = try WireRequest(AgentUpdatePolicyRequest(sessionID: "s", approvalMode: .relaxed, asksBeforeScreen: false)).decode(AgentUpdatePolicyRequest.self)
+        XCTAssertEqual(pol.sessionID, "s"); XCTAssertEqual(pol.approvalMode, .relaxed); XCTAssertEqual(pol.asksBeforeScreen, false)
+        let skillReq = try WireRequest(AgentSkillListRequest(includeBodies: false, name: "demo")).decode(AgentSkillListRequest.self)
+        XCTAssertEqual(skillReq.includeBodies, false); XCTAssertEqual(skillReq.name, "demo")
+        let legacySkill = try JSONCoding.decode(AgentSkill.self, from: Data(#"{"name":"s","description":"d","source":"user","body":"b","files":[]}"#.utf8))
+        XCTAssertNil(legacySkill.isEnabled); XCTAssertTrue(legacySkill.isEnabledForChats)
+        XCTAssertFalse(AgentSkill(name: "s", description: "d", source: .user, body: "", isEnabled: false).isEnabledForChats)
         XCTAssertEqual(RunCodeApproval.rootCommandDetail, "rootCommand")
 
         let req = try WireRequest(BuildStartRequest(projectID: "p1", configuration: .release))

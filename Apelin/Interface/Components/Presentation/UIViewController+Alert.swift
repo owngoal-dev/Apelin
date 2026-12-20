@@ -11,7 +11,7 @@ extension UIViewController {
     }
 
     func presentNotice(title: String.LocalizationValue, message: String.LocalizationValue, dismissTitle: String.LocalizationValue = "Dismiss", onDismiss: @escaping () -> Void = {}) {
-        present(AlertViewController(title: title, message: message) { context in
+        topmostPresented.present(AlertViewController(title: title, message: message) { context in
             context.addAction(title: dismissTitle) { context.dispose { onDismiss() } }
         }, animated: true)
     }
@@ -26,8 +26,16 @@ extension UIViewController {
         cancelTitle: String.LocalizationValue = "Cancel", confirmTitle: String.LocalizationValue = "Confirm",
         destructive: Bool = false, onConfirm: @escaping () -> Void,
     ) {
+        let presenter = topmostPresented
         let accent = AlertControllerConfiguration.accentColor
         let accentForeground = AlertControllerConfiguration.accentForegroundColor
+        var restored = false
+        let restore = {
+            guard destructive, !restored else { return }
+            restored = true
+            AlertControllerConfiguration.accentColor = accent
+            AlertControllerConfiguration.accentForegroundColor = accentForeground
+        }
         if destructive {
             AlertControllerConfiguration.accentColor = .systemRed
             AlertControllerConfiguration.accentForegroundColor = .white
@@ -36,9 +44,11 @@ extension UIViewController {
             context.addAction(title: cancelTitle) { context.dispose() }
             context.addAction(title: confirmTitle, attribute: .accent) { context.dispose { onConfirm() } }
         }
-        present(alert, animated: true) {
-            AlertControllerConfiguration.accentColor = accent
-            AlertControllerConfiguration.accentForegroundColor = accentForeground
+        presenter.present(alert, animated: true) {
+            restore()
+        }
+        if alert.presentingViewController == nil {
+            restore()
         }
     }
 
@@ -46,6 +56,6 @@ extension UIViewController {
         title: String.LocalizationValue, message: String.LocalizationValue, placeholder: String.LocalizationValue,
         doneTitle: String.LocalizationValue, onConfirm: @escaping @MainActor (String) -> Void,
     ) {
-        present(AlertInputViewController(title: title, message: message, placeholder: placeholder, text: "", doneButtonText: doneTitle, onConfirm: onConfirm), animated: true)
+        topmostPresented.present(AlertInputViewController(title: title, message: message, placeholder: placeholder, text: "", doneButtonText: doneTitle, onConfirm: onConfirm), animated: true)
     }
 }

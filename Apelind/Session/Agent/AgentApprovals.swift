@@ -324,6 +324,20 @@ actor AgentSessionTable {
         entries[session]?.asksBeforeScreen = asks
     }
 
+    func descendantSessionIDs(of parentSessionID: String) -> [String] {
+        var visited: Set<String> = [parentSessionID]
+        var queue = [parentSessionID]
+        var descendants: [String] = []
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            for entry in entries.values where entry.parentSessionID == current && visited.insert(entry.sessionID).inserted {
+                descendants.append(entry.sessionID)
+                queue.append(entry.sessionID)
+            }
+        }
+        return descendants
+    }
+
     func record(_ sessionID: String, approvalID: String, decision: ApprovalDecision?) {
         entries[sessionID]?.approvals[approvalID] = decision
     }

@@ -36,26 +36,55 @@ enum ProviderModels {
         provider == .deepSeek || isDeepSeek(credentials) ? "deepseek" : providerDescriptor(forStoreId: provider.kind.storeID)?.catalogKey
     }
 
+    struct CatalogSummary: Sendable {
+        var models: [String]
+        var reasoningEfforts: [String: [AgentReasoningEffort]]
+        var serviceTiers: [String: [AgentServiceTier]]
+    }
+
+    static func catalogSummary(_ provider: AgentProvider, credentials: OAuthCredentials) -> CatalogSummary {
+        let catalogModels = catalogKey(provider, credentials: credentials).map { ModelsCatalog.models(for: $0) } ?? []
+        return CatalogSummary(
+            models: list(catalogModels: catalogModels, credentials: credentials),
+            reasoningEfforts: reasoningEfforts(provider, catalogModels: catalogModels),
+            serviceTiers: serviceTiers(catalogModels: catalogModels),
+        )
+    }
+
     static func list(_ provider: AgentProvider, credentials: OAuthCredentials) -> [String] {
-        var models = catalogKey(provider, credentials: credentials).map { ModelsCatalog.models(for: $0).map(\.id) } ?? []
+        let catalogModels = catalogKey(provider, credentials: credentials).map { ModelsCatalog.models(for: $0) } ?? []
+        return list(catalogModels: catalogModels, credentials: credentials)
+    }
+
+    static func reasoningEfforts(_ provider: AgentProvider, credentials: OAuthCredentials) -> [String: [AgentReasoningEffort]] {
+        let catalogModels = catalogKey(provider, credentials: credentials).map { ModelsCatalog.models(for: $0) } ?? []
+        return reasoningEfforts(provider, catalogModels: catalogModels)
+    }
+
+    static func serviceTiers(_ provider: AgentProvider, credentials: OAuthCredentials) -> [String: [AgentServiceTier]] {
+        let catalogModels = catalogKey(provider, credentials: credentials).map { ModelsCatalog.models(for: $0) } ?? []
+        return serviceTiers(catalogModels: catalogModels)
+    }
+
+    private static func list(catalogModels: [Model], credentials: OAuthCredentials) -> [String] {
+        var models = catalogModels.map(\.id)
         if case let .string(model)? = credentials.extras[AgentSignInField.defaultModel.rawValue], !model.isEmpty {
             models.removeAll { $0 == model }; models.insert(model, at: 0)
         }
         return models
     }
 
-    static func reasoningEfforts(_ provider: AgentProvider, credentials: OAuthCredentials) -> [String: [AgentReasoningEffort]] {
+    private static func reasoningEfforts(_ provider: AgentProvider, catalogModels: [Model]) -> [String: [AgentReasoningEffort]] {
         let live = WorkBuddyEffortCache.shared.efforts(for: provider.storeID) ?? [:]
-        guard let catalog = catalogKey(provider, credentials: credentials) else { return live }
-        let bundled = Dictionary(uniqueKeysWithValues: ModelsCatalog.models(for: catalog).filter(\.reasoning).map {
+        guard !catalogModels.isEmpty else { return live }
+        let bundled = Dictionary(uniqueKeysWithValues: catalogModels.filter(\.reasoning).map {
             ($0.id, supportedThinkingLevels($0).compactMap { AgentReasoningEffort(rawValue: $0.rawValue) })
         })
         return bundled.merging(live) { _, latest in latest }
     }
 
-    static func serviceTiers(_ provider: AgentProvider, credentials: OAuthCredentials) -> [String: [AgentServiceTier]] {
-        guard let catalog = catalogKey(provider, credentials: credentials) else { return [:] }
-        return Dictionary(uniqueKeysWithValues: ModelsCatalog.models(for: catalog).compactMap { model in
+    private static func serviceTiers(catalogModels: [Model]) -> [String: [AgentServiceTier]] {
+        Dictionary(uniqueKeysWithValues: catalogModels.compactMap { model in
             let tiers = (model.compat?.serviceTiers ?? []).compactMap { AgentServiceTier(rawValue: $0.rawValue) }
             return tiers.isEmpty ? nil : (model.id, tiers)
         })

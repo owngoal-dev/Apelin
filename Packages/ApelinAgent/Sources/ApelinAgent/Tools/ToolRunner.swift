@@ -214,7 +214,7 @@ actor ToolRunner {
         case .skillRead:
             guard let skills else { throw ToolDeniedError(message: "Skills are unavailable.") }
             return try text(SkillReader(userDirectory: skills).read(arguments))
-        case .skillList: return try json(skillTools().list())
+        case .skillList: return try json(skillTools().list(arguments))
         case .skillSave, .skillRemove:
             guard case let .skillChange(change) = facts.detail else { throw ToolDeniedError(message: "the skill to change could not be identified") }
             let tools = try skillTools()

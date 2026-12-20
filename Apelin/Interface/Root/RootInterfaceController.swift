@@ -24,6 +24,7 @@ final class RootInterfaceController: UIViewController, UINavigationControllerDel
     @objc private dynamic lazy var chatController = ChatController().then { page in
         page.runtime = chatRuntime
         page.onDelete = { [weak self, weak page] id in self?.sidebar.delete(id, from: .moreMenu, presenter: page) }
+        page.onSelectHistoryChat = { [weak self] chat in self?.sidebar.select(chat) }
     }
 
     @objc private dynamic lazy var shade = UIButton(type: .custom, primaryAction: UIAction { [weak self] _ in
@@ -100,6 +101,7 @@ final class RootInterfaceController: UIViewController, UINavigationControllerDel
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .panelBackground
+        AccountCatalogCache.shared.warmUp()
         Task { await chatRuntime.load(keeping: Self.savedChatID) }
         for (name, action) in [
             (UIApplication.willEnterForegroundNotification, #selector(enteredForeground)),

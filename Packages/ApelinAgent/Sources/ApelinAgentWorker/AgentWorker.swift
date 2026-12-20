@@ -81,12 +81,27 @@ public enum AgentWorker {
         case .agentAbort: await serveAcknowledged(AgentAbortRequest.self, request) { try await state.stop($0.sessionID) }
         case .agentCompact: await serveAcknowledged(AgentCompactRequest.self, request) { try await state.session($0.sessionID).compact() }
         case .agentApprove: await serveAcknowledged(AgentApproveRequest.self, request) { try await state.approve($0) }
+        case .agentUpdatePolicy:
+            await serveAcknowledged(AgentUpdatePolicyRequest.self, request) { update in
+                let session = try await state.session(update.sessionID)
+                if let mode = update.approvalMode {
+                    await session.setApprovalMode(mode)
+                }
+                if let asks = update.asksBeforeScreen {
+                    await session.setAsksBeforeScreen(asks)
+                }
+            }
         case .agentClose: await serveAcknowledged(AgentCloseRequest.self, request) { _ = try await state.session($0.sessionID); await state.close(.succeeded, message: "closed") }
         case .agentCredentialImport: await WorkerMain.serve(AgentCredentialImportRequest.self, request) { _ in await CredentialInbox(home: context.assignment.home).importAll(into: keychain) }
         case .agentAccountList: await WorkerMain.serve(AgentAccountListRequest.self, request) { _ in await accounts.list() }
         case .agentSkillList:
-            await WorkerMain.serve(AgentSkillListRequest.self, request) { _ in
-                SkillCatalog.listing(userDirectory: ApelinDataRoot(home: URL(fileURLWithPath: context.assignment.home, isDirectory: true)).skills)
+            await WorkerMain.serve(AgentSkillListRequest.self, request) { req in
+                SkillCatalog.listing(
+                    userDirectory: ApelinDataRoot(home: URL(fileURLWithPath: context.assignment.home, isDirectory: true)).skills,
+                    includeBodies: req.includeBodies ?? true,
+                    includeDisabled: true,
+                    named: req.name,
+                )
             }
         case .agentAPIConfiguration: await WorkerMain.serve(AgentAPIConfigurationRequest.self, request) { try await accounts.apiConfiguration(for: $0.provider) }
         case .agentModelList: await WorkerMain.serve(AgentModelListRequest.self, request) { try await accounts.models(for: $0.provider, limitsFor: $0.limitsFor ?? []) }

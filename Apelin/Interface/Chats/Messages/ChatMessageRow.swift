@@ -14,6 +14,8 @@ final class ChatMessageRow: ListRowView {
     }
 
     private static let textPadding: CGFloat = 12
+    private static let actionBarHeight: CGFloat = 28
+    private static let actionBarTopSpacing: CGFloat = 6
     private static let sizingMarkdown = ChatMarkdownView()
     private static let sizingLabel = TextLabelView()
 
@@ -22,12 +24,16 @@ final class ChatMessageRow: ListRowView {
     private let label = TextLabelView()
     private let markdownView = ChatMarkdownView()
     private let attachmentsView = MessageAttachmentsView()
+    private let copyButton = ActionButton(frame: .zero)
+    private let editButton = ActionButton(frame: .zero)
 
     @objc private dynamic var shownID: UUID?
     @objc private dynamic var markdownText: String?
     @objc private dynamic var finishesStreamWhenStill = false
     @objc private dynamic var revealObservation: NSKeyValueObservation?
     @objc private dynamic var isUser = false
+    @objc private dynamic var showsActions = false
+    @objc private dynamic var showsEditAction = false
     private var attachments: [ComposerAttachment] = []
 
     @objc dynamic var attachmentHeightLimit: CGFloat = 0 {
@@ -41,6 +47,8 @@ final class ChatMessageRow: ListRowView {
     @objc dynamic var onAttachmentLayoutChanged: (() -> Void)?
     var onPreview: ((ComposerAttachment) -> Void)?
     var onPreviewImages: (([ComposerAttachment], UUID) -> Void)?
+    @objc dynamic var onCopy: (() -> Void)?
+    @objc dynamic var onEditAndResend: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -57,7 +65,13 @@ final class ChatMessageRow: ListRowView {
         label.isSelectable = true
         label.delegate = ChatSelectionMenu.delegate
         label.isAccessibilityElement = true
-        [bubble, senderLabel, label, markdownView, attachmentsView].forEach(addSubview)
+        Self.configureActionButton(copyButton, symbol: "doc.on.doc", label: String(localized: "Copy Message")) { [weak self] in
+            self?.onCopy?()
+        }
+        Self.configureActionButton(editButton, symbol: "pencil", label: String(localized: "Edit and Resend")) { [weak self] in
+            self?.onEditAndResend?()
+        }
+        [bubble, senderLabel, label, markdownView, attachmentsView, copyButton, editButton].forEach(addSubview)
         markdownView.linkHandler = { [weak self] link, _, _ in
             let url: URL? = switch link {
             case let .url(value): value
@@ -77,6 +91,18 @@ final class ChatMessageRow: ListRowView {
                 markdownView.isStreaming = false
             }
         }
+    }
+
+    private static func configureActionButton(_ button: UIButton, symbol: String, label: String, action: @escaping () -> Void) {
+        var config = UIButton.Configuration.plain()
+        config.image = UIImage(systemName: symbol)
+        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        config.baseForegroundColor = .secondaryLabel
+        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
+        button.configuration = config
+        button.accessibilityLabel = label
+        button.isHidden = true
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
     }
 
     @available(*, unavailable)
@@ -100,9 +126,17 @@ final class ChatMessageRow: ListRowView {
         markdownText = nil
         attachments = []
         attachmentsView.show([], trailing: false, animated: false)
+        showsActions = false
+        showsEditAction = false
+        copyButton.isHidden = true
+        editButton.isHidden = true
+        copyButton.alpha = 1
+        editButton.alpha = 1
         onAttachmentLayoutChanged = nil
         onPreview = nil
         onPreviewImages = nil
+        onCopy = nil
+        onEditAndResend = nil
     }
 
     func show(_ message: ChatMessage, isStreaming: Bool = false) {
@@ -148,12 +182,31 @@ final class ChatMessageRow: ListRowView {
         }
         attachments = message.attachments
         attachmentsView.show(attachments, trailing: isUser, animated: isSameMessage)
+        showsActions = Self.showsActionBar(for: message)
+        showsEditAction = isUser && showsActions
+        let hideDuringStream = !isUser && isStreaming
+        let canCopy = !message.text.isEmpty
+        copyButton.isHidden = !showsActions || !canCopy
+        editButton.isHidden = !showsEditAction
+        let targetActionAlpha: CGFloat = (hideDuringStream || waiting) ? 0 : 1
+        let applyActionAlpha = { [self] in
+            copyButton.alpha = targetActionAlpha
+            editButton.alpha = targetActionAlpha
+            copyButton.isUserInteractionEnabled = targetActionAlpha > 0
+            editButton.isUserInteractionEnabled = targetActionAlpha > 0
+        }
+        if isSameMessage, copyButton.alpha != targetActionAlpha, window != nil, !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.2, animations: applyActionAlpha)
+        } else {
+            applyActionAlpha()
+        }
         setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let content = bounds.inset(by: Self.insets(for: bounds.width))
+        let actionReservation = showsActions ? Self.actionBarTopSpacing + Self.actionBarHeight : 0
         let hasText = label.attributedText.length > 0
         let available = Self.textWidth(for: bounds.width, user: true)
         let textSize = isUser && hasText ? label.sizeThatFits(CGSize(width: available, height: 0)) : nil
@@ -165,6 +218,8 @@ final class ChatMessageRow: ListRowView {
             documentWidth: documentWidth, previewHeight: attachmentHeightLimit, displayScale: displayScale,
         )
         let gap = hasText && attachmentHeight > 0 ? ChatMarkdownView.blockSpacing : 0
+        let buttonWidth: CGFloat = 32
+        let buttonSpacing: CGFloat = 8
         if isUser {
             let textHeight = textSize.map { ceil($0.height) + Self.textPadding * 2 } ?? 0
             let senderLine = ceil(UIFont.preferredFont(forTextStyle: .footnote).lineHeight)
@@ -174,11 +229,35 @@ final class ChatMessageRow: ListRowView {
             attachmentsView.frame = directionalFrame(CGRect(x: content.maxX - attachmentWidth, y: top, width: attachmentWidth, height: attachmentHeight))
             bubble.frame = directionalFrame(CGRect(x: content.maxX - documentWidth, y: top + attachmentHeight + gap, width: documentWidth, height: textHeight))
             label.frame = bubble.frame.insetBy(dx: Self.textPadding, dy: Self.textPadding)
+            if showsActions {
+                let actionY = top + attachmentHeight + gap + textHeight + Self.actionBarTopSpacing
+                var rightEdge = content.maxX + 6
+                if !editButton.isHidden {
+                    editButton.frame = directionalFrame(CGRect(x: rightEdge - buttonWidth, y: actionY, width: buttonWidth, height: Self.actionBarHeight))
+                    rightEdge -= buttonWidth + buttonSpacing
+                }
+                if !copyButton.isHidden {
+                    copyButton.frame = directionalFrame(CGRect(x: rightEdge - buttonWidth, y: actionY, width: buttonWidth, height: Self.actionBarHeight))
+                }
+            }
         } else {
-            let textHeight = hasText ? max(0, content.height - attachmentHeight - gap) : 0
+            let bodyHeight = max(0, content.height - actionReservation)
+            let textHeight = hasText ? max(0, bodyHeight - attachmentHeight - gap) : 0
             markdownView.frame = CGRect(x: content.minX, y: content.minY, width: content.width, height: textHeight)
             markdownView.trackedScrollView = superview as? UIScrollView
             attachmentsView.frame = CGRect(x: content.minX, y: content.minY + textHeight + gap, width: content.width, height: attachmentHeight)
+            if showsActions, !copyButton.isHidden {
+                let actionY = content.minY + textHeight + gap + attachmentHeight + Self.actionBarTopSpacing
+                copyButton.frame = directionalFrame(CGRect(x: content.minX - 6, y: actionY, width: buttonWidth, height: Self.actionBarHeight))
+            }
+        }
+    }
+
+    static func showsActionBar(for message: ChatMessage) -> Bool {
+        switch message.role {
+        case .user: !message.text.isEmpty || !message.attachments.isEmpty
+        case .assistant: !message.text.isEmpty
+        default: false
         }
     }
 
@@ -209,7 +288,8 @@ final class ChatMessageRow: ListRowView {
         )
         let gap = textHeight > 0 && attachmentHeight > 0 ? ChatMarkdownView.blockSpacing : 0
         let senderHeight = user && message.sender != nil ? ceil(UIFont.preferredFont(forTextStyle: .footnote).lineHeight) + 4 : 0
-        return senderHeight + textHeight + attachmentHeight + gap + insets.top + insets.bottom
+        let actionsHeight = showsActionBar(for: message) ? actionBarTopSpacing + actionBarHeight : 0
+        return senderHeight + textHeight + attachmentHeight + gap + actionsHeight + insets.top + insets.bottom
     }
 
     @objc private dynamic static func textWidth(for width: CGFloat, user: Bool) -> CGFloat {
@@ -255,5 +335,13 @@ final class MessageAccentGradientView: UIView {
     @objc private dynamic func updateColors() {
         let accent = tintColor.resolvedColor(with: traitCollection)
         (layer as! CAGradientLayer).colors = [accent.withAlphaComponent(0.10).cgColor, accent.withAlphaComponent(0.15).cgColor]
+    }
+}
+
+private final class ActionButton: UIButton {
+    override func point(inside point: CGPoint, with _: UIEvent?) -> Bool {
+        let dx = max(0, (44 - bounds.width) / 2)
+        let dy = max(0, (44 - bounds.height) / 2)
+        return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
     }
 }

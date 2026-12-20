@@ -1,9 +1,11 @@
+import Darwin
 import Foundation
 
 /// Parses and validates `SKILL.md` frontmatter matching kwwk's loader (standalone for harness compilation).
 public struct SkillManifest: Sendable, Equatable {
     public static let maximumNameLength = 64
     public static let maximumDescriptionLength = 1024
+    public static let defaultHeaderBytes = 8192
 
     public enum NameProblem: Sendable, Equatable {
         case length, characters, hyphens
@@ -77,6 +79,73 @@ public struct SkillManifest: Sendable, Equatable {
 }
 
 public extension SkillManifest {
+    /// Reads only the leading prefix of a `SKILL.md` file so metadata scans avoid loading full bodies.
+    static func readHeader(at url: URL, maxBytes: Int = defaultHeaderBytes) -> String? {
+        readHeaderChunk(at: url, maxBytes: maxBytes)?.text
+    }
+
+    /// Reads at most `maxBytes` from `url` and reports whether the read reached EOF.
+    static func readHeaderChunk(at url: URL, maxBytes: Int = defaultHeaderBytes) -> (text: String, reachedEOF: Bool)? {
+        guard maxBytes > 0, maxBytes < Int.max else { return nil }
+        let fd = Darwin.open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        var info = stat()
+        guard Darwin.fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        if info.st_size == 0 {
+            return ("", true)
+        }
+        let want = maxBytes + 1
+        var buffer = [UInt8](repeating: 0, count: want)
+        let bytesRead: Int = buffer.withUnsafeMutableBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return -1 }
+            var total = 0
+            while total < want {
+                let n = Darwin.read(fd, base.advanced(by: total), want - total)
+                if n > 0 {
+                    total += n
+                } else if n == 0 {
+                    break
+                } else if errno == EINTR {
+                    continue
+                } else {
+                    return -1
+                }
+            }
+            return total
+        }
+        guard bytesRead >= 0 else { return nil }
+        let reachedEOF = bytesRead <= maxBytes
+        let byteCount = min(bytesRead, maxBytes)
+        let validCount = reachedEOF ? byteCount : utf8CompletePrefixCount(buffer, count: byteCount)
+        guard let text = String(bytes: buffer[..<validCount], encoding: .utf8) else { return nil }
+        return (text, reachedEOF)
+    }
+
+    private static func utf8CompletePrefixCount(_ bytes: [UInt8], count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        var idx = count - 1
+        let floor = max(0, count - 4)
+        while idx > floor, (bytes[idx] & 0xC0) == 0x80 {
+            idx -= 1
+        }
+        let lead = bytes[idx]
+        if (lead & 0x80) == 0 {
+            return count
+        }
+        let expected: Int
+        if (lead & 0xE0) == 0xC0 {
+            expected = 2
+        } else if (lead & 0xF0) == 0xE0 {
+            expected = 3
+        } else if (lead & 0xF8) == 0xF0 {
+            expected = 4
+        } else {
+            return count
+        }
+        return (count - idx) < expected ? idx : count
+    }
+
     /// Empty frontmatter (`---\n---`) traps kwwk's loader; reject before saving.
     static func stopsKwwkLoader(_ text: String) -> Bool {
         let unmarked = text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text

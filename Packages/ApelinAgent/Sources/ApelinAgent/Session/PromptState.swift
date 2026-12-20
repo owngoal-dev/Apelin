@@ -24,7 +24,7 @@ struct PromptState: Equatable {
         return PromptState(
             instructions: SystemPrompt.projectInstructions(in: root),
             userInstructions: UserInstructions.read(configuration),
-            skills: skills,
+            skills: skills.map(\.metadataOnly),
             memory: memory?.records,
             environment: EnvironmentPrompt.section(inputs),
             buildSystem: ProjectBuildSystem.read(in: root),

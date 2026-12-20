@@ -67,6 +67,7 @@ struct FormRow: Equatable {
         var textLineBreak: NSLineBreakMode?
         var accessory: UITableViewCell.AccessoryType = .none
         var spinner = false
+        var toggle: Bool?
         var hasAccessoryView = false
         var centered = false
     }
@@ -110,7 +111,7 @@ struct FormRow: Equatable {
         imageMaxSize: CGFloat? = nil, reserveImageSize: Bool = false,
         textColor: UIColor? = nil, detailColor: UIColor? = nil, textFont: UIFont? = nil, detailFont: UIFont? = nil,
         textLines: Int? = nil, detailLines: Int? = nil, textLineBreak: NSLineBreakMode? = nil,
-        accessory: UITableViewCell.AccessoryType = .none, spinner: Bool = false, accessoryView: (() -> UIView)? = nil, centered: Bool = false, enabled: Bool = true,
+        accessory: UITableViewCell.AccessoryType = .none, spinner: Bool = false, toggle: Bool? = nil, onToggle: ((Bool) -> Void)? = nil, accessoryView: (() -> UIView)? = nil, centered: Bool = false, enabled: Bool = true,
         copyText: String? = nil, a11y: FormAccessibility? = nil,
         swipe: (() -> UISwipeActionsConfiguration?)? = nil, menu: (() -> UIMenu?)? = nil, onSelect: (() -> Void)? = nil,
     ) -> Self {
@@ -121,10 +122,10 @@ struct FormRow: Equatable {
                 imageTint: tint, textColor: textColor, detailColor: detailColor, imageMaxSize: imageMaxSize,
                 reserveImageSize: reserveImageSize, textFont: textFont, detailFont: detailFont,
                 textLines: textLines, detailLines: detailLines, textLineBreak: textLineBreak,
-                accessory: accessory, spinner: spinner, hasAccessoryView: accessoryView != nil, centered: centered,
+                accessory: accessory, spinner: spinner, toggle: toggle, hasAccessoryView: accessoryView != nil, centered: centered,
             )),
             isEnabled: enabled, isSelectable: onSelect != nil && enabled, copyText: copyText, a11y: a11y,
-            onSelect: onSelect, contextMenu: menu, swipeActions: swipe, accessoryView: accessoryView,
+            onSelect: onSelect, onToggle: onToggle, contextMenu: menu, swipeActions: swipe, accessoryView: accessoryView,
         )
     }
 
@@ -230,23 +231,19 @@ final class FormList: NSObject, UITableViewDelegate {
             return cell
         case let .toggle(title, isOn):
             let cell = tableView.dequeueReusableCell(withIdentifier: Self.standardReuseID, for: indexPath)
-            reset(cell)
+            let existing = cell.accessoryView as? FormSwitch
+            reset(cell, keepingAccessory: existing != nil)
             var content = cell.defaultContentConfiguration()
             content.text = title
             cell.contentConfiguration = content
             cell.selectionStyle = .none
-            let toggle = (cell.accessoryView as? UISwitch) ?? UISwitch()
-            toggle.isOn = isOn
-            toggle.addAction(UIAction(identifier: Self.toggleActionID) { [weak self] action in
-                if let sender = action.sender as? UISwitch {
-                    self?.rowsByID[row.id]?.onToggle?(sender.isOn)
-                }
-            }, for: .valueChanged)
-            cell.accessoryView = toggle
+            configureSwitch(on: cell, existing: existing, rowID: row.id, isOn: isOn, label: nil, enabled: row.isEnabled)
             return cell
         case let .value(v):
             let cell = tableView.dequeueReusableCell(withIdentifier: Self.standardReuseID, for: indexPath)
-            reset(cell)
+            let wantsSwitch = !v.spinner && v.toggle != nil
+            let existing = wantsSwitch ? (cell.accessoryView as? FormSwitch) : nil
+            reset(cell, keepingAccessory: existing != nil)
             var content: UIListContentConfiguration = switch v.style {
             case .plain: cell.defaultContentConfiguration()
             case .value1: .valueCell()
@@ -277,6 +274,8 @@ final class FormList: NSObject, UITableViewDelegate {
             cell.contentConfiguration = content
             if v.spinner {
                 cell.accessoryView = UIActivityIndicatorView(style: .medium).then { $0.startAnimating() }
+            } else if let isOn = v.toggle {
+                configureSwitch(on: cell, existing: existing, rowID: row.id, isOn: isOn, label: v.title, enabled: row.isEnabled)
             } else if let makeAccessory = live.accessoryView {
                 cell.accessoryView = makeAccessory()
             } else {
@@ -288,8 +287,33 @@ final class FormList: NSObject, UITableViewDelegate {
         }
     }
 
-    @objc private dynamic func reset(_ cell: UITableViewCell) {
-        cell.accessoryView = nil
+    private func configureSwitch(on cell: UITableViewCell, existing: FormSwitch?, rowID: String, isOn: Bool, label: String?, enabled: Bool) {
+        let sameRow = existing?.rowID == rowID
+        let toggle = existing ?? FormSwitch()
+        toggle.rowID = rowID
+        toggle.accessibilityLabel = label
+        toggle.isEnabled = enabled
+        if sameRow {
+            if toggle.isOn != isOn {
+                toggle.setOn(isOn, animated: cell.window != nil && !UIAccessibility.isReduceMotionEnabled)
+            }
+        } else {
+            toggle.isOn = isOn
+        }
+        toggle.addAction(UIAction(identifier: Self.toggleActionID) { [weak self] action in
+            if let sender = action.sender as? UISwitch {
+                self?.rowsByID[rowID]?.onToggle?(sender.isOn)
+            }
+        }, for: .valueChanged)
+        if cell.accessoryView !== toggle {
+            cell.accessoryView = toggle
+        }
+    }
+
+    private func reset(_ cell: UITableViewCell, keepingAccessory: Bool = false) {
+        if !keepingAccessory {
+            cell.accessoryView = nil
+        }
         cell.accessoryType = .none
         cell.isAccessibilityElement = false
         cell.accessibilityLabel = nil
@@ -382,6 +406,10 @@ class FormTableController: TableController {
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         formList.tableView(tableView, trailingSwipeActionsConfigurationForRowAt: indexPath)
     }
+}
+
+private final class FormSwitch: UISwitch {
+    var rowID: String?
 }
 
 private final class WaitingTableCell: UITableViewCell {

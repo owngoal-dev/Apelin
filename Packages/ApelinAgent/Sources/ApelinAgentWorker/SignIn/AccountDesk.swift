@@ -39,8 +39,8 @@ actor AccountDesk {
     // MARK: - Accounts
 
     func list() async -> AgentAccountListResponse {
-        await forgetRetiredSignIns()
-        let stored = await Set(store.providerIds())
+        var stored = await Set(store.providerIds())
+        stored = await forgetRetiredSignIns(stored: stored)
         var accounts: [AgentAccount] = []
         for listed in AgentProvider.signInOrder {
             for provider in Self.listed(listed, stored: stored) {
@@ -48,11 +48,12 @@ actor AccountDesk {
                 var account = AgentAccount(provider: provider, method: provider.signInMethod, alternativeMethods: others.isEmpty ? nil : others, signedIn: stored.contains(provider.storeID))
                 // An undecodable item stays marked signed in so Sign Out can remove it.
                 if account.signedIn, let credentials = try? await store.credentials(for: provider.storeID) {
+                    let summary = ProviderModels.catalogSummary(provider, credentials: credentials)
                     account.account = Self.accountLabel(provider, credentials)
                     account.expiresAt = Self.lapses(credentials)
-                    account.models = ProviderModels.list(provider, credentials: credentials)
-                    account.reasoningEfforts = ProviderModels.reasoningEfforts(provider, credentials: credentials)
-                    account.serviceTiers = ProviderModels.serviceTiers(provider, credentials: credentials)
+                    account.models = summary.models
+                    account.reasoningEfforts = summary.reasoningEfforts
+                    account.serviceTiers = summary.serviceTiers
                     account.usesAPIKey = ProviderModels.usesAPIKey(provider, credentials: credentials) ? true : nil
                 }
                 accounts.append(account)
@@ -61,14 +62,22 @@ actor AccountDesk {
         return AgentAccountListResponse(accounts: accounts)
     }
 
-    func forgetRetiredSignIns() async {
-        guard !retiredSignInsLookedFor else { return }
+    @discardableResult
+    func forgetRetiredSignIns(stored: Set<String>? = nil) async -> Set<String> {
+        var remaining: Set<String>
+        if let stored {
+            remaining = stored
+        } else {
+            guard !retiredSignInsLookedFor else { return [] }
+            remaining = await Set(store.providerIds())
+        }
+        guard !retiredSignInsLookedFor else { return remaining }
         retiredSignInsLookedFor = true
-        let stored = await Set(store.providerIds())
         var allRemoved = true
-        for retired in AgentProvider.retired where stored.contains(retired.storeID) {
+        for retired in AgentProvider.retired where remaining.contains(retired.storeID) {
             do {
                 try await store.remove(retired.storeID)
+                remaining.remove(retired.storeID)
                 NSLog("apelin-agent: removed the saved sign-in of %@, a provider Apelin no longer offers", retired.storeID)
             } catch {
                 allRemoved = false
@@ -78,6 +87,7 @@ actor AccountDesk {
         if !allRemoved {
             retiredSignInsLookedFor = false
         }
+        return remaining
     }
 
     /// Lists every signed-in OpenAI-compatible endpoint in number order plus one free slot to add (#60).

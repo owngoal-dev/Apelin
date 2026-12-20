@@ -55,6 +55,7 @@ class ComposerView: ComposerSectionView {
             self?.delegate?.onComposerBeginEditing()
         }
         inputEditor.onSubmit = { [weak self] in self?.submitValues() }
+        inputEditor.onRecallLastMessage = { [weak self] in self?.delegate?.onComposerRecallLastMessage() }
         inputEditor.onTextChanged = { [weak self] text in
             guard let self else { return }
             dropContainer.backgroundColor = .clear
@@ -196,7 +197,12 @@ extension ComposerView {
         func onComposerBeginEditing()
         func onComposerImport(_ action: ComposerImportAction)
         func onComposerPreviewAttachment(_ attachment: ComposerAttachment)
+        func onComposerRecallLastMessage()
     }
+}
+
+extension ComposerView.Delegate {
+    func onComposerRecallLastMessage() {}
 }
 
 extension ComposerView: UIDropInteractionDelegate {

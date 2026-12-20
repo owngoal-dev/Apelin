@@ -283,6 +283,56 @@ func taskRegistryAndResumeChecks() async throws {
         let (lr, _) = await loadRegistry(lagDir)
         let (caughtUp, keptAhead, nextEvt) = await (lr.record(behind), lr.record(ahead), lr.append(behind, kind: "log", payload: .object(["line": .string("after")])))
         check(caughtUp?.updatedAt == base.addingTimeInterval(120) && caughtUp?.lastSeq == EventSeq(2) && keptAhead?.updatedAt == base.addingTimeInterval(600) && nextEvt?.seq == EventSeq(3), "lagging record reconciles timestamp/seq without moving backwards")
+
+        // 6. Terminal tasks load event logs lazily on attach/lastEvent; unfinished tasks still load eagerly.
+        let lazyDir = scratch.appendingPathComponent("lazy-events")
+        let (l1, _) = await loadRegistry(lazyDir)
+        let lazyDone = await l1.create(kind: .build, owner: .build, ownerKey: "lazy-done")
+        await logLine(l1, lazyDone.taskID, "built")
+        await l1.finish(lazyDone.taskID, .succeeded)
+        var lazyLines = try String(contentsOf: logURL(lazyDir, lazyDone.taskID), encoding: .utf8).split(separator: "\n", omittingEmptySubsequences: false)
+        lazyLines[1] = #"{"seq":2,"kind":"state","time":"bad"}"#
+        let lazyCorruptLog = lazyLines.joined(separator: "\n")
+        try Data(lazyCorruptLog.utf8).write(to: logURL(lazyDir, lazyDone.taskID))
+
+        let lazyTitled = await l1.create(kind: .agent, owner: .agent, ownerKey: UUID().uuidString.lowercased())
+        await l1.append(lazyTitled.taskID, kind: "title", payload: .object(["text": .string("Lazy Title")]))
+        await l1.finish(lazyTitled.taskID, .succeeded)
+
+        let eagerOpen = await l1.create(kind: .build, owner: .build, ownerKey: "eager-open")
+        await logLine(l1, eagerOpen.taskID, "running")
+        try appendRaw(Data(#"{"seq":2,"kind":"log","pay"#.utf8), to: logURL(lazyDir, eagerOpen.taskID))
+
+        let (l2, lazyUnfinished) = await loadRegistry(lazyDir)
+        let eagerDiskLog = try String(contentsOf: logURL(lazyDir, eagerOpen.taskID), encoding: .utf8)
+        let lazyDiskLogBefore = try String(contentsOf: logURL(lazyDir, lazyDone.taskID), encoding: .utf8)
+        let lazyDiskRecBefore = try JSONCoding.decoder().decode(TaskRegistry.Record.self, from: Data(contentsOf: recURL(lazyDir, lazyDone.taskID)))
+        let eagerRec = await l2.record(eagerOpen.taskID)
+        check(
+            lazyUnfinished.map(\.id) == [eagerOpen.taskID]
+                && eagerRec?.lastSeq == EventSeq(1)
+                && !eagerDiskLog.contains(#""seq":2"#)
+                && lazyDiskLogBefore == lazyCorruptLog
+                && lazyDiskRecBefore.lastSeq == EventSeq(2),
+            "load eagerly reads unfinished tasks and leaves terminal event logs unread until accessed",
+        )
+
+        let lazyBatch = try await l2.attach(lazyDone.taskID, as: .buildAttach, afterSeq: .start, waitMilliseconds: 0)
+        let lazyDiskRecAfter = try JSONCoding.decoder().decode(TaskRegistry.Record.self, from: Data(contentsOf: recURL(lazyDir, lazyDone.taskID)))
+        let lazyRecAfter = await l2.record(lazyDone.taskID)
+        let lazyTitle = await l2.lastEvent(lazyTitled.taskID, kind: "title")?.payload?["text"]?.stringValue
+        check(
+            lazyBatch.finished
+                && lazyBatch.state == .succeeded
+                && lazyBatch.lastSeq == EventSeq(3)
+                && lazyBatch.events.map(\.seq.rawValue) == [1, 2, 3]
+                && lazyBatch.events[1].kind == TaskRegistry.unreadableKind
+                && lazyBatch.events[2].kind == TaskEvent.stateKind
+                && lazyRecAfter?.lastSeq == EventSeq(3)
+                && lazyDiskRecAfter.lastSeq == EventSeq(3)
+                && lazyTitle == "Lazy Title",
+            "attaching or querying lastEvent on a terminal task lazily loads and reconciles missing closing state",
+        )
     }
 
     // MARK: TaskResume across restarts & crash loop cap

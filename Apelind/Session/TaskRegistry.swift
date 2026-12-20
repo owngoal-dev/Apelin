@@ -41,24 +41,25 @@ actor TaskRegistry {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         for file in files where file.pathExtension == "json" {
             guard let data = try? Data(contentsOf: file), var record = try? decoder.decode(Record.self, from: data) else { continue }
-            var (replay, trailing) = readEvents(record.id)
+            if record.state.isTerminal {
+                records[record.id] = record
+                events.removeValue(forKey: record.id)
+                continue
+            }
+            let (replay, _) = readEvents(record.id)
             if let last = replay.last, last.time > record.updatedAt {
                 record.updatedAt = last.time
-            }
-            let closed = record.state.isTerminal && !replay.contains(where: Self.isFinalState)
-            if closed {
-                replay += closingEvents(record, after: replay, skipped: trailing)
             }
             record.lastSeq = replay.last?.seq ?? .start
             // Advance non-terminal record from event log (events write before record updates).
             var moved = false
-            if !record.state.isTerminal, let state = replay.last(where: { $0.kind == TaskEvent.stateKind }).flatMap(Self.state(of:)), state != record.state {
+            if let state = replay.last(where: { $0.kind == TaskEvent.stateKind }).flatMap(Self.state(of:)), state != record.state {
                 record.state = state
                 moved = true
             }
             records[record.id] = record
             events[record.id] = replay
-            if closed || moved {
+            if moved {
                 persist(record.id)
             }
             if !record.state.isTerminal {
@@ -135,7 +136,7 @@ actor TaskRegistry {
         guard record.kind.attachOperation == operation else {
             throw ApelinError(.badRequest, "task \(id) is read with \(record.kind.attachOperation.rawValue)")
         }
-        if pending(id, afterSeq).isEmpty, !record.state.isTerminal, waitMilliseconds > 0 {
+        if !record.state.isTerminal, waitMilliseconds > 0, pending(id, afterSeq).isEmpty {
             let wait = min(waitMilliseconds, Self.maximumWaitMilliseconds)
             let token = UUID()
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -146,6 +147,7 @@ actor TaskRegistry {
                 }
             }
         }
+        _ = ensureEventsLoaded(id)
         let current = records[id] ?? record
         let batch = pending(id, afterSeq)
         let last = batch.last?.seq ?? max(afterSeq, .start)
@@ -153,7 +155,7 @@ actor TaskRegistry {
     }
 
     func lastEvent(_ id: TaskID, kind: String, field: String? = nil, equals value: String? = nil) -> TaskEvent? {
-        events[id]?.last { $0.kind == kind && (field == nil || $0.payload?[field!]?.stringValue == value) }
+        ensureEventsLoaded(id).last { $0.kind == kind && (field == nil || $0.payload?[field!]?.stringValue == value) }
     }
 
     func records(kind: TaskKind) -> [Record] {
@@ -215,8 +217,31 @@ actor TaskRegistry {
         }
     }
 
+    @discardableResult
+    private func ensureEventsLoaded(_ id: TaskID) -> [TaskEvent] {
+        if let cached = events[id] {
+            return cached
+        }
+        guard var record = records[id] else { return [] }
+        var (replay, trailing) = readEvents(id)
+        if let last = replay.last, last.time > record.updatedAt {
+            record.updatedAt = last.time
+        }
+        let closed = record.state.isTerminal && !replay.contains(where: Self.isFinalState)
+        if closed {
+            replay += closingEvents(record, after: replay, skipped: trailing)
+        }
+        record.lastSeq = replay.last?.seq ?? .start
+        records[id] = record
+        events[id] = replay
+        if closed {
+            persist(id)
+        }
+        return replay
+    }
+
     private func pending(_ id: TaskID, _ afterSeq: EventSeq) -> [TaskEvent] {
-        let all = events[id] ?? []
+        let all = ensureEventsLoaded(id)
         return Array(all[Int(min(UInt64(all.count), afterSeq.rawValue))...].prefix(1000))
     }
 
