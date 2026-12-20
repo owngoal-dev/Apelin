@@ -26,14 +26,18 @@ final class ProjectPickerController: FormTableController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        reloadProjects()
+        loadProjects(forceRefresh: false)
     }
 
     @objc private dynamic func reloadProjects() {
+        loadProjects(forceRefresh: true)
+    }
+
+    private func loadProjects(forceRefresh: Bool) {
         Task { [weak self] in
             guard let self else { return }
             do {
-                projects = try await ProjectSummary.load()
+                projects = try await ProjectSummary.load(forceRefresh: forceRefresh)
                 applyProjects()
             } catch { presentNotice(title: "Projects Unavailable", message: error.readableMessage) }
         }

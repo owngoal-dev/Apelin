@@ -662,6 +662,14 @@ func screenConsentChecks() async {
     let p1 = try? AgentConversationRules.childPrompt(AgentPromptRequest(sessionID: off.sessionID, text: "go", asksBeforeScreen: false), sender: mixed, target: off, descriptorCount: 0)
     let pApp = AgentConversationRules.appPrompt(AgentPromptRequest(sessionID: off.sessionID, text: "go", asksBeforeScreen: false))
     check(!wtPass && appPass && !noSessPass && offTree && offTap && offIcli == .mobile(preset: nil) && !onAgain && offAgain && strictOffOK == .mobile(preset: nil) && frUnasked == nil && !frUnverified && frMob == nil && frRoot == .root && afterClose == nil && c1?.asksBeforeScreen == true && c2?.asksBeforeScreen == false && p1 != nil && p1?.asksBeforeScreen == nil && pApp.asksBeforeScreen == false, "screen consent toggles, app bypass, root icli, close cleanup and conversation inheritance")
+
+    // Issue #121: agentUpdatePolicy is app-only and descendant lookup reaches nested child chats
+    check(CallerPolicy.allows(.app, .agentUpdatePolicy) && !CallerPolicy.allows(.worker(.agent, instance: "s"), .agentUpdatePolicy), "agentUpdatePolicy is restricted to app caller")
+    let rootSess = await env.session("pol-root", mode: .relaxed, asks: true)
+    let childSess = await env.session("pol-child", mode: .relaxed, asks: true, parent: rootSess.sessionID, depth: 1)
+    let grandSess = await env.session("pol-grand", mode: .relaxed, asks: true, parent: childSess.sessionID, depth: 2)
+    let descendants = await Set(env.table.descendantSessionIDs(of: rootSess.sessionID))
+    check(descendants == [childSess.sessionID, grandSess.sessionID], "descendantSessionIDs collects nested child chats")
 }
 
 private extension Optional {

@@ -104,14 +104,14 @@ final class SessionHost: @unchecked Sendable {
                 onExit: { feed.send(.exit($0)) },
                 isBusy: { [self] role, key in await registry.hasActiveTask(owner: role, key: key) },
             )
-            await install.pruneLeftoverToolchains()
+            await install.prepareStartupMaintenance()
             for record in await registry.load() {
                 if let resumer = resumers[record.kind], await resumer(record) {
                     continue
                 }
                 await registry.interrupt(record.id)
             }
-            await install.reconcile()
+            await install.beginStartupMaintenance()
             ready.signal()
         }
         ready.wait()

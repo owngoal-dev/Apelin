@@ -23,6 +23,12 @@ final class ChatRuntime {
 
     private let store = ChatStore(folder: .app)
     @objc private dynamic var revision = 0
+    private var deferredIDs: Set<UUID> = []
+    private var dirtyDraftIDs: Set<UUID> = []
+    private var indexEntries: [UUID: ChatIndexEntry] = [:]
+    private var hydrating: [UUID: Task<Bool, Never>] = [:]
+    private var previewCache: [UUID: (eventCount: Int, text: String)] = [:]
+    private var widgetCache: [UUID: (eventCount: Int, failed: Bool, waitingTool: String?)] = [:]
     private var readers: [UUID: Task<Void, Never>] = [:]
     private var opening: [UUID: Task<AgentOpenResponse, Error>] = [:]
     private var attachmentCache: [String: ComposerAttachment] = [:]
@@ -32,6 +38,23 @@ final class ChatRuntime {
     private static let saveInterval: Duration = .seconds(3)
     private var compactions: [UUID: CheckedContinuation<AgentCompactionResult, Error>] = [:]
     private var pendingSends: [PendingSend] = []
+    private var permissionObserver: NSObjectProtocol?
+    private var policySyncTask: Task<Void, Never>?
+    private var policySyncDirty = false
+
+    init() {
+        permissionObserver = NotificationCenter.default.addObserver(forName: .agentPermissionsChanged, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.syncPolicyToLiveSessions()
+            }
+        }
+    }
+
+    deinit {
+        if let permissionObserver {
+            NotificationCenter.default.removeObserver(permissionObserver)
+        }
+    }
 
     private struct SaveSlot {
         var isUnsaved = false, isSaving = false
@@ -51,38 +74,172 @@ final class ChatRuntime {
         }
     }
 
+    func isDeferred(_ id: UUID) -> Bool {
+        deferredIDs.contains(id)
+    }
+
+    @discardableResult
+    func ensureLoaded(_ id: UUID) async -> Bool {
+        guard deferredIDs.contains(id) else { return true }
+        if let existing = hydrating[id] {
+            return await existing.value
+        }
+        let task = Task<Bool, Never> { @MainActor [weak self] in
+            guard let self else { return false }
+            defer { hydrating[id] = nil }
+            guard deferredIDs.contains(id) else { return true }
+            guard records[id] != nil else {
+                deferredIDs.remove(id)
+                indexEntries.removeValue(forKey: id)
+                dirtyDraftIDs.remove(id)
+                return true
+            }
+            guard var loaded = try? await store.loadRecord(id) else {
+                return false
+            }
+            guard let current = records[id] else {
+                deferredIDs.remove(id)
+                indexEntries.removeValue(forKey: id)
+                dirtyDraftIDs.remove(id)
+                return true
+            }
+            let unsent = loaded.sending != nil
+            loaded.reclaimUnsent()
+            // Preserve summary edits (pin/rename/markRead/isWorking) made while deferred.
+            loaded.summary = current.summary
+            if let pending = current.sending, !pending.isEmpty {
+                let existingIDs = Set((loaded.sending ?? []).map(\.id))
+                loaded.sending = (loaded.sending ?? []) + pending.filter { !existingIDs.contains($0.id) }
+            }
+            if dirtyDraftIDs.remove(id) != nil {
+                loaded.draft = current.draft
+            } else if loaded.draft.text.isEmpty, loaded.draft.attachments.isEmpty,
+                      !current.draft.text.isEmpty || !current.draft.attachments.isEmpty
+            {
+                loaded.draft = current.draft
+            }
+            records[id] = loaded
+            deferredIDs.remove(id)
+            indexEntries.removeValue(forKey: id)
+            previewCache.removeValue(forKey: id)
+            widgetCache.removeValue(forKey: id)
+            transcripts.remove(id)
+            if unsent {
+                persist(id, urgent: true)
+            }
+            onChange?()
+            return true
+        }
+        hydrating[id] = task
+        return await task.value
+    }
+
+    func searchPreview(for id: UUID) -> String {
+        if deferredIDs.contains(id) {
+            return indexEntries[id]?.previewText ?? ""
+        }
+        guard let record = records[id] else { return "" }
+        if let cached = previewCache[id], cached.eventCount == record.events.count {
+            return cached.text
+        }
+        let text = ChatIndexEntry.previewText(of: record)
+        previewCache[id] = (record.events.count, text)
+        return text
+    }
+
+    func widgetState(for id: UUID) -> (hasActivity: Bool, failed: Bool, waitingTool: String?) {
+        if deferredIDs.contains(id), let entry = indexEntries[id] {
+            return (entry.hasEvents || entry.hasSending, entry.widgetFailed, entry.widgetWaitingTool)
+        }
+        guard let record = records[id] else { return (false, false, nil) }
+        let hasActivity = !record.events.isEmpty || record.sending != nil
+        guard hasActivity else { return (false, false, nil) }
+        if let cached = widgetCache[id], cached.eventCount == record.events.count {
+            return (true, cached.failed, cached.waitingTool)
+        }
+        let computed = ChatIndexEntry.widgetSummary(of: record.events)
+        widgetCache[id] = (record.events.count, computed.failed, computed.waitingTool)
+        return (true, computed.failed, computed.waitingTool)
+    }
+
+    func syncPolicyToLiveSessions() async {
+        policySyncDirty = true
+        if let existing = policySyncTask {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { policySyncTask = nil }
+            while policySyncDirty {
+                policySyncDirty = false
+                let mode = AgentPermissions.mode
+                let asksBeforeScreen = AgentPermissions.asksBeforeScreen
+                let activeSessions: [String] = records.values.compactMap { record in
+                    guard let sessionID = record.sessionID, self.readers[record.summary.id] != nil else { return nil }
+                    return sessionID
+                }
+                guard !activeSessions.isEmpty else { continue }
+                await withTaskGroup(of: Void.self) { group in
+                    for sessionID in activeSessions {
+                        group.addTask {
+                            try? await ApelinService.app.agentUpdatePolicy(
+                                sessionID: sessionID,
+                                approvalMode: mode,
+                                asksBeforeScreen: asksBeforeScreen,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        policySyncTask = task
+        await task.value
+    }
+
     func load(keeping selected: UUID?) async {
         do {
-            let loaded = try await store.load()
+            let loaded = try await store.loadForLaunch(selected: selected)
             loaded.unreadable.forEach(ConversationJournal.unreadable)
+            deferredIDs = loaded.deferredIDs
+            indexEntries = loaded.indexEntries
             for var record in loaded.records {
-                let unsent = record.sending != nil
-                record.reclaimUnsent()
-                records[record.summary.id] = record
-                if unsent {
-                    persist(record.summary.id, urgent: true)
+                let id = record.summary.id
+                if !deferredIDs.contains(id) {
+                    let unsent = record.sending != nil
+                    record.reclaimUnsent()
+                    records[id] = record
+                    if unsent {
+                        persist(id, urgent: true)
+                    }
+                } else {
+                    records[id] = record
                 }
             }
         } catch { onError?(error) }
-        for record in records.values where isUntouched(record) && record.summary.id != selected {
+        for record in records.values where record.summary.id != selected && isUntouchedForCleanup(record) {
             try? await removeRecord(record.summary.id)
             // Remove empty temporary folder left by Open in iGhostVT/Fila; rmdir skips non-empty ones.
             if record.summary.projectName == nil {
                 rmdir(DataFolder.app.temporaryFolder(of: record.summary.id).path)
             }
         }
-        await forget(DeletedProjects.gone(from: summaries, in: .app))
+        let currentSummaries = summaries
+        let gone = await Task.detached(priority: .utility) { DeletedProjects.gone(from: currentSummaries, in: .app) }.value
+        await forget(gone)
         isLoaded = true
         onChange?()
 
         let live = await (try? ApelinService.app.agentList().sessions) ?? []
-        for record in records.values {
+        for record in Array(records.values) {
+            let id = record.summary.id
             if let session = live.first(where: { $0.sessionID == record.sessionID }) {
-                records[record.summary.id]?.reopen(as: session.task)
-                follow(record.summary.id, task: session.task)
+                guard await ensureLoaded(id), records[id] != nil else { continue }
+                records[id]?.reopen(as: session.task)
+                follow(id, task: session.task)
             } else if record.summary.isWorking {
-                records[record.summary.id]?.summary.isWorking = false
-                changed(record.summary.id)
+                records[id]?.summary.isWorking = false
+                changed(id)
             }
         }
         isReconciled = true
@@ -113,14 +270,27 @@ final class ChatRuntime {
         return records[summary.id]?.summary ?? summary
     }
 
+    private func isUntouchedForCleanup(_ record: ChatRecord) -> Bool {
+        if deferredIDs.contains(record.summary.id), let entry = indexEntries[record.summary.id] {
+            return entry.isUntouched && opening[record.summary.id] == nil
+        }
+        return isUntouched(record)
+    }
+
     private func isUntouched(_ record: ChatRecord) -> Bool {
-        record.events.isEmpty && record.sessionID == nil && record.task == nil && opening[record.summary.id] == nil
+        guard !deferredIDs.contains(record.summary.id) else {
+            return indexEntries[record.summary.id]?.isUntouched == true && opening[record.summary.id] == nil
+        }
+        return record.events.isEmpty && record.sessionID == nil && record.task == nil && opening[record.summary.id] == nil
             && record.sending == nil && record.draft.text.isEmpty && record.draft.attachments.isEmpty
             && !record.summary.isPinned && record.summary.isNamedByReader != true
     }
 
     func saveDraft(_ draft: ComposerDraft, for id: UUID) {
         records[id]?.draft = draft
+        if deferredIDs.contains(id) {
+            dirtyDraftIDs.insert(id)
+        }
         persist(id)
     }
 
@@ -163,7 +333,8 @@ final class ChatRuntime {
     @discardableResult
     func forgetDeletedProjects() async -> Set<String> {
         guard isLoaded else { return [] }
-        let gone = DeletedProjects.gone(from: summaries, in: .app)
+        let currentSummaries = summaries
+        let gone = await Task.detached(priority: .utility) { DeletedProjects.gone(from: currentSummaries, in: .app) }.value
         guard !gone.conversations.isEmpty else { return [] }
         await forget(gone)
         onChange?()
@@ -195,6 +366,12 @@ final class ChatRuntime {
             Task.detached { JournalFiles.removeConversation(session, in: journals) }
         }
         readers.removeValue(forKey: id)?.cancel()
+        hydrating.removeValue(forKey: id)?.cancel()
+        deferredIDs.remove(id)
+        dirtyDraftIDs.remove(id)
+        indexEntries.removeValue(forKey: id)
+        previewCache.removeValue(forKey: id)
+        widgetCache.removeValue(forKey: id)
         clearSaveSlot(id)
         records.removeValue(forKey: id)
         transcripts.remove(id)
@@ -275,6 +452,9 @@ final class ChatRuntime {
     }
 
     private func send(_ draft: ComposerDraft, to id: UUID, as pending: PendingSend) async throws {
+        guard await ensureLoaded(id) else {
+            throw ApelinError(.unavailable, String(localized: "Unable to Load Chats"))
+        }
         guard records[id] != nil else { return }
         let opened = try await open(id)
         guard records[id] != nil else { return }
@@ -314,8 +494,12 @@ final class ChatRuntime {
         changed(id)
     }
 
-    func approve(_ messageID: UUID, in id: UUID, decision: ApprovalDecision, ownerVerified: Bool? = nil) async throws {
+    func approve(_ messageID: UUID, in id: UUID, decision: ApprovalDecision, ownerVerified: Bool? = nil, alwaysAllowScreen: Bool = false) async throws {
         guard let sessionID = records[id]?.sessionID, let approvalID = transcript(id).approvalIDs[messageID] else { return }
+        if alwaysAllowScreen, decision == .approve {
+            AgentPermissions.asksBeforeScreen = false
+            await syncPolicyToLiveSessions()
+        }
         try await ApelinService.app.agentApprove(sessionID: sessionID, approvalID: approvalID, decision: decision, ownerVerified: ownerVerified)
     }
 
@@ -366,6 +550,9 @@ final class ChatRuntime {
     }
 
     private func open(_ id: UUID) async throws -> AgentOpenResponse {
+        guard await ensureLoaded(id) else {
+            throw ApelinError(.unavailable, String(localized: "Unable to Load Chats"))
+        }
         if let pending = opening[id] {
             return try await pending.value
         }
@@ -547,15 +734,30 @@ final class ChatRuntime {
     }
 
     @objc private dynamic func write(_ id: UUID) {
-        guard let record = records[id] else { clearSaveSlot(id); return }
+        guard records[id] != nil else { clearSaveSlot(id); return }
         saves[id, default: SaveSlot()].isSaving = true
         revision += 1
         let revision = revision
         Task { [store, weak self] in
+            guard let self else { return }
+            if deferredIDs.contains(id) {
+                guard await ensureLoaded(id) else {
+                    saves[id, default: SaveSlot()].isUnsaved = true
+                    saves[id]?.pendingUrgent = nil
+                    saves[id]?.isSaving = false
+                    drainSaves()
+                    return
+                }
+            }
+            guard let record = records[id] else {
+                saves[id]?.isSaving = false
+                clearSaveSlot(id)
+                drainSaves()
+                return
+            }
             var failure: Error?
             do { try await store.save(record, revision: revision) }
             catch { failure = error }
-            guard let self else { return }
             if let failure {
                 saves[id, default: SaveSlot()].isUnsaved = true
                 onSaveFailure?(failure)

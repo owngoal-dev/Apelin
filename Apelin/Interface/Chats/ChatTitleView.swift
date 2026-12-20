@@ -4,24 +4,47 @@ import LitextAnimation
 import UIKit
 
 /// Inline navigation bar title rendered with Litext's numeric roll transition and centred to the bar.
+/// Tapping opens the quick conversation history sheet when `onTap` is set.
 final class ChatTitleView: UIView {
+    private static let chevronSpacing: CGFloat = 4
+    private static let chevronWidth: CGFloat = 11
+
     private let label = LTXAnimatableLabel()
+    private let chevron = UIImageView(image: UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)))
     @objc private(set) dynamic var title = ""
     @objc private dynamic var animatesNextChange = false
+    @objc dynamic var onTap: (() -> Void)? {
+        didSet {
+            let interactive = onTap != nil
+            chevron.isHidden = !interactive
+            accessibilityTraits = interactive ? [.header, .button] : .header
+            accessibilityHint = interactive ? String(localized: "Opens conversation history") : nil
+            setNeedsLayout()
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
+        setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         label.animator = LTXNumericTransitionAnimator()
         label.animationPolicy = LTXNumericTransitionAnimator.policy
         label.isSelectable = false
         label.backgroundColor = .clear
-        addSubview(label)
+        chevron.tintColor = .secondaryLabel
+        chevron.contentMode = .scaleAspectFit
+        chevron.isHidden = true
+        [label, chevron].forEach(addSubview)
 
         isAccessibilityElement = true
         accessibilityTraits = .header
         showsLargeContentViewer = true
         addInteraction(UILargeContentViewerInteraction())
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap)))
+    }
+
+    @objc private dynamic func handleTap() {
+        onTap?()
     }
 
     @available(*, unavailable)
@@ -43,20 +66,31 @@ final class ChatTitleView: UIView {
     }
 
     override var intrinsicContentSize: CGSize {
-        CGSize(width: 10000, height: ceil(Self.font.lineHeight))
+        CGSize(width: 10000, height: max(44, ceil(Self.font.lineHeight)))
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let lineHeight = ceil(Self.font.lineHeight)
-        label.frame = CGRect(x: 0, y: floor((bounds.height - lineHeight) / 2), width: bounds.width, height: lineHeight)
-        let text = fittedText(width: bounds.width)
-        let indent = leadingIndent(forTextWidth: Self.width(of: text), in: bounds.width)
+        let extra = chevron.isHidden ? 0 : Self.chevronSpacing + Self.chevronWidth
+        let textLimit = max(0, bounds.width - extra)
+        let text = fittedText(width: textLimit)
+        let textWidth = Self.width(of: text)
+        let totalWidth = textWidth + extra
+        let indent = leadingIndent(forTextWidth: totalWidth, in: bounds.width)
+        let textY = floor((bounds.height - lineHeight) / 2)
+        let chevronOnLeft = !chevron.isHidden && laysOutRightToLeft
+        label.frame = CGRect(x: chevronOnLeft ? extra : 0, y: textY, width: textLimit, height: lineHeight)
         let attributed = NSAttributedString(string: text, attributes: Self.attributes(indent: indent))
         let animated = animatesNextChange
         animatesNextChange = false
-        guard !attributed.isEqual(to: label.attributedText) else { return }
-        label.setAttributedText(attributed, animated: animated)
+        if !attributed.isEqual(to: label.attributedText) {
+            label.setAttributedText(attributed, animated: animated)
+        }
+        if !chevron.isHidden {
+            let chevronX = chevronOnLeft ? indent : min(bounds.width - Self.chevronWidth, indent + textWidth + Self.chevronSpacing)
+            chevron.frame = CGRect(x: chevronX, y: floor((bounds.height - Self.chevronWidth) / 2), width: Self.chevronWidth, height: Self.chevronWidth)
+        }
     }
 
     override func didMoveToWindow() {

@@ -11,6 +11,7 @@ actor InstallBridge {
     static let maximumPackageBytes: Int64 = 4 << 30
     static let serviceGrace: TimeInterval = 10
     static let handshakeLimit: TimeInterval = 20
+    static let reconcileLimit: TimeInterval = 15
 
     private let paths: Paths
     private let service: InstallService
@@ -23,25 +24,91 @@ actor InstallBridge {
     private let pollInterval: TimeInterval
     private let grace: TimeInterval
     private let handshakeWait: TimeInterval
+    private let reconcileWait: TimeInterval
     private let diagnosis: InstallServiceDiagnosis
+    private enum StartupMaintenanceState {
+        case idle
+        case prepared
+        case running
+        case finished
+    }
+
+    private struct PendingResume {
+        let installationID: String
+        let taskID: TaskID
+        let removal: Bool
+    }
+
     private var checkedService = false
     private var pastDatabaseLocks: Set<UUID> = []
+    private var startupMaintenanceState: StartupMaintenanceState = .idle
+    private var startupMaintenanceWaiters: [CheckedContinuation<Void, Never>] = []
+    private var pendingResumes: [PendingResume] = []
 
     init(
         paths: Paths, service: InstallService, registry: TaskRegistry, artifacts: ArtifactRegistry,
         installations: InstallationStore, packages: InstalledPackageSource, fileLists: PackageFileLists,
         approvals: ApprovalLedger, pollInterval: TimeInterval = 0.25, grace: TimeInterval = InstallBridge.serviceGrace,
-        handshakeWait: TimeInterval = InstallBridge.handshakeLimit, diagnosis: InstallServiceDiagnosis? = nil,
+        handshakeWait: TimeInterval = InstallBridge.handshakeLimit, reconcileWait: TimeInterval = InstallBridge.reconcileLimit,
+        diagnosis: InstallServiceDiagnosis? = nil,
     ) {
         self.paths = paths; self.service = service; self.registry = registry; self.artifacts = artifacts
         self.installations = installations; self.packages = packages; self.fileLists = fileLists
         self.approvals = approvals; self.pollInterval = pollInterval; self.grace = grace
-        self.handshakeWait = handshakeWait; self.diagnosis = diagnosis ?? .live(installRoot: paths.installRoot)
+        self.handshakeWait = handshakeWait; self.reconcileWait = reconcileWait
+        self.diagnosis = diagnosis ?? .live(installRoot: paths.installRoot)
+    }
+
+    func prepareStartupMaintenance() {
+        guard startupMaintenanceState == .idle else { return }
+        startupMaintenanceState = .prepared
+    }
+
+    func beginStartupMaintenance() {
+        guard startupMaintenanceState == .idle || startupMaintenanceState == .prepared else { return }
+        startupMaintenanceState = .running
+        Task {
+            await self.pruneLeftoverToolchains()
+            await self.reconcile()
+            self.finishStartupMaintenance()
+        }
+    }
+
+    private func finishStartupMaintenance() {
+        startupMaintenanceState = .finished
+        let resumed = pendingResumes
+        pendingResumes.removeAll()
+        for pending in resumed {
+            if pending.removal {
+                Task {
+                    guard await self.registry.record(pending.taskID)?.state.isTerminal != true else { return }
+                    await self.runRemoval(pending.installationID, taskID: pending.taskID)
+                }
+            } else {
+                Task {
+                    guard await self.registry.record(pending.taskID)?.state.isTerminal != true else { return }
+                    await self.runInstall(pending.installationID, taskID: pending.taskID)
+                }
+            }
+        }
+        let waiters = startupMaintenanceWaiters
+        startupMaintenanceWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    private func waitForStartupMaintenance() async {
+        guard startupMaintenanceState == .prepared || startupMaintenanceState == .running else { return }
+        await withCheckedContinuation { continuation in
+            startupMaintenanceWaiters.append(continuation)
+        }
     }
 
     // MARK: Install
 
     func install(_ request: InstallPackageRequest, caller: Caller) async throws -> TaskHandle {
+        await waitForStartupMaintenance()
         guard let digest = InstallDigest.normalized(request.digest) else {
             throw ApelinError(.badRequest, "digest must be the package's SHA-256: 64 hex digits")
         }
@@ -242,6 +309,7 @@ actor InstallBridge {
     // MARK: Remove
 
     func remove(_ request: RemovePackageRequest, caller: Caller) async throws -> TaskHandle {
+        await waitForStartupMaintenance()
         guard InstallationStore.validID(request.installationID) else {
             throw ApelinError(.badRequest, "an installation ID is the lowercase UUID returned by the install")
         }
@@ -318,6 +386,7 @@ actor InstallBridge {
     // MARK: List, Cleanup, Respring, Resume
 
     func list(_ request: InstallationListRequest, caller: Caller) async throws -> InstallationListResponse {
+        await waitForStartupMaintenance()
         let installed = try packages.installedPackages()
         let records = await installations.all()
         let newest = records.filter { $0.status == .installed || $0.status == .removing }
@@ -364,30 +433,50 @@ actor InstallBridge {
     }
 
     func respring() async throws {
+        await waitForStartupMaintenance()
         try await requireService()
         _ = try await withServiceGrace { try await self.service.respring(transaction: UUID()) }
     }
 
     func resume(_ record: TaskRegistry.Record) async -> Bool {
         guard let id = record.resume?["installationID"]?.stringValue, let inst = await installations.record(id) else { return false }
-        await registry.append(record.id, kind: "stage", payload: .object(["stage": .string("resumed")]))
-        if record.resume?["removal"]?.boolValue == true {
+        let isRemoval = record.resume?["removal"]?.boolValue == true
+        if isRemoval {
             guard inst.status == .removing else { return false }
-            Task { await self.runRemoval(id, taskID: record.id) }
+        } else {
+            guard inst.status == .staged || inst.status == .submitted else { return false }
+        }
+        await registry.append(record.id, kind: "stage", payload: .object(["stage": .string("resumed")]))
+        if startupMaintenanceState == .prepared || startupMaintenanceState == .running {
+            pendingResumes.append(PendingResume(installationID: id, taskID: record.id, removal: isRemoval))
             return true
         }
-        guard inst.status == .staged || inst.status == .submitted else { return false }
-        Task { await self.runInstall(id, taskID: record.id) }
+        if isRemoval {
+            Task { await self.runRemoval(id, taskID: record.id) }
+        } else {
+            Task { await self.runInstall(id, taskID: record.id) }
+        }
         return true
     }
 
     func reconcile() async {
+        let service = service
+        let timeout = reconcileWait
         for record in await installations.all() where record.status == .submitted || record.status == .removing {
             let removing = record.status == .removing
             guard let transaction = (removing ? record.removalTransactionID : record.transactionID).flatMap(UUID.init(uuidString:)),
                   let task = (removing ? record.removalTaskID : record.taskID).map(TaskID.init(rawValue:)),
-                  await registry.record(task)?.state.isTerminal ?? true,
-                  let status = try? await service.status(of: transaction), status.state.isFinished else { continue }
+                  await registry.record(task)?.state.isTerminal ?? true
+            else { continue }
+            let attempt = await Patience.answer(within: timeout) { () async -> Result<InstallTransactionStatus, Error> in
+                do { return try await .success(service.status(of: transaction)) } catch { return .failure(error) }
+            }
+            guard let attempt else {
+                service.reset()
+                NSLog("apelind-session: timed out reconciling installation %@ with irisind", record.installationID)
+                break
+            }
+            guard case let .success(status) = attempt, status.state.isFinished else { continue }
             let receipt = Self.receipt(status)
             _ = try? await installations.update(record.installationID) {
                 if removing {

@@ -60,9 +60,20 @@ final class ChatWidgetPublisher {
     @objc private dynamic func publish() {
         guard let runtime, runtime.isReconciled else { return }
         let snapshot = ChatWidgetSnapshot(chats: runtime.records.values.compactMap { record in
-            guard !record.events.isEmpty || record.sending != nil else { return nil }
+            let state = runtime.widgetState(for: record.summary.id)
+            guard state.hasActivity else { return nil }
             let project = record.summary.projectName.map { projectNames[$0] ?? $0 }
-            return (record.widgetChat(projectName: project), record.summary.lastInteraction)
+            let status: ChatWidgetSnapshot.Chat.Status = record.summary.isWorking
+                ? (state.waitingTool == nil ? .working : .waiting)
+                : (state.failed ? .failed : .done)
+            let item = ChatWidgetSnapshot.Chat(
+                id: record.summary.id.uuidString,
+                title: String(record.summary.displayTitle.prefix(80)),
+                project: project,
+                status: status,
+                approvalTool: status == .waiting ? state.waitingTool : nil,
+            )
+            return (item, record.summary.lastInteraction)
         })
         if snapshot != written {
             written = snapshot
@@ -126,40 +137,5 @@ final class ChatWidgetPublisher {
             done.signal()
         }
         _ = done.wait(timeout: .now() + timeout)
-    }
-}
-
-private extension ChatRecord {
-    func widgetChat(projectName: String?) -> ChatWidgetSnapshot.Chat {
-        var waiting: [(id: String, tool: String)] = []
-        var turnOpen = false, failed = false
-        for event in events {
-            let payload = event.payload
-            switch event.kind {
-            case "prompt", "steer", "messageStarted":
-                (turnOpen, failed) = (true, false)
-            case "approvalRequested":
-                if let id = payload?["approvalID"]?.stringValue {
-                    let tool = payload?["tool"]?.stringValue ?? ""
-                    waiting.append((id, AgentToolName.canonical(tool)?.rawValue ?? tool))
-                }
-            case "approvalResolved":
-                let id = payload?["approvalID"]?.stringValue
-                waiting.removeAll { $0.id == id }
-            case "finished", TaskEvent.stateKind:
-                if event.kind == "finished" {
-                    failed = payload?["reason"]?.stringValue == "failed"
-                } else {
-                    guard let state = payload?["state"]?.stringValue.flatMap(TaskState.init(rawValue:)), state.isTerminal else { continue }
-                    failed = failed || (turnOpen && (state == .failed || state == .interrupted))
-                }
-                turnOpen = false
-                waiting.removeAll()
-            default:
-                break
-            }
-        }
-        let status: ChatWidgetSnapshot.Chat.Status = summary.isWorking ? (waiting.isEmpty ? .working : .waiting) : (failed ? .failed : .done)
-        return ChatWidgetSnapshot.Chat(id: summary.id.uuidString, title: String(summary.displayTitle.prefix(80)), project: projectName, status: status, approvalTool: status == .waiting ? waiting.last?.tool : nil)
     }
 }

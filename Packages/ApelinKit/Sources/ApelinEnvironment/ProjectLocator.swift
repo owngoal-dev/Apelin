@@ -32,12 +32,34 @@ public struct ProjectLocator: Sendable {
     /// Finds a project by `projectID`, falling back to its folder name.
     public func locate(_ projectID: String) throws -> Project {
         guard !CanonicalPath.containsNUL(projectID), !projectID.isEmpty else { throw ApelinError(.badRequest, "no project ID") }
-        let all = all()
-        if let match = all.first(where: { $0.projectID == projectID }) {
-            return match
+        guard let projects = canonicalProjects() else {
+            throw ApelinError(.notFound, "no project \(projectID.debugDescription)")
         }
-        if ProjectName.validate(projectID) == nil, let match = all.first(where: { $0.name == projectID }) {
-            return match
+        var fallback: Project?
+        let validName = ProjectName.validate(projectID) == nil
+        if validName, let direct = project(named: projectID, under: projects), direct.root.lastPathComponent == projectID {
+            if direct.projectID == projectID {
+                return direct
+            }
+            fallback = direct
+        }
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: projects) {
+            for name in names.sorted() {
+                guard ProjectName.validate(name) == nil else { continue }
+                if let fallback, name == fallback.name {
+                    continue
+                }
+                guard let candidate = project(named: name, under: projects) else { continue }
+                if candidate.projectID == projectID {
+                    return candidate
+                }
+                if fallback == nil, validName, candidate.name == projectID {
+                    fallback = candidate
+                }
+            }
+        }
+        if let fallback {
+            return fallback
         }
         throw ApelinError(.notFound, "no project \(projectID.debugDescription)")
     }

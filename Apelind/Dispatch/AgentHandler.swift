@@ -15,6 +15,7 @@ enum AgentHandler {
         case .agentAbort: return await abort(request, host: host)
         case .agentCompact: return await forward(request, AgentCompactRequest.self, host: host) { $0.sessionID }
         case .agentApprove: return await approve(request, host: host)
+        case .agentUpdatePolicy: return await updatePolicy(request, host: host)
         case .agentAttach: return await attach(request, host: host)
         case .agentList: return await list(request, host: host)
         case .agentClose:
@@ -192,6 +193,20 @@ enum AgentHandler {
                 ),
                 releasingReservation: opener != nil,
             )
+            if let opener,
+               let latestOpener = await AgentSessionTable.shared.entry(opener.sessionID),
+               latestOpener.mode != open.approvalMode || latestOpener.asksBeforeScreen != asksBeforeScreen
+            {
+                let syncUpdate = AgentUpdatePolicyRequest(
+                    sessionID: sessionID,
+                    approvalMode: latestOpener.mode,
+                    asksBeforeScreen: latestOpener.asksBeforeScreen,
+                )
+                if let syncWire = try? WireRequest(syncUpdate) {
+                    let syncRequest = HostRequest(request: syncWire, descriptors: [], caller: .app)
+                    _ = await applyPolicy(syncUpdate, request: syncRequest, host: host)
+                }
+            }
             if let opener, let prompt = open.prompt {
                 await host.registry.append(
                     opener.task.taskID, kind: AgentConversations.openedEventKind,
@@ -292,6 +307,37 @@ enum AgentHandler {
                 accepted: { (try? $0.0.result.get()) != nil },
             )
         } catch { return request.fail(error) }
+    }
+
+    private static func updatePolicy(_ request: HostRequest, host: SessionHost) async -> HostReply {
+        guard request.caller == .app else {
+            return request.fail(ApelinError(.denied, "only Apelin can update a session's approval policy"))
+        }
+        let update: AgentUpdatePolicyRequest
+        do { update = try request.decode(AgentUpdatePolicyRequest.self) } catch { return request.fail(error) }
+        let reply = await applyPolicy(update, request: request, host: host)
+        if case .success = reply.0.result {
+            let children = await AgentSessionTable.shared.descendantSessionIDs(of: update.sessionID)
+            for childID in children {
+                let childUpdate = AgentUpdatePolicyRequest(sessionID: childID, approvalMode: update.approvalMode, asksBeforeScreen: update.asksBeforeScreen)
+                guard let childWire = try? WireRequest(childUpdate) else { continue }
+                let childHostRequest = HostRequest(request: childWire, descriptors: [], caller: .app)
+                _ = await applyPolicy(childUpdate, request: childHostRequest, host: host)
+            }
+        }
+        return reply
+    }
+
+    private static func applyPolicy(_ update: AgentUpdatePolicyRequest, request: HostRequest, host: SessionHost) async -> HostReply {
+        await deliver(request, request.request, to: update.sessionID, host: host) {
+            if let asks = update.asksBeforeScreen {
+                await AgentSessionTable.shared.setAsksBeforeScreen(asks, session: update.sessionID)
+            }
+            if let mode = update.approvalMode {
+                await host.approvals.setMode(mode, session: update.sessionID)
+                await AgentSessionTable.shared.setMode(mode, session: update.sessionID)
+            }
+        }
     }
 
     private static func runCode(_ request: HostRequest, host: SessionHost) async -> HostReply {

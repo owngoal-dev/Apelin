@@ -35,7 +35,27 @@ func checkChatStore() async throws {
     try await check(mixedStore.load().unreadable.isEmpty)
     try JSONEncoder().encode(ChatRecord(summary: ChatSummary(id: broken, title: "Back", lastInteraction: Date()))).write(to: unreadableDir.appendingPathComponent(aside[0]))
     try await check(Set(mixedStore.load().records.map(\.summary.id)) == [record.summary.id, broken])
-    print("ok: chat store deletion, retry and unreadable-file quarantine")
+
+    // Issue #121: launch index defers inactive chats, preserves search preview/widget state, and recovers from corrupt index
+    let launchURL = root.appendingPathComponent("launch"), launchStore = ChatStore(folder: DataFolder(root: launchURL))
+    try fm.createDirectory(at: launchURL, withIntermediateDirectories: false)
+    let activeRec = makeRecord("Active", project: "Clock", events: [prompt(1, "Optimize startup latency"), textEvent(2, "message", "Caching projects and skills.")])
+    let idleRec = makeRecord("Idle", project: "Weather", events: [prompt(1, "Fix screen consent"), event(2, "finished", ["reason": .string("failed")])])
+    try await launchStore.save(activeRec, revision: 1)
+    try await launchStore.save(idleRec, revision: 1)
+    let launch1 = try await launchStore.loadForLaunch(selected: activeRec.summary.id)
+    check(launch1.records.count == 2 && launch1.deferredIDs == [idleRec.summary.id])
+    check(launch1.records.first { $0.summary.id == activeRec.summary.id }?.events.count == 2)
+    check(launch1.records.first { $0.summary.id == idleRec.summary.id }?.events.isEmpty == true)
+    check(launch1.indexEntries[idleRec.summary.id]?.previewText.contains("Fix screen consent") == true)
+    check(launch1.indexEntries[idleRec.summary.id]?.widgetFailed == true)
+    let hydrated = try await launchStore.loadRecord(idleRec.summary.id)
+    check(hydrated?.events.count == 2)
+    // Corrupt index.json falls back cleanly to decoding all chat files
+    try Data("{broken".utf8).write(to: launchURL.appendingPathComponent("Chats/index.json"))
+    let launch2 = try await launchStore.loadForLaunch(selected: activeRec.summary.id)
+    check(launch2.records.count == 2 && launch2.deferredIDs.isEmpty)
+    print("ok: chat store deletion, retry, launch index and unreadable-file quarantine")
 }
 
 func checkChatAdoption() {

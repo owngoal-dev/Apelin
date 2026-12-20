@@ -299,6 +299,18 @@ public struct AgentApproveRequest: OperationRequest {
     }
 }
 
+public struct AgentUpdatePolicyRequest: OperationRequest {
+    public typealias Response = Acknowledged
+    public static let operation = AppOperation.agentUpdatePolicy
+    public var sessionID: String
+    public var approvalMode: ApprovalMode?
+    public var asksBeforeScreen: Bool?
+
+    public init(sessionID: String, approvalMode: ApprovalMode? = nil, asksBeforeScreen: Bool? = nil) {
+        self.sessionID = sessionID; self.approvalMode = approvalMode; self.asksBeforeScreen = asksBeforeScreen
+    }
+}
+
 public enum AgentAttachTag: TaskOperationTag { public static let operation = AppOperation.agentAttach }
 public typealias AgentAttachRequest = TaskAttach<AgentAttachTag>
 
@@ -338,9 +350,18 @@ public struct AgentSkill: Codable, Sendable, Equatable {
     public var body: String
     public var files: [String]
     public var location: String?
+    public var isEnabled: Bool?
 
-    public init(name: String, description: String, source: AgentSkillSource, body: String, files: [String] = [], location: String? = nil) {
-        self.name = name; self.description = description; self.source = source; self.body = body; self.files = files; self.location = location
+    public var isEnabledForChats: Bool {
+        isEnabled != false
+    }
+
+    public init(
+        name: String, description: String, source: AgentSkillSource, body: String,
+        files: [String] = [], location: String? = nil, isEnabled: Bool? = nil,
+    ) {
+        self.name = name; self.description = description; self.source = source; self.body = body
+        self.files = files; self.location = location; self.isEnabled = isEnabled
     }
 }
 
@@ -355,7 +376,11 @@ public struct AgentSkillProblem: Codable, Sendable, Equatable {
 public struct AgentSkillListRequest: OperationRequest {
     public typealias Response = AgentSkillListResponse
     public static let operation = AppOperation.agentSkillList
-    public init() {}
+    public var includeBodies: Bool?
+    public var name: String?
+    public init(includeBodies: Bool? = nil, name: String? = nil) {
+        self.includeBodies = includeBodies; self.name = name
+    }
 }
 
 public struct AgentSkillListResponse: Codable, Sendable, Equatable {
@@ -511,6 +536,10 @@ public extension ApelinService {
         _ = try await send(AgentApproveRequest(sessionID: sessionID, approvalID: approvalID, decision: decision, scope: scope, ownerVerified: ownerVerified))
     }
 
+    func agentUpdatePolicy(sessionID: String, approvalMode: ApprovalMode? = nil, asksBeforeScreen: Bool? = nil) async throws {
+        _ = try await send(AgentUpdatePolicyRequest(sessionID: sessionID, approvalMode: approvalMode, asksBeforeScreen: asksBeforeScreen))
+    }
+
     func agentAttach(_ request: AgentAttachRequest) async throws -> TaskEventBatch {
         try await send(request)
     }
@@ -523,7 +552,7 @@ public extension ApelinService {
         _ = try await send(AgentCloseRequest(sessionID: sessionID))
     }
 
-    func agentSkillList() async throws -> AgentSkillListResponse {
-        try await send(AgentSkillListRequest())
+    func agentSkillList(includeBodies: Bool? = nil, name: String? = nil) async throws -> AgentSkillListResponse {
+        try await send(AgentSkillListRequest(includeBodies: includeBodies, name: name))
     }
 }

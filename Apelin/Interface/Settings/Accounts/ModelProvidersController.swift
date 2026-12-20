@@ -15,6 +15,10 @@ final class ModelProvidersController: FormTableController, UISearchResultsUpdati
         title = String(localized: "Model Providers")
         navigationItem.backButtonDisplayMode = .minimal
         installSearch(placeholder: String(localized: "Search"), updater: self).searchBar.autocapitalizationType = .none
+        if let cached = AccountCatalogCache.shared.cachedAccounts {
+            accounts = cached
+            loaded = true
+        }
         regroup()
     }
 
@@ -28,9 +32,9 @@ final class ModelProvidersController: FormTableController, UISearchResultsUpdati
         formDataSource.beginLoad()
         loader = Task { [weak self] in
             do {
-                let list = try await ApelinService.app.agentAccountList()
+                let list = try await AccountCatalogCache.shared.accounts(forceRefresh: true)
                 guard !Task.isCancelled, let self else { return }
-                accounts = list.accounts
+                accounts = list
                 failure = nil
             } catch {
                 guard !Task.isCancelled, let self else { return }
@@ -115,7 +119,10 @@ final class ModelProvidersController: FormTableController, UISearchResultsUpdati
 
     private func signIn(_ account: AgentAccount) {
         let page = ProviderLoginController(account: account)
-        page.onFinish = { [weak self] in self?.reloadAccounts() }
+        page.onFinish = { [weak self] in
+            AccountCatalogCache.shared.invalidate()
+            self?.reloadAccounts()
+        }
         page.isModalInPresentation = true
         presentPageAsFormSheet(page)
     }
@@ -131,6 +138,7 @@ final class ModelProvidersController: FormTableController, UISearchResultsUpdati
                 do {
                     try await ApelinService.app.agentSignOut(provider: provider)
                     EnabledModels.remove(for: provider)
+                    AccountCatalogCache.shared.invalidate()
                     self?.reloadAccounts()
                 } catch { self?.presentNotice(title: "Unable to Sign Out", message: error.readableMessage) }
             }

@@ -13,6 +13,8 @@
     {"op": "expect", "request": {"step": "agent", "path": "response.task.kind", "equals": "agent"}},
     {"op": "agentAttach", "label": "opened", "follow": false,
      "request": {"taskID": "${agent.response.task.taskID}", "afterSeq": 0, "waitMilliseconds": 2000}},
+    {"op": "agentUpdatePolicy", "label": "update-policy",
+     "request": {"sessionID": "${agent.response.sessionID}", "asksBeforeScreen": false}},
 
     {"op": "agentPrompt", "request": {"sessionID": "${agent.response.sessionID}", "text": "List the files in this project. Do nothing else."}},
     {"op": "wait", "request": {"seconds": 5}},
