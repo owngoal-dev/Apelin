@@ -84,7 +84,8 @@ chat-transcript)
 session-host)
     test_dir="Tests/SessionHost"
     rel_sources=(
-        Shared/Protocol/AppXPC.swift Apelind/System.swift Apelind/Spawn.swift
+        Shared/Protocol/AppProtocol.swift Shared/Protocol/AppXPC.swift
+        Apelind/PeerAuthenticator.swift Apelind/System.swift Apelind/Spawn.swift
         Apelind/Session/CallerPolicy.swift Apelind/Session/TaskRegistry.swift Apelind/Session/TaskResume.swift
         Apelind/Session/Approval/ApprovalLedger.swift Apelind/Session/Install/ArtifactRegistry.swift
         Apelind/Session/Install/DebControlPeek.swift Apelind/Session/Install/InstallBridge.swift

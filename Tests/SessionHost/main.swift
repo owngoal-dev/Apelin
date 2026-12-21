@@ -18,6 +18,7 @@ try managedPackagesAndDebChecks()
 try await installBridgeAndConflictsChecks()
 try await toolchainPruneChecks()
 try await installServiceDiagnosisChecks()
+try peerAuthenticatorChecks()
 
 if let harness = ProcessInfo.processInfo.environment["APELIN_ENVIRONMENT_HARNESS"], !harness.isEmpty {
     try await toolchainEndToEnd(harness: harness)

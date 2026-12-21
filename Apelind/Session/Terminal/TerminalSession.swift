@@ -9,6 +9,15 @@ private func terminalForkPTY(
     _ termios: UnsafeMutableRawPointer?, _ winsize: UnsafeMutablePointer<winsize>?,
 ) -> pid_t
 
+@_silgen_name("proc_pidpath")
+private func terminalProcPIDPath(_ pid: Int32, _ buffer: UnsafeMutableRawPointer, _ size: UInt32) -> Int32
+
+private func terminalProcessPath(_ pid: pid_t) -> String? {
+    var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+    let length = buffer.withUnsafeMutableBytes { terminalProcPIDPath(pid, $0.baseAddress!, UInt32($0.count)) }
+    return length > 0 ? String(cString: buffer) : nil
+}
+
 /// Pseudo-terminal shell dropped to mobile via bare syscalls post-fork and verified via `ProcessCredentials`.
 final class TerminalSession: @unchecked Sendable {
     struct Launch {
@@ -71,6 +80,7 @@ final class TerminalSession: @unchecked Sendable {
         let report = UnsafeMutablePointer<Int32>.allocate(capacity: 2)
         defer { report.deallocate() }
 
+        let ownPath = terminalProcessPath(getpid())
         var master: Int32 = -1
         let pid = withCStrings([launch.shell] + launch.arguments) { argv in
             withCStrings(launch.environment.map { "\($0.key)=\($0.value)" }.sorted()) { envp -> pid_t in
@@ -120,15 +130,45 @@ final class TerminalSession: @unchecked Sendable {
 
         var total = 0
         let wanted = MemoryLayout<Int32>.size * 2
+        let deadline = DispatchTime.now().uptimeNanoseconds + 500_000_000
         while total < wanted {
-            let n = read(reportRead, UnsafeMutableRawPointer(report).advanced(by: total), wanted - total)
-            if n > 0 {
-                total += n; continue
+            var fds = [
+                pollfd(fd: reportRead, events: Int16(POLLIN | POLLHUP | POLLERR), revents: 0),
+                pollfd(fd: master, events: Int16(POLLIN), revents: 0),
+            ]
+            let ready = poll(&fds, nfds_t(fds.count), 20)
+            if ready < 0 {
+                if errno == EINTR {
+                    continue
+                }
+                break
             }
-            if n < 0, errno == EINTR {
-                continue
+            if fds[0].revents & Int16(POLLIN) != 0 {
+                let n = read(reportRead, UnsafeMutableRawPointer(report).advanced(by: total), wanted - total)
+                if n > 0 {
+                    total += n; continue
+                }
+                if n < 0, errno == EINTR {
+                    continue
+                }
+                break
             }
-            break
+            if fds[0].revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0 {
+                break
+            }
+            guard total == 0 else { continue }
+            let masterReadable = fds[1].revents & Int16(POLLIN) != 0
+            let imageChanged = ownPath.flatMap { own in terminalProcessPath(pid).map { $0 != own } } ?? false
+            let timedOut: Bool = if DispatchTime.now().uptimeNanoseconds >= deadline {
+                { var status: Int32 = 0; return waitpid(pid, &status, WNOHANG) == 0 }()
+            } else {
+                false
+            }
+            if masterReadable || imageChanged || timedOut {
+                var check = pollfd(fd: reportRead, events: Int16(POLLIN), revents: 0)
+                if poll(&check, 1, 0) > 0, check.revents & Int16(POLLIN) != 0 { continue }
+                break
+            }
         }
         close(reportRead)
         if total == wanted {
