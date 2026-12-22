@@ -13,7 +13,7 @@ struct ComposerModelSelection: Codable, Equatable {
 
     var effort: AgentReasoningEffort? {
         ComposerModelPreferences.effort.flatMap { supportedEfforts.contains($0) ? $0 : nil }
-            ?? (supportedEfforts.contains(.high) ? .high : supportedEfforts.last)
+            ?? [.high, .medium].first(where: supportedEfforts.contains) ?? supportedEfforts.last
     }
 
     var tier: AgentServiceTier? {
@@ -26,15 +26,18 @@ struct ComposerModelSelection: Codable, Equatable {
 
     static let customReasoningEfforts: [AgentReasoningEffort] = [.off, .low, .medium, .high]
 
-    static func catalogEfforts(for model: String, in account: AgentAccount) -> [AgentReasoningEffort] {
-        (account.reasoningEfforts?[model] ?? []).filter { [.low, .high, .max].contains($0) }
+    /// The levels the provider lists for `model`, empty when it lists none to choose. Minimal is left out: kwwk
+    /// lists it for every model whose provider says nothing of it, and many servers refuse it.
+    static func catalogEfforts(for model: String, in account: AgentAccount, in defaults: UserDefaults = .standard) -> [AgentReasoningEffort] {
+        let listed = LiveModelLevels.efforts(for: account.provider, model: model, in: defaults) ?? account.reasoningEfforts?[model] ?? []
+        return listed.contains { $0 != .off } ? listed.filter { $0 != .minimal } : []
     }
 
-    static func supportedEfforts(for model: String, in account: AgentAccount, limits: AgentModelLimits?) -> [AgentReasoningEffort] {
+    static func supportedEfforts(for model: String, in account: AgentAccount, limits: AgentModelLimits?, in defaults: UserDefaults = .standard) -> [AgentReasoningEffort] {
         if limits?.reasoning == false {
             return []
         }
-        let catalog = catalogEfforts(for: model, in: account)
+        let catalog = catalogEfforts(for: model, in: account, in: defaults)
         if !catalog.isEmpty {
             return catalog
         }
@@ -46,7 +49,7 @@ struct ComposerModelSelection: Codable, Equatable {
         return Self(
             provider: account.provider,
             model: model,
-            supportedEfforts: supportedEfforts(for: model, in: account, limits: limits),
+            supportedEfforts: supportedEfforts(for: model, in: account, limits: limits, in: defaults),
             supportedTiers: account.serviceTiers?[model] ?? [],
         )
     }

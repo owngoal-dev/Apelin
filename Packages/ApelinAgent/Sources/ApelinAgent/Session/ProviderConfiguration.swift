@@ -51,7 +51,7 @@ enum ProviderResolver {
     /// Bounds token exchange/renewal so an unresponsive provider does not stall open for kwwk's 5-minute default.
     static let exchangeWait: Duration = .seconds(20)
 
-    static func resolve(_ configuration: ProviderConfiguration, credentials: any CredentialSource, network: NetworkPath = .system, wait: Duration = exchangeWait) async throws -> ResolvedProvider {
+    static func resolve(_ configuration: ProviderConfiguration, credentials: any CredentialSource, network: NetworkPath = .system, wait: Duration = exchangeWait, roster: WorkBuddyRoster = .shared) async throws -> ResolvedProvider {
         let stored = try await storedCredentials(configuration, in: credentials)
         guard let storeID = configuration.storeID else {
             guard case let .registered(model) = configuration else { preconditionFailure("unreachable") }
@@ -71,13 +71,60 @@ enum ProviderResolver {
             throw ProviderResolutionError.unresolved(message: ErrorDescription.localized(error.localizedDescription), reason: FailureReason.of(error, hasRoute: network.isSatisfied()))
         }
         guard let resolved else { throw ProviderResolutionError.missingCredentials(storeID) }
-        return ResolvedProvider(model: resolved.model, authResolver: resolved.authResolver, credentials: stored)
+        var model = resolved.model
+        if let site = WorkBuddySite.site(id: storeID), let fresh = try? await credentials.credentials(for: storeID),
+           let live = await roster.model(model.id, site: site, credentials: fresh)
+        {
+            model = live
+        }
+        return ResolvedProvider(model: model, authResolver: resolved.authResolver, credentials: stored)
     }
 
     static func storedCredentials(_ configuration: ProviderConfiguration, in credentials: any CredentialSource) async throws -> OAuthCredentials? {
         guard let storeID = configuration.storeID else { return nil }
         guard let stored = try await credentials.credentials(for: storeID) else { throw ProviderResolutionError.missingCredentials(storeID) }
         return stored
+    }
+}
+
+/// WorkBuddy's live models per sign-in, kept ten minutes. kwwk resolves a session against its bundled rows, which
+/// give most of these models no levels, so the level picked in the composer would be dropped on the way out (#121).
+final class WorkBuddyRoster: @unchecked Sendable {
+    typealias Fetch = @Sendable (WorkBuddySite, OAuthCredentials) async throws -> [Model]
+
+    static let shared = WorkBuddyRoster()
+    static let lifetime: TimeInterval = 10 * 60
+    /// A gate that does not answer leaves the bundled row rather than holding up the chat.
+    static let wait: Duration = .seconds(5)
+
+    private let lock = NSLock()
+    private var entries: [String: (models: [Model], at: Date)] = [:]
+    private let read: Fetch
+
+    init(read: @escaping Fetch = { try await WorkBuddyModels.fetch(site: $0, credentials: $1).map(\.model) }) {
+        self.read = read
+    }
+
+    /// The models a fetch read in the last ten minutes, without a request.
+    func kept(for storeID: String) -> [Model]? {
+        lock.withLock { entries[storeID].flatMap { Date().timeIntervalSince($0.at) < Self.lifetime ? $0.models : nil } }
+    }
+
+    func fetch(site: WorkBuddySite, credentials: OAuthCredentials) async throws -> [Model] {
+        let models = try await read(site, credentials)
+        if !models.isEmpty {
+            lock.withLock { entries[site.id] = (models, Date()) }
+        }
+        return models
+    }
+
+    /// The live row of `id`, from the last list read when the gate does not answer now.
+    func model(_ id: String, site: WorkBuddySite, credentials: OAuthCredentials) async -> Model? {
+        var models = kept(for: site.id)
+        if models == nil {
+            models = try? await Deadline.within(Self.wait) { try await self.fetch(site: site, credentials: credentials) }
+        }
+        return (models ?? lock.withLock { entries[site.id]?.models })?.first { $0.id == id }
     }
 }
 

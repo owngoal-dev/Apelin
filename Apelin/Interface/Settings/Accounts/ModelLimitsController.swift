@@ -1,7 +1,7 @@
 import ApelinProtocol
 import UIKit
 
-/// Per-model context window, max output, and thinking level overrides for API-key accounts (#68, #91).
+/// Per-model context window, max output, thinking level, and image overrides (#68, #91, #121).
 final class ModelLimitsController: FormTableController {
     @objc dynamic var onSave: (() -> Void)?
 
@@ -10,6 +10,7 @@ final class ModelLimitsController: FormTableController {
     private let automatic: AgentModelLimits?
     private let catalogSupportsReasoning: Bool
     @objc private dynamic var reasoningEnabled: Bool
+    private var images: Bool?
     private lazy var windowField = makeNumberField(title: String(localized: "Context Window"), value: savedLimits?.contextWindow, automatic: automatic?.contextWindow)
     private lazy var outputField = makeNumberField(title: String(localized: "Maximum Output"), value: savedLimits?.maxOutputTokens, automatic: automatic?.maxOutputTokens)
     private lazy var windowCell = UITableViewCell.formField(windowField)
@@ -24,6 +25,7 @@ final class ModelLimitsController: FormTableController {
         self.automatic = automatic
         self.catalogSupportsReasoning = catalogSupportsReasoning
         reasoningEnabled = ModelLimitsStore.limits(for: provider, model: model)?.reasoning ?? catalogSupportsReasoning
+        images = ModelLimitsStore.limits(for: provider, model: model)?.images
         super.init()
     }
 
@@ -62,6 +64,18 @@ final class ModelLimitsController: FormTableController {
                 }],
             ),
         ]
+        // Trae's gate takes no images, so there is nothing to turn on.
+        if ![.trae, .traeIntl].contains(provider) {
+            sections.append(FormSection(
+                "images",
+                footer: String(localized: "Sends images to this model. When this is off, the model is told that an image was left out."),
+                rows: [.toggle("images", title: String(localized: "Image Input"), isOn: images ?? automatic?.images ?? true) { [weak self] on in
+                    guard let self else { return }
+                    images = on == automatic?.images ? nil : on
+                    updateSections()
+                }],
+            ))
+        }
         if savedLimits != nil {
             sections.append(FormSection("reset", rows: [
                 .action("reset", title: String(localized: "Reset to Automatic"), destructive: true) { [weak self] in
@@ -110,7 +124,7 @@ final class ModelLimitsController: FormTableController {
             return
         }
         let reasoning: Bool? = reasoningEnabled == catalogSupportsReasoning ? nil : reasoningEnabled
-        let limits = AgentModelLimits(contextWindow: window, maxOutputTokens: output, reasoning: reasoning)
+        let limits = AgentModelLimits(contextWindow: window, maxOutputTokens: output, reasoning: reasoning, images: images)
         let automaticWindow = automatic?.contextWindow
         if let problem = limits.problems(automaticWindow: automaticWindow).first {
             presentNotice(title: "Invalid Token Limit", message: Self.message(problem))

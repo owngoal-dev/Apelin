@@ -58,9 +58,48 @@ struct ProviderSignInTests {
         let relayed = await ProviderModels.automaticLimits(.openAICompatible, credentials: Self.key(extras: ["baseUrl": .string("https://relay.example/v1"), "defaultModel": .string("relay-model")]), models: ["relay-model", "other"])
         let dsLimits = await ProviderModels.automaticLimits(.openAICompatible, credentials: Self.key(extras: ["baseUrl": .string("https://api.deepseek.com"), "defaultModel": .string("deepseek-v4-pro")]), models: ["deepseek-v4-pro"])
         let claudeLimits = await ProviderModels.automaticLimits(.anthropic, credentials: Self.key(), models: ["unknown-claude"])
-        #expect(relayed["relay-model"] == AgentModelLimits(contextWindow: 131_072, maxOutputTokens: 32000) && relayed["other"] == AgentModelLimits(contextWindow: 131_072, maxOutputTokens: 32000))
-        #expect(dsLimits["deepseek-v4-pro"] == AgentModelLimits(contextWindow: 1_000_000, maxOutputTokens: OutputTokenPolicy.openAIMaximumOutputTokens))
-        #expect(claudeLimits["unknown-claude"] == AgentModelLimits(contextWindow: 200_000, maxOutputTokens: 128_000))
+        #expect(relayed["relay-model"] == AgentModelLimits(contextWindow: 131_072, maxOutputTokens: 32000, images: true) && relayed["other"] == relayed["relay-model"])
+        #expect(dsLimits["deepseek-v4-pro"] == AgentModelLimits(contextWindow: 1_000_000, maxOutputTokens: OutputTokenPolicy.openAIMaximumOutputTokens, images: false))
+        #expect(claudeLimits["unknown-claude"] == AgentModelLimits(contextWindow: 200_000, maxOutputTokens: 128_000, images: true))
+    }
+
+    @Test
+    func `a browser sign-in lists its models with their limits, and live levels where the account has its own list`() async {
+        let oauth = OAuthCredentials(access: "session", refresh: "refresh", expires: 0)
+        let bundled = await ProviderModels.signInListing(.anthropicOAuth, credentials: oauth) { _, _ in nil }
+        #expect(!bundled.models.isEmpty && bundled.models == ProviderModels.list(.anthropicOAuth, credentials: oauth) && bundled.reasoningEfforts == nil)
+        #expect(bundled.models.allSatisfy { bundled.limits?[$0]?.images != nil && bundled.limits?[$0]?.contextWindow != nil })
+
+        let live = await ProviderModels.signInListing(.workBuddyAI, credentials: oauth) { _, _ in [Self.liveReasoner, Self.liveReasoner, Self.livePlain] }
+        #expect(live.models == ["deep-model", "minimax-m3"])
+        #expect(live.reasoningEfforts == ["deep-model": [.off, .low, .high, .max], "minimax-m3": []])
+        #expect(live.limits?["deep-model"]?.images == true && live.limits?["minimax-m3"]?.images == false)
+    }
+
+    private static let liveReasoner = Model(
+        id: "deep-model", api: "openai-completions", provider: "workbuddy-ai", reasoning: true, input: [.text, .image],
+        thinkingLevelMap: ["off": "none", "minimal": nil, "low": "low", "medium": nil, "high": "high", "xhigh": nil, "max": "max"],
+    )
+    private static let livePlain = Model(id: "minimax-m3", api: "openai-completions", provider: "workbuddy-ai")
+
+    @Test
+    func `a WorkBuddy session keeps the level its live list offers, and the bundled row when the list cannot be read`() async throws {
+        let storeID = AgentProvider.workBuddyAI.storeID, credentials = DeliveredCredentialSource([storeID: Self.key("session")])
+        let configuration = ProviderConfiguration.stored(storeID: storeID, model: "deep-model")
+        let reads = LockedBox(0)
+        let roster = WorkBuddyRoster { _, _ in
+            reads.withValue { $0 += 1 }
+            return [Self.liveReasoner]
+        }
+        for _ in 0 ..< 2 {
+            let model = try await ProviderResolver.resolve(configuration, credentials: credentials, roster: roster).model
+            #expect(clampThinkingLevel(model, .high) == .high && model.input.contains(.image))
+        }
+        #expect(reads.withValue { $0 } == 1 && roster.kept(for: storeID) == [Self.liveReasoner])
+
+        let unread = WorkBuddyRoster { _, _ in throw URLError(.timedOut) }
+        let bundled = try await ProviderResolver.resolve(configuration, credentials: credentials, roster: unread).model
+        #expect(bundled.id == "deep-model" && clampThinkingLevel(bundled, .high) == .off && unread.kept(for: storeID) == nil)
     }
 
     @Test(arguments: [AgentProvider.openAICompatible, .openAICompatibleEndpoint(2), .deepSeek])

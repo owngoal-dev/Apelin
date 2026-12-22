@@ -26,10 +26,12 @@ struct AgentSessionConfiguration: Sendable {
 }
 
 extension AgentModelLimits {
-    /// Applies user context window, max output, and reasoning overrides to `model` (#68, #91),
+    /// Applies user context window, max output, reasoning, and image overrides to `model` (#68, #91, #121),
     /// capping automatic output at a quarter of a custom window, sending explicit output limits on
     /// wires that omit automatic ones, and enabling `reasoning_effort` on OpenAI-completions hosts
-    /// where URL heuristics would otherwise suppress it.
+    /// where URL heuristics would otherwise suppress it. A model whose map rules out every level (Trae,
+    /// Raccoon) drops it once the user asks for levels, or each choice would clamp to off. Without
+    /// `.image` in its input, kwwk sends a line of text in place of each picture.
     func applied(to model: Model) -> Model {
         var model = model
         if let window = contextWindow {
@@ -51,12 +53,22 @@ extension AgentModelLimits {
                 compat.supportsReasoningEffort = true
                 model.compat = compat
             }
+            if reasoning, supportedThinkingLevels(model).allSatisfy({ $0 == .off }) {
+                model.thinkingLevelMap = nil
+            }
+        }
+        if let images, images != model.input.contains(.image) {
+            model.input = images ? model.input + [.image] : model.input.filter { $0 != .image }
         }
         return model
     }
 
     static func automatic(of model: Model) -> AgentModelLimits {
-        AgentModelLimits(contextWindow: model.contextWindow > 0 ? model.contextWindow : nil, maxOutputTokens: OutputTokenPolicy.automaticLimit(for: model))
+        AgentModelLimits(
+            contextWindow: model.contextWindow > 0 ? model.contextWindow : nil,
+            maxOutputTokens: OutputTokenPolicy.automaticLimit(for: model),
+            images: model.input.contains(.image),
+        )
     }
 }
 
