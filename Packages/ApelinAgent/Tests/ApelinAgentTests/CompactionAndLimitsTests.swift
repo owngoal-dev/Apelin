@@ -233,7 +233,7 @@ struct CompactionAndLimitsTests {
         let provider = ProviderConfiguration.registered(model), credentials = DeliveredCredentialSource()
         let session = try await home.session(provider: provider, modelLimits: AgentModelLimits(images: false), credentials: credentials)
         let png = try #require(Data(base64Encoded: Self.png))
-        try await session.prompt("Look", messageID: UUID(), files: [("dot.png", "image/png", png)])
+        try await session.prompt("Look", messageID: UUID(), files: [PromptFile(name: "dot.png", mimeType: "image/png", data: png)])
         await session.waitForIdle()
         try await session.configure(provider: provider, thinking: .off, credentials: credentials)
         try await Self.send(session, ["Look again"])
