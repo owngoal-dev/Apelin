@@ -12,4 +12,5 @@ struct ComposerAttachment: Identifiable, Hashable, Codable, Sendable {
     var data: Data
     var text: String?
     var isImage = false
+    var video: ComposerVideo?
 }

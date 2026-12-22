@@ -54,9 +54,9 @@ public enum AgentWorker {
                     } catch let error as ProviderResolutionError { throw AgentWorker.signInError(error) }
                     await state.modelChoice.set(provider: provider, model: prompt.model, reasoningEffort: prompt.reasoningEffort, serviceTier: prompt.serviceTier, modelLimits: prompt.modelLimits)
                 }
-                guard (prompt.attachments?.count ?? 0) <= 8 else { throw ApelinError(.badRequest, "invalid attachment descriptor") }
+                guard prompt.isWithinAttachmentLimits else { throw ApelinError(.badRequest, "invalid attachment descriptor") }
                 let limit = AgentSession.maximumAttachmentBytes
-                let files = try (prompt.attachments ?? []).map { attachment -> (name: String, mimeType: String, data: Data) in
+                let files = try (prompt.attachments ?? []).map { attachment -> PromptFile in
                     guard request.descriptors.indices.contains(attachment.descriptor.index) else { throw ApelinError(.badRequest, "invalid attachment descriptor") }
                     let descriptor = request.descriptors[attachment.descriptor.index]
                     var info = stat()
@@ -67,7 +67,7 @@ public enum AgentWorker {
                     try handle.seek(toOffset: 0)
                     let data = try handle.read(upToCount: limit + 1) ?? Data()
                     guard data.count <= limit else { throw ApelinError(.badRequest, "attachment too large") }
-                    return (attachment.name, attachment.mimeType, data)
+                    return PromptFile(name: attachment.name, mimeType: attachment.mimeType, data: data, video: attachment.video)
                 }
                 let sender: ConversationSender? = if let from = prompt.fromSessionID {
                     await AgentWorker.sender(from, context: context)

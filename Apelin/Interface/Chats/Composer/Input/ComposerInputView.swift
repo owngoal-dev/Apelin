@@ -56,6 +56,7 @@ class ComposerInputView: ComposerSectionView, UITextViewDelegate {
         textView.onSubmit = { [weak self] in self?.onSubmit?() }
         textView.onRecallLastMessage = { [weak self] in self?.onRecallLastMessage?() }
         textView.onImagePasted = { [weak self] in self?.onImport?(.image($0)) }
+        textView.onVideosPasted = { [weak self] in self?.onImport?(.drop($0)) }
         textView.onLargeTextPasted = { [weak self] in self?.onImport?(.text($0)) }
 
         let placeholder = String(localized: "Ask anything")
@@ -186,6 +187,7 @@ class ComposerInputView: ComposerSectionView, UITextViewDelegate {
         @objc dynamic var onSubmit: () -> Void = {}
         @objc dynamic var onRecallLastMessage: () -> Void = {}
         @objc dynamic var onImagePasted: (UIImage) -> Void = { _ in }
+        @objc dynamic var onVideosPasted: ([NSItemProvider]) -> Void = { _ in }
         @objc dynamic var onLargeTextPasted: (String) -> Void = { _ in }
 
         override var keyCommands: [UIKeyCommand]? {
@@ -210,6 +212,11 @@ class ComposerInputView: ComposerSectionView, UITextViewDelegate {
         override func paste(_ sender: Any?) {
             if let image = UIPasteboard.general.image {
                 onImagePasted(image)
+                return
+            }
+            let videos = UIPasteboard.general.itemProviders.filter(ComposerAttachmentImport.isVideo)
+            guard videos.isEmpty else {
+                onVideosPasted(videos)
                 return
             }
             if ComposerBehavior.pasteLargeTextContentAsFile, let text = UIPasteboard.general.string, text.count > ComposerBehavior.longPasteThreshold {

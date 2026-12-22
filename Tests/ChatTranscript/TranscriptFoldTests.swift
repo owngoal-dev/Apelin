@@ -45,6 +45,8 @@ private func checkPayloadReaders() {
         nil, .null, .string("x"), .number(1), .array([]), .object([:]), .array([att]), .array([att, att]),
         .array([att, jsonValue(#"{"path":"p","name":"n"}"#)]), .array([jsonValue(#"{"path":1,"name":"n","mimeType":"m"}"#)]),
         .array([jsonValue(#"{"path":"p","name":"n","mimeType":"m","extra":null}"#)]), .array([att, .null]),
+        .array([jsonValue(#"{"path":"p","name":"n","mimeType":"m","video":null}"#), jsonValue(#"{"path":"p","name":"n","mimeType":"m","video":{"id":"v","name":"clip.mov","duration":4,"time":1.5}}"#)]),
+        .array([att, jsonValue(#"{"path":"p","name":"n","mimeType":"m","video":{"name":"clip.mov"}}"#)]), .array([jsonValue(#"{"path":"p","name":"n","mimeType":"m","video":"v"}"#)]),
         .array([id]), .array([id, id]), .array([id, .string("not an id")]), .array([.number(3)]),
     ]
     for value in values {

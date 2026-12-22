@@ -67,7 +67,8 @@ chat-transcript)
     test_dir="Tests/ChatTranscript"
     rel_sources=(
         Apelin/Interface/Chats/ChatSummary.swift Apelin/Interface/Chats/ChatUnread.swift
-        Apelin/Interface/Chats/Composer/ComposerDraft.swift Apelin/Interface/Chats/Messages/ChatMessage.swift
+        Apelin/Interface/Chats/Composer/ComposerDraft.swift Apelin/Interface/Chats/Composer/ComposerVideo.swift
+        Apelin/Interface/Chats/Messages/ChatMessage.swift
         Apelin/Interface/Chats/Messages/ChatFailure.swift Apelin/Interface/Chats/Messages/ApprovalCardText.swift
         Apelin/Interface/Chats/Messages/ToolCallBanner.swift Apelin/Interface/Chats/Messages/ToolCallDetail.swift
         Apelin/Interface/Chats/Messages/TraceStep.swift Apelin/Interface/Chats/ChatTranscript.swift

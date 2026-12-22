@@ -466,10 +466,13 @@ final class ChatRuntime {
             try DataFolder.app.makeLevels(to: staging)
         }
         defer { try? FileManager.default.removeItem(at: staging) }
-        for file in draft.attachments {
-            guard descriptors.count < 8, file.data.count <= ComposerBehavior.maxAttachmentBytes else {
-                throw ApelinError(.badRequest, String(localized: "Send up to 8 files, each no larger than 32 MB."))
-            }
+        guard draft.attachments.count <= AgentPromptRequest.maximumAttachments,
+              draft.attachments.allSatisfy({ $0.data.count <= ComposerBehavior.maxAttachmentBytes })
+        else {
+            throw ApelinError(.badRequest, String(localized: "Send up to 8 files, each no larger than 32 MB."))
+        }
+        for part in ComposerAttachment.wireParts(of: draft.attachments) {
+            let file = part.file
             let url = staging.appendingPathComponent(file.id.uuidString)
             try file.data.write(to: url, options: .atomic)
             let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
@@ -477,7 +480,7 @@ final class ChatRuntime {
             let mime = file.isImage
                 ? (file.data.starts(with: [0x89, 0x50, 0x4E, 0x47]) ? "image/png" : "image/jpeg")
                 : (UTType(filenameExtension: (file.name as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream")
-            inputs.append(AgentInputAttachment(descriptor: DescriptorSlot(index: descriptors.count), name: file.name, mimeType: mime))
+            inputs.append(AgentInputAttachment(descriptor: DescriptorSlot(index: descriptors.count), name: file.name, mimeType: mime, video: part.video))
             descriptors.append(OwnedDescriptor(adopting: fd))
         }
         let s = ComposerModelSelection.current
@@ -675,10 +678,11 @@ final class ChatRuntime {
         for (draft, event) in echoed {
             // persisted-read: one event's field, nothing written back from it
             let saved = (try? event.payload?["attachments"]?.decode([AgentAttachment].self)) ?? []
-            guard saved.count == draft.attachments.count else { continue }
-            zip(saved, draft.attachments).forEach {
+            let sent = ComposerAttachment.wireParts(of: draft.attachments)
+            guard saved.count == sent.count else { continue }
+            zip(saved, sent).forEach {
                 if let path = attachmentPath($0, in: id) {
-                    attachmentCache[path] = $1
+                    attachmentCache[path] = $1.file
                 }
             }
         }
