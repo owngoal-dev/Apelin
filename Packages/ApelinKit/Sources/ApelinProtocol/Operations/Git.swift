@@ -31,6 +31,59 @@ public struct GitStatusResponse: Codable, Sendable, Equatable {
     }
 }
 
+public struct GitBranchListRequest: OperationRequest {
+    public typealias Response = GitBranchListResponse
+    public static let operation = AppOperation.gitBranchList
+    public var projectID: String
+    public init(projectID: String) {
+        self.projectID = projectID
+    }
+}
+
+public struct GitBranchListResponse: Codable, Sendable, Equatable {
+    public struct Remote: Codable, Sendable, Equatable {
+        public var name: String
+        public var branches: [String]
+        public init(name: String, branches: [String]) {
+            self.name = name; self.branches = branches
+        }
+    }
+
+    /// As in `GitStatusResponse`: nil when HEAD is detached, and the name even before its first commit.
+    public var branch: String?
+    public var head: String?
+    public var branches: [String]
+    /// What the last fetch of each remote brought.
+    public var remotes: [Remote]
+
+    public init(branch: String? = nil, head: String? = nil, branches: [String] = [], remotes: [Remote] = []) {
+        self.branch = branch; self.head = head; self.branches = branches; self.remotes = remotes
+    }
+}
+
+/// Checks out a branch without overwriting anything uncommitted: the local `branch`; with `remote`, the
+/// local branch that follows the remote's, made when missing; with `create`, a new branch at HEAD.
+public struct GitBranchSwitchRequest: OperationRequest {
+    public typealias Response = GitBranchSwitchResponse
+    public static let operation = AppOperation.gitBranchSwitch
+    public var projectID: String
+    public var branch: String
+    public var remote: String?
+    public var create: Bool?
+
+    public init(projectID: String, branch: String, remote: String? = nil, create: Bool? = nil) {
+        self.projectID = projectID; self.branch = branch; self.remote = remote; self.create = create
+    }
+}
+
+public struct GitBranchSwitchResponse: Codable, Sendable, Equatable {
+    public var branch: String
+    public var head: String?
+    public init(branch: String, head: String? = nil) {
+        self.branch = branch; self.head = head
+    }
+}
+
 public struct GitDiffRequest: OperationRequest {
     public typealias Response = GitDiffResponse
     public static let operation = AppOperation.gitDiff
@@ -178,6 +231,7 @@ public extension ApelinError.Reason {
     static let remoteChanged = Self(rawValue: "remoteChanged")
     static let localChanged = Self(rawValue: "localChanged")
     static let headChanged = Self(rawValue: "headChanged")
+    static let uncommittedChanges = Self(rawValue: "uncommittedChanges")
 }
 
 public struct GitCredentialSummary: Codable, Sendable, Equatable, Hashable {
@@ -828,6 +882,14 @@ public struct GitResetToRemoteRequest: OperationRequest {
 public extension ApelinService {
     func gitStatus(projectID: String) async throws -> GitStatusResponse {
         try await send(GitStatusRequest(projectID: projectID))
+    }
+
+    func gitBranches(projectID: String) async throws -> GitBranchListResponse {
+        try await send(GitBranchListRequest(projectID: projectID))
+    }
+
+    func gitSwitchBranch(_ request: GitBranchSwitchRequest) async throws -> GitBranchSwitchResponse {
+        try await send(request)
     }
 
     func gitDiff(projectID: String, path: String? = nil, staged: Bool = false) async throws -> GitDiffResponse {

@@ -584,6 +584,7 @@ public struct GitService: Sendable {
         case .remoteChanged: (.conflict, .remoteChanged)
         case .localChanged: (.conflict, .localChanged)
         case .headChanged: (.conflict, .headChanged)
+        case .uncommitted: (.conflict, .uncommittedChanges)
         case .authenticationFailed: (.denied, .authenticationRequired)
         case .failed: (.internal, nil)
         }

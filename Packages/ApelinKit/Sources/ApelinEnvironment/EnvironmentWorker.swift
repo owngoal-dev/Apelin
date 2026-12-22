@@ -87,6 +87,8 @@ public final class EnvironmentWorker: @unchecked Sendable {
         case .gitUnstage: await WorkerMain.serve(GitUnstageRequest.self, request) { [self] in try git.unstage($0) }
         case .gitCommit: await WorkerMain.serve(GitCommitRequest.self, request) { [self] in try git.commit($0) }
         case .gitInit: await WorkerMain.serve(GitInitRequest.self, request) { [self] in try git.initialize($0) }
+        case .gitBranchList: await WorkerMain.serve(GitBranchListRequest.self, request) { [self] in try git.branches($0) }
+        case .gitBranchSwitch: await WorkerMain.serve(GitBranchSwitchRequest.self, request) { [self] in try git.switchBranch($0) }
         case .gitRemoteList: await WorkerMain.serve(GitRemoteListRequest.self, request) { [self] in try git.remotes($0) }
         case .gitRemoteSet: await WorkerMain.serve(GitRemoteSetRequest.self, request) { [self] in try git.setRemote($0) }
         case .gitRemoteRemove: await WorkerMain.serve(GitRemoteRemoveRequest.self, request) { [self] in try git.removeRemote($0) }

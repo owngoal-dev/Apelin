@@ -46,6 +46,8 @@ app-harness)
         Apelin/Interface/Chats/Messages/MessageImageLayout.swift
         Apelin/Interface/Chats/Messages/TokenClimb.swift
         Apelin/Interface/Chats/Composer/ComposerDropPolicy.swift
+        Apelin/Interface/Chats/Composer/BranchMenuTree.swift
+        Apelin/Interface/Chats/Composer/Sections/ComposerBarWidths.swift
         Apelin/Interface/Settings/Git/GitHubDeviceFlow.swift
         Apelin/Interface/Settings/Logs/JournalFiles.swift
         Apelin/Interface/Settings/Logs/JournalLines.swift

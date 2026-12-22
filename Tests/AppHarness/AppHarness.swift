@@ -7,6 +7,8 @@ enum AppHarness {
         runRoothideRootTests()
         runMessageImageLayoutTests()
         runTokenClimbTests()
+        runBranchMenuTreeTests()
+        runComposerBarWidthsTests()
         try await runComposerDropTests()
         runDeviceOwnerCheckTests()
         runOnboardingTests()
@@ -15,6 +17,6 @@ enum AppHarness {
         try runApelinLinkTests()
         try await runGitHubDeviceFlowTests()
         try await runGitHubSkillsTests()
-        print("ok: AppHarness (11 suites)")
+        print("ok: AppHarness (13 suites)")
     }
 }
