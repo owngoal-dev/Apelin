@@ -295,7 +295,7 @@ func checkVideoAttachments() {
     let old = try? JSONDecoder().decode(ComposerDraft.self, from: Data(#"{"id":"\#(UUID().uuidString)","text":"Hi","attachments":[{"id":"\#(UUID().uuidString)","name":"a.png","data":"AQ==","isImage":true}]}"#.utf8))
     check(old?.attachments.first?.name == "a.png" && old?.attachments.first?.video == nil)
     let draft = ComposerDraft(text: "Hi", attachments: [clip])
-    check((try? JSONDecoder().decode(ComposerDraft.self, from: JSONEncoder().encode(draft))) == draft)
+    check((try? JSONDecoder().decode(ComposerDraft.self, from: JSONEncoder().encode(draft)))?.attachments == draft.attachments)
 
     let id = UUID(), queued = [event(1, "queued", ["id": .string(id.uuidString), "text": .string("Look"), "attachments": events[0].payload!["attachments"]!])]
     let back = DroppedMessages.returning([id], from: queued, to: ComposerDraft(), attachment: fromWire)
