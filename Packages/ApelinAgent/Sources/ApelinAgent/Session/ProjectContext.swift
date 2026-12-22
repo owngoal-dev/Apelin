@@ -167,6 +167,16 @@ enum ProjectContext {
             : "a repository; git_status has its state."
     }
 
+    /// What `.git/HEAD` names, for `PromptState`; nil when the project is not a repository.
+    static func checkedOut(_ root: String) -> String? {
+        var metadata = stat()
+        guard lstat(root + "/.git", &metadata) == 0, metadata.st_mode & S_IFMT == S_IFDIR,
+              let head = read(root + "/.git/HEAD", limit: 4096)?.trimmingCharacters(in: .whitespacesAndNewlines), !head.isEmpty
+        else { return nil }
+        let prefix = "ref: refs/heads/"
+        return head.hasPrefix(prefix) ? "on branch \(ProjectTree.printable(String(head.dropFirst(prefix.count))))" : "on a detached HEAD"
+    }
+
     private static func manifest(in root: ScopedRoot) -> JSONValue? {
         (try? root.resolveExisting(ProjectBuildSystem.manifestFile)).flatMap { HostClient.boundedJSON(URL(fileURLWithPath: $0), limit: maximumManifestBytes) }
     }

@@ -72,6 +72,7 @@ enum Dispatcher {
         case .toolchainStatus, .toolchainCatalog, .toolchainSetDefault, .sdkList, .sdkRemove, .transferInspect,
              .distributionRepositoryList, .distributionRepositoryUnlink, .feedbackRead, .feedbackStarState, .feedbackStar,
              .gitStatus, .gitDiff, .gitStage, .gitUnstage, .gitCommit, .gitInit, .gitRemoteList, .gitRemoteSet, .gitRemoteRemove,
+             .gitBranchList, .gitBranchSwitch,
              .gitSettings, .gitAuthorSet, .gitCredentialSet, .gitCredentialRemove, .gitWorkflowList, .gitWorkflowRunList:
             return await host.forward(request, to: .environment)
         case .toolchainSetup, .toolchainRemove, .sdkImport:

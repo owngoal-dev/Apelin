@@ -280,6 +280,24 @@ struct SessionPromptBehaviorTests {
         #expect(after.changes(since: before) == ["the user's instructions for all conversations are now:\n" + most, "the user's instructions for this project are now:\n" + most, "environment: changed; apelin_toolchain_list and apelin_sdk_list answer it."])
     }
 
+    @Test func `a branch switched between messages is told once, and a new repository is not`() throws {
+        let home = try TemporaryHome()
+        defer { home.remove() }
+        func state() -> PromptState {
+            PromptState(instructions: nil, skills: [], memory: [], environment: "", buildSystem: .apelin, checkedOut: ProjectContext.checkedOut(home.projectURL.path))
+        }
+        let none = state()
+        #expect(none.checkedOut == nil)
+        try home.write(".git/HEAD", "ref: refs/heads/main\n")
+        let main = state()
+        #expect(main.checkedOut == "on branch main" && main.changes(since: none).isEmpty && main.changes(since: main).isEmpty)
+        try home.write(".git/HEAD", "ref: refs/heads/feature/login\n")
+        let login = state()
+        #expect(login.changes(since: main) == ["git: the project is on branch feature/login now, no longer on branch main, so its files may differ from what you read before."])
+        try home.write(".git/HEAD", String(repeating: "a", count: 40) + "\n")
+        #expect(state().checkedOut == "on a detached HEAD")
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func `output tally throttles estimates, reconciles provider counts, drops abandoned attempts, and resets per run`() async throws {
         var tally = OutputTally()
