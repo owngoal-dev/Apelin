@@ -113,7 +113,7 @@ extension GitRepository {
 
     // MARK: Helpers
 
-    private func untrackedFilesReplaced(by commit: git_oid) throws -> [String] {
+    func untrackedFilesReplaced(by commit: git_oid) throws -> [String] {
         let tracked: Set<String> = try withIndex { index in
             Set((0 ..< git_index_entrycount(index)).compactMap {
                 git_index_get_byindex(index, $0).map { String(cString: $0.pointee.path) }
@@ -138,7 +138,7 @@ extension GitRepository {
         return replaced.sorted()
     }
 
-    private func treeFiles(of commit: git_oid) throws -> [String] {
+    func treeFiles(of commit: git_oid) throws -> [String] {
         try withCommit(commit) { object in
             try withTree(of: object) { tree in
                 var paths: [String] = []
