@@ -168,6 +168,9 @@ final class ChatBranchPicker {
 
     private static func explanation(of error: Error) -> String {
         guard (error as? ApelinError)?.reason == .uncommittedChanges else { return error.readableMessage }
-        return String(localized: "Some files have changes that the other branch would overwrite. Ask your agent to commit or discard them, then try again.") + "\n\n" + error.readableMessage
+        // The worker's sentence is in English and ends with the files, which are all that is left to say.
+        let message = error.readableMessage
+        let files = message.range(of: ": ", options: .backwards).map { String(message[$0.upperBound...]) } ?? message
+        return String(localized: "Some files have changes that the other branch would overwrite. Ask your agent to commit or discard them, then try again.") + "\n\n" + files
     }
 }
