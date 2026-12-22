@@ -470,16 +470,18 @@ struct SessionPromptBehaviorTests {
             }.first
             #expect(saved?.map(\.video?.time) == [nil, 0.5, 1.5] && saved?.allSatisfy { $0.video?.id == "cat" && $0.video?.name == "cat.mov" } == true)
             #expect(try saved?.map { try String(decoding: Data(contentsOf: home.projectURL.appendingPathComponent($0.path)), as: UTF8.self) } == ["cat", "cat0", "cat1"])
-            let last = try #require(seen.withValue { $0 }.first?.last)
-            guard case let .user(message) = last else { Issue.record("the video did not arrive as a user message"); return }
-            #expect(message.content.count(where: {
-                if case .image = $0 {
-                    true
+            // The loop declares the tools in a system message after the user's.
+            let sent = try #require(seen.withValue { $0 }.first?.last { Self.userText($0) != nil })
+            guard case let .user(message) = sent else { return }
+            let images = message.content.compactMap {
+                if case let .image(image) = $0 {
+                    image.data
                 } else {
-                    false
+                    nil
                 }
-            }) == 2)
-            let text = try #require(Self.userText(last))
+            }
+            #expect(images == ["cat0", "cat1"].map { Data($0.utf8).base64EncodedString() })
+            let text = try #require(Self.userText(sent))
             #expect(text.contains("cat.mov: Attachments/") && text.contains("cat.mov is a video of 8.0 s. Its frames at 0.5 s, 1.5 s are attached here as images, in that order."))
             await session.close()
         }
