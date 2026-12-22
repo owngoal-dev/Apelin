@@ -389,6 +389,24 @@ final class ProtocolDomainRuleTests: XCTestCase {
         }
     }
 
+    func testAgentModelLimitsImages() throws {
+        for limits in [AgentModelLimits(images: true), AgentModelLimits(images: false)] {
+            XCTAssertFalse(limits.isAutomatic)
+            XCTAssertEqual(limits.problems(), [])
+            XCTAssertEqual(limits.warnings(), [])
+            XCTAssertEqual(limits.sanitized, limits)
+            var broken = limits
+            broken.contextWindow = 10
+            XCTAssertEqual(broken.sanitized, limits)
+            XCTAssertEqual(try JSONDecoder().decode(AgentModelLimits.self, from: JSONEncoder().encode(limits)), limits)
+            let prompt = try JSONEncoder().encode(AgentPromptRequest(sessionID: "s", text: "hi", modelLimits: limits))
+            XCTAssertEqual(try JSONDecoder().decode(AgentPromptRequest.self, from: prompt).modelLimits, limits)
+        }
+        XCTAssertNil(try JSONDecoder().decode(AgentModelLimits.self, from: Data(#"{"contextWindow":20000,"reasoning":true}"#.utf8)).images)
+        XCTAssertFalse(try String(decoding: JSONEncoder().encode(AgentModelLimits(reasoning: true)), as: UTF8.self).contains("images"))
+        XCTAssertNil(try JSONDecoder().decode(AgentModelListResponse.self, from: Data(#"{"models":["a"]}"#.utf8)).reasoningEfforts)
+    }
+
     func testAgentToolNames() throws {
         let rule = try NSRegularExpression(pattern: "^[a-z][a-z0-9]*(_[a-z0-9]+)*$")
         for tool in AgentToolName.allCases {

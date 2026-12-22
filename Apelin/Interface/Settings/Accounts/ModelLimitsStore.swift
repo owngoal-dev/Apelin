@@ -1,13 +1,14 @@
 import ApelinProtocol
 import Foundation
 
-/// Per-model context window, max output, and reasoning overrides for API-key accounts (#68, #91).
+/// Per-model context window, max output, reasoning, and image overrides (#68, #91, #121).
 enum ModelLimitsStore {
     static let didChangeNotification = Notification.Name("wiki.qaq.apelin.modelLimitsDidChange")
 
     private static let contextWindowKey = "contextWindow"
     private static let maxOutputKey = "maxOutputTokens"
     private static let reasoningKey = "reasoning"
+    private static let imagesKey = "images"
     private static func key(_ provider: AgentProvider) -> String {
         "modelLimits.\(provider.rawValue)"
     }
@@ -18,6 +19,7 @@ enum ModelLimitsStore {
             contextWindow: entry[contextWindowKey] as? Int,
             maxOutputTokens: entry[maxOutputKey] as? Int,
             reasoning: entry[reasoningKey] as? Bool,
+            images: entry[imagesKey] as? Bool,
         )
         return limits.isAutomatic ? nil : limits
     }
@@ -37,6 +39,9 @@ enum ModelLimitsStore {
             }
             if let reasoning = limits.reasoning {
                 entry[reasoningKey] = reasoning
+            }
+            if let images = limits.images {
+                entry[imagesKey] = images
             }
             entries[model] = entry
         } else {

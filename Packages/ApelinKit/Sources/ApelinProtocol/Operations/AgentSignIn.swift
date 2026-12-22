@@ -99,8 +99,11 @@ public struct AgentModelListRequest: OperationRequest {
 public struct AgentModelListResponse: Codable, Sendable {
     public var models: [String]
     public var limits: [String: AgentModelLimits]?
-    public init(models: [String], limits: [String: AgentModelLimits]? = nil) {
-        self.models = models; self.limits = limits
+    /// The levels of each model in a roster read live from the account, empty for a model that offers none;
+    /// nil when `models` is the bundled list or an API key's.
+    public var reasoningEfforts: [String: [AgentReasoningEffort]]?
+    public init(models: [String], limits: [String: AgentModelLimits]? = nil, reasoningEfforts: [String: [AgentReasoningEffort]]? = nil) {
+        self.models = models; self.limits = limits; self.reasoningEfforts = reasoningEfforts
     }
 }
 

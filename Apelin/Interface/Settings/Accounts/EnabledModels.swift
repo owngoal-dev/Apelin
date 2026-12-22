@@ -26,6 +26,7 @@ enum EnabledModels {
         defaults.removeObject(forKey: "enabledModels.\(name)")
         defaults.removeObject(forKey: "customModels.\(name)")
         defaults.removeObject(forKey: "hiddenModels.\(name)")
+        LiveModelLevels.remove(forName: name, in: defaults)
         ModelLimitsStore.remove(forName: name, in: defaults)
     }
 

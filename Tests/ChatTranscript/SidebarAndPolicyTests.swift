@@ -309,8 +309,41 @@ func checkAppPolicies() throws {
     check(ComposerModelSelection.selection(of: "my-reasoner", in: compatAccount, in: limitsDefaults).supportedEfforts == [.off, .low, .medium, .high])
     check(ComposerModelSelection.selection(of: "plain-model", in: compatAccount, in: limitsDefaults).supportedEfforts == [])
     check(ComposerModelSelection.selection(of: "gpt-5.4", in: openAIAccount, in: limitsDefaults).supportedEfforts == [])
-    check(ComposerModelSelection.supportedEfforts(for: "gpt-5.4", in: openAIAccount, limits: nil) == [.low, .high])
+    check(ComposerModelSelection.supportedEfforts(for: "gpt-5.4", in: openAIAccount, limits: nil) == [.off, .low, .medium, .high, .xhigh])
     check(ComposerModelSelection.supportedEfforts(for: "o-custom", in: openAIAccount, limits: AgentModelLimits(reasoning: true)) == [.off, .low, .medium, .high])
+
+    // Models whose levels miss low, high and max still get a picker (#121).
+    let levelsAccount = AgentAccount(
+        provider: .openRouter, method: .apiKey, signedIn: true, models: ["wide", "fixed", "unsaid"], usesAPIKey: true,
+        reasoningEfforts: ["wide": [.off, .medium, .xhigh], "fixed": [.off], "unsaid": [.off, .minimal, .low, .medium, .high]],
+    )
+    check(ComposerModelSelection.catalogEfforts(for: "wide", in: levelsAccount, in: limitsDefaults) == [.off, .medium, .xhigh])
+    check(ComposerModelSelection.catalogEfforts(for: "fixed", in: levelsAccount, in: limitsDefaults) == [])
+    check(ComposerModelSelection.catalogEfforts(for: "unsaid", in: levelsAccount, in: limitsDefaults) == [.off, .low, .medium, .high])
+
+    let preferredEffort = ComposerModelPreferences.effort
+    ComposerModelPreferences.effort = nil
+    check(ComposerModelSelection.selection(of: "wide", in: levelsAccount, in: limitsDefaults).effort == .medium)
+    ComposerModelPreferences.effort = preferredEffort
+
+    // Levels read live from a sign-in win over the bundled ones, also for a model already chosen.
+    let gateAccount = AgentAccount(provider: .workBuddyAI, method: .browser, signedIn: true, models: ["deep-model", "glm-5.3"], reasoningEfforts: ["glm-5.3": [.low, .high, .max]])
+    let chosen = ComposerModelSelection.selection(of: "deep-model", in: gateAccount, in: limitsDefaults)
+    check(chosen.supportedEfforts == [] && LiveModelLevels.needsReading(for: .workBuddyAI, in: limitsDefaults) && !LiveModelLevels.needsReading(for: .openAI, in: limitsDefaults))
+    LiveModelLevels.save(["deep-model": [.off, .high], "glm-5.3": []], for: .workBuddyAI, in: limitsDefaults)
+    check(notifications == 3 && !LiveModelLevels.needsReading(for: .workBuddyAI, in: limitsDefaults))
+    LiveModelLevels.save(["deep-model": [.off, .high], "glm-5.3": []], for: .workBuddyAI, in: limitsDefaults)
+    check(notifications == 3)
+    let refreshed = ComposerModelSelection.selection(of: "deep-model", in: gateAccount, in: limitsDefaults)
+    check(refreshed != chosen && refreshed.supportedEfforts == [.off, .high])
+    check(ComposerModelSelection.selection(of: "glm-5.3", in: gateAccount, in: limitsDefaults).supportedEfforts == [])
+    LiveModelLevels.remove(forName: AgentProvider.workBuddyAI.rawValue, in: limitsDefaults)
+    check(ComposerModelSelection.selection(of: "deep-model", in: gateAccount, in: limitsDefaults) == chosen)
+
+    ModelLimitsStore.save(AgentModelLimits(images: false), for: .deepSeek, model: "deepseek-flash", in: limitsDefaults)
+    check(ModelLimitsStore.limits(for: .deepSeek, model: "deepseek-flash", in: limitsDefaults) == AgentModelLimits(images: false))
+    ModelLimitsStore.remove(forName: AgentProvider.deepSeek.rawValue, in: limitsDefaults)
+    notifications = 2
 
     ModelLimitsStore.save(AgentModelLimits(), for: .openAICompatible, model: "my-reasoner", in: limitsDefaults)
     check(ModelLimitsStore.limits(for: .openAICompatible, model: "my-reasoner", in: limitsDefaults) == nil)
