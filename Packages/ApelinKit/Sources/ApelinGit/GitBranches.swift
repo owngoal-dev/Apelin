@@ -71,6 +71,9 @@ public extension GitRepository {
     /// to follow the remote's when there is none. `settling` answers for root files by name.
     func switchBranch(to branch: String, remote: String? = nil, settling: (GitSwitchPlan) throws -> [String: GitSettlement] = { _ in [:] }) throws -> GitHead {
         try Self.checkBranchName(branch)
+        if let remote {
+            try withRemote(remote) { _ in }
+        }
         let current = head()
         if current.branch == branch, remote == nil || current.commit != nil {
             try checkFollows(branch, remote)
@@ -143,7 +146,6 @@ private extension GitRepository {
             return GitSwitchPlan(branch: branch, commit: commit, head: head)
         }
         guard let remote else { throw GitError(.notFound, "no branch \(branch)") }
-        try withRemote(remote) { _ in }
         guard let target = refOID("refs/remotes/\(remote)/\(branch)") else {
             throw GitError(.notFound, "\(remote) has no branch \(branch): fetch it first")
         }
