@@ -401,6 +401,72 @@ struct SessionPromptBehaviorTests {
         }
     }
 
+    private static func video(_ id: String, frames: Int = 8, file: Bool = true) -> [PromptFile] {
+        func part(_ time: Double?) -> AgentVideoPart {
+            AgentVideoPart(id: id, name: id + ".mov", duration: 8, time: time)
+        }
+        let whole = file ? [PromptFile(name: id + ".mov", mimeType: "video/quicktime", data: Data(id.utf8), video: part(nil))] : []
+        return whole + (0 ..< frames).map { PromptFile(name: "\(id) at \($0).jpg", mimeType: "image/jpeg", data: Data("\(id)\($0)".utf8), video: part(Double($0) + 0.5)) }
+    }
+
+    @Test
+    func `video frames are thinned evenly to the provider's image budget and described`() throws {
+        func shown(_ images: PromptImages) -> [String] {
+            images.images.map { String(decoding: Data(base64Encoded: $0.data) ?? Data(), as: UTF8.self) }
+        }
+        let picture = PromptFile(name: "a.png", mimeType: "image/png", data: Data("picture".utf8))
+        let roomy = PromptImages([picture] + Self.video("one"), limit: 90)
+        #expect(shown(roomy) == ["picture"] + (0 ..< 8).map { "one\($0)" })
+        #expect(roomy.note == "one.mov is a video of 8.0 s. Its frames at 0.5 s, 1.5 s, 2.5 s, 3.5 s, 4.5 s, 5.5 s, 6.5 s, 7.5 s are attached here as images, in that order.")
+
+        let tight = PromptImages(Self.video("one") + [picture] + Self.video("two", file: false), limit: 5)
+        #expect(shown(tight) == ["one2", "one6", "picture", "two2", "two6"])
+        let lines = try #require(tight.note).components(separatedBy: "\n")
+        #expect(lines.count == 2 && lines[0].contains("Its frames at 2.5 s, 6.5 s are attached") && lines[0].contains("Its other frames, at 0.5 s, 1.5 s, 3.5 s") && !lines[0].contains("too large") && lines[1].hasSuffix("The video file itself was too large to attach."))
+
+        let full = PromptImages(Array(repeating: picture, count: 5) + Self.video("one", frames: 1), limit: 5)
+        #expect(shown(full).count == 5 && full.note?.contains("Its frames, at 0.5 s, are only in the workspace; file_read shows them.") == true)
+        let plain = PromptImages([picture, PromptFile(name: "n.md", mimeType: "text/markdown", data: Data())], limit: 0)
+        #expect(plain.images.count == 1 && plain.note == nil)
+
+        func model(_ provider: String) -> Model {
+            Model(id: "m", api: "openai-completions", provider: provider, baseURL: "https://example.com", contextWindow: 1000, maxTokens: 100)
+        }
+        #expect(PromptImages.limit(for: model("anthropic")) == 90 && PromptImages.limit(for: model("some-relay")) == 5)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `a video and its frames are saved with their part and reach the model as images`() async throws {
+        try await Self.withFaux { home, faux in
+            let seen = LockedBox<[[Message]]>([])
+            faux.setResponses([Self.captureMessages(seen, "A cat.")])
+            let session = try await home.session(provider: .registered(faux.getModel()), mode: .confirm)
+            try await session.prompt("What is this?", messageID: UUID(), files: Self.video("cat", frames: 2))
+            await session.waitForIdle()
+            let saved = try await session.log.records(afterSeq: 0).compactMap { record -> [ApelinProtocol.AgentAttachment]? in
+                if case let .userMessage(_, _, files) = record.event {
+                    files
+                } else {
+                    nil
+                }
+            }.first
+            #expect(saved?.map(\.video?.time) == [nil, 0.5, 1.5] && saved?.allSatisfy { $0.video?.id == "cat" && $0.video?.name == "cat.mov" } == true)
+            #expect(try saved?.map { try String(decoding: Data(contentsOf: home.projectURL.appendingPathComponent($0.path)), as: UTF8.self) } == ["cat", "cat0", "cat1"])
+            let last = try #require(seen.withValue { $0 }.first?.last)
+            guard case let .user(message) = last else { Issue.record("the video did not arrive as a user message"); return }
+            #expect(message.content.count(where: {
+                if case .image = $0 {
+                    true
+                } else {
+                    false
+                }
+            }) == 2)
+            let text = try #require(Self.userText(last))
+            #expect(text.contains("cat.mov: Attachments/") && text.contains("cat.mov is a video of 8.0 s. Its frames at 0.5 s, 1.5 s are attached here as images, in that order."))
+            await session.close()
+        }
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func `attachments persist and deduplicate, tool images save, temporary chats stay confined, and service tiers apply per turn`() async throws {
         try await Self.withFaux { home, faux in
@@ -409,9 +475,9 @@ struct SessionPromptBehaviorTests {
             let session = try await home.session(id: sid, provider: .registered(faux.getModel()), mode: .confirm)
             let id = UUID()
             let data = Data("# Shared notes\nHello from a file.".utf8)
-            try await session.prompt("Read this", messageID: id, files: [("../notes.md", "text/markdown", data)])
+            try await session.prompt("Read this", messageID: id, files: [PromptFile(name: "../notes.md", mimeType: "text/markdown", data: data)])
             await session.waitForIdle()
-            try await session.prompt("Read this", messageID: id, files: [("../notes.md", "text/markdown", data)])
+            try await session.prompt("Read this", messageID: id, files: [PromptFile(name: "../notes.md", mimeType: "text/markdown", data: data)])
             let messages = try await session.log.records(afterSeq: 0).compactMap { record -> [ApelinProtocol.AgentAttachment]? in
                 if case let .userMessage(messageID, _, files) = record.event, messageID == id {
                     files

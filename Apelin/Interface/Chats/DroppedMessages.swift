@@ -19,8 +19,8 @@ enum DroppedMessages {
         for event in events where event.kind == "queued" {
             guard let id = ChatTranscript.userMessageID(of: event), remaining.remove(id) != nil else { continue }
             let saved = ChatTranscript.attachments(in: event.payload?["attachments"])
-            let files = saved.compactMap(attachment)
-            leftOut += saved.count - files.count
+            let files = ComposerAttachment.merging(saved, read: attachment)
+            leftOut += AgentPromptRequest.attachmentCount(saved.map(\.video)) - files.count
             parts.append(ComposerDraft(text: event.payload?["text"]?.stringValue ?? "", attachments: files))
         }
         guard !parts.isEmpty else { return nil }

@@ -14,8 +14,8 @@ enum ComposerImportAction {
 final class ComposerAttachmentImport: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate,
     PHPickerViewControllerDelegate, UIDocumentPickerDelegate
 {
-    @objc private dynamic weak var presenter: UIViewController?
-    private let receive: (ComposerAttachment) -> Void
+    @objc dynamic weak var presenter: UIViewController?
+    let receive: (ComposerAttachment) -> Void
 
     init(presenter: UIViewController, receive: @escaping (ComposerAttachment) -> Void) {
         self.presenter = presenter
@@ -50,14 +50,15 @@ final class ComposerAttachmentImport: NSObject, UIImagePickerControllerDelegate,
     @objc dynamic func photos() {
         var configuration = PHPickerConfiguration()
         configuration.selectionLimit = 4
-        configuration.filter = .images
+        configuration.filter = .any(of: [.images, .videos])
+        configuration.preferredAssetRepresentationMode = .current
         let picker = PHPickerViewController(configuration: configuration)
         picker.delegate = self
         presenter?.present(picker, animated: true)
     }
 
     @objc dynamic func files() {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .image, .text, .pdf, .audio])
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .image, .movie, .text, .pdf, .audio])
         picker.allowsMultipleSelection = true
         picker.delegate = self
         presenter?.present(picker, animated: true)
@@ -76,8 +77,10 @@ final class ComposerAttachmentImport: NSObject, UIImagePickerControllerDelegate,
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
-        for result in results {
-            result.itemProvider.loadObject(ofClass: UIImage.self) { [self] reading, _ in
+        let providers = results.map(\.itemProvider)
+        importVideos(providers.filter(Self.isVideo).map(VideoSource.provider))
+        for provider in providers where !Self.isVideo(provider) {
+            provider.loadObject(ofClass: UIImage.self) { [self] reading, _ in
                 guard let image = reading as? UIImage else { return }
                 Task { @MainActor in importImage(image) }
             }
@@ -85,8 +88,9 @@ final class ComposerAttachmentImport: NSObject, UIImagePickerControllerDelegate,
     }
 
     @objc dynamic func documentPicker(_: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        importVideos(urls.filter(Self.isVideo).map(VideoSource.file))
         Task { @MainActor [self] in
-            for url in urls {
+            for url in urls where !Self.isVideo(url) {
                 await deliver(Task.detached(priority: .userInitiated) {
                     Result { try Self.readAttachment(at: url, name: url.lastPathComponent, securityScoped: true) }
                 }.value)
@@ -95,7 +99,8 @@ final class ComposerAttachmentImport: NSObject, UIImagePickerControllerDelegate,
     }
 
     @objc dynamic func drop(_ providers: [NSItemProvider]) {
-        for provider in providers {
+        importVideos(providers.filter(Self.isVideo).map(VideoSource.provider))
+        for provider in providers where !Self.isVideo(provider) {
             provider.loadFileRepresentation(forTypeIdentifier: UTType.item.identifier) { [self] url, error in
                 let result = Result { () throws -> ComposerAttachment in
                     guard let url else { throw error ?? ApelinError(.badRequest, String(localized: "The dropped item could not be read.")) }
@@ -159,6 +164,8 @@ final class ComposerAttachmentImport: NSObject, UIImagePickerControllerDelegate,
     @objc dynamic func paste() {
         if let image = UIPasteboard.general.image {
             importImage(image)
+        } else if case let videos = UIPasteboard.general.itemProviders.filter(Self.isVideo), !videos.isEmpty {
+            drop(videos)
         } else if let text = UIPasteboard.general.string {
             importText(text)
         }
