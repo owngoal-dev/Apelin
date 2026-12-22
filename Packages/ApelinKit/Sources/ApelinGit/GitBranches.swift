@@ -82,8 +82,8 @@ public extension GitRepository {
         let plan = try switchPlan(to: branch, remote: remote, from: current)
         try checkNothingUnderWay()
         try checkDetachedCommitsAreKept(current)
-        try checkStagedChangesSurvive(plan)
         let settlements = try settling(plan).filter { $0.value != .asCheckout }
+        try checkUncommittedFilesSurvive(plan, settled: Set(settlements.keys))
 
         let ref = "refs/heads/" + branch
         if plan.tracking != nil {
@@ -200,22 +200,32 @@ private extension GitRepository {
         throw GitError(.conflict, "HEAD is detached at \(commit.prefix(7)), which is on no branch and would be lost: make a branch for it first")
     }
 
-    /// libgit2's safe checkout compares only the folder, so a change that is in the index alone would go unnoticed.
-    func checkStagedChangesSurvive(_ plan: GitSwitchPlan) throws {
+    /// Names everything uncommitted the switch would touch before it changes anything. libgit2's safe checkout is
+    /// not enough: it does not see a change that is in the index alone, and where a folder makes way for a file it
+    /// removes the untracked files inside. The folder's copies of `settled` files are the caller's to answer for.
+    func checkUncommittedFilesSurvive(_ plan: GitSwitchPlan, settled: Set<String>) throws {
         let items = try status()
         let unmerged = items.filter { $0.index == "U" }.map(\.path)
         guard unmerged.isEmpty else {
             throw GitError(.conflict, "these files have conflicts to resolve before switching branches: \(Self.briefList(unmerged))")
         }
-        let staged = items.filter { $0.index != " " && $0.index != "?" }.map(\.path)
-        guard !staged.isEmpty else { return }
+        let target = try oid(from: plan.commit, "read \(plan.branch)")
+        let kept = try Set(treeFiles(of: target))
         let changed = try changedFiles(from: plan.head.commit, to: plan.commit)
         let folders = Set(changed.flatMap(Self.folders(of:)))
-        let lost = staged.filter { path in
-            changed.contains(path) || folders.contains(path) || Self.folders(of: path).contains(where: changed.contains)
+        var lost = try Set(untrackedFilesReplaced(by: target)).subtracting(settled)
+        for item in items where item.index != "?" {
+            let path = item.path
+            guard changed.contains(path) || folders.contains(path) || Self.folders(of: path).contains(where: changed.contains) else { continue }
+            let isStaged = item.index != " "
+            // A file the user deleted is no loss when the branch does not have it either.
+            let isGoneFromBoth = item.worktree == "D" && !kept.contains(path) && !folders.contains(path)
+            if isStaged || !settled.contains(path) && !isGoneFromBoth {
+                lost.insert(path)
+            }
         }
         guard lost.isEmpty else {
-            throw GitError(.uncommitted, "switching to \(plan.branch) would overwrite staged changes: \(Self.briefList(lost))")
+            throw GitError(.uncommitted, "switching to \(plan.branch) would overwrite changes that are not committed: \(Self.briefList(lost.sorted()))")
         }
     }
 

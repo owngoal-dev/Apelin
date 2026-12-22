@@ -122,6 +122,40 @@ final class GitBranchesTests: XCTestCase {
         XCTAssertEqual(try project.switchBranch(to: "feature/login").branch, "feature/login")
     }
 
+    /// Where a folder on one branch is a file on the other, libgit2 alone would take what is untracked in the folder
+    /// with it, or stop half way over a deleted file.
+    func testFoldersAndFilesOfOneNameKeepWhatIsInThem() throws {
+        let project = try makeRepo()
+        try commit(["lib/a.m": "a\n", "README": "one\n"], in: project, message: "Folder")
+        _ = try project.startBranch("file")
+        try FileManager.default.removeItem(at: project.workdir.appendingPathComponent("lib"))
+        try project.stage(["lib/a.m"])
+        try commit(["lib": "file\n", "README": "two\n"], in: project, message: "File")
+        _ = try project.switchBranch(to: "main")
+        XCTAssertEqual(read("lib/a.m", in: project.workdir), "a\n")
+
+        for excluded in [false, true] {
+            if excluded {
+                try project.addExcludes(["mine.txt"])
+            }
+            try write("mine\n", "lib/mine.txt", in: project.workdir)
+            try assertUnchanged(project) {
+                assertGitError(.uncommitted, containing: ["lib/mine.txt"]) { try project.switchBranch(to: "file") }
+            }
+            XCTAssertEqual(read("lib/mine.txt", in: project.workdir), "mine\n")
+            XCTAssertEqual(read("README", in: project.workdir), "one\n")
+        }
+        try FileManager.default.removeItem(at: project.workdir.appendingPathComponent("lib/mine.txt"))
+        _ = try project.switchBranch(to: "file")
+        XCTAssertEqual(read("lib", in: project.workdir), "file\n")
+
+        try FileManager.default.removeItem(at: project.workdir.appendingPathComponent("lib"))
+        try assertUnchanged(project) {
+            assertGitError(.uncommitted, containing: ["lib"]) { try project.switchBranch(to: "main") }
+        }
+        XCTAssertEqual(read("README", in: project.workdir), "two\n")
+    }
+
     func testStagedChangesTheFolderDoesNotShowAreKept() throws {
         let project = try remote().clone(branch: "main")
         _ = try project.switchBranch(to: "feature/login", remote: "origin")
