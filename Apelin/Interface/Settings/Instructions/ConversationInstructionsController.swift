@@ -6,7 +6,8 @@ final class ConversationInstructionsController: FormTableController {
     private struct Reading: Sendable {
         var allChats: CustomInstructionsStore.Loaded
         var project: CustomInstructionsStore.Loaded?
-        var file: (file: String, text: String)?
+        var fileName: String?
+        var fileText = ""
     }
 
     private let projectID, projectFolder: String?
@@ -29,6 +30,7 @@ final class ConversationInstructionsController: FormTableController {
         super.viewDidLoad()
         title = String(localized: "Custom Instructions")
         navigationItem.backButtonDisplayMode = .minimal
+        apply([FormSection("allChats", header: String(localized: "All Chats"), rows: [.waiting()])], animatingDifferences: false)
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -42,22 +44,23 @@ final class ConversationInstructionsController: FormTableController {
         let (store, projectID) = (store, projectID)
         let projectRoot = projectFolder.flatMap { try? ProjectActions.directory(named: $0) }
         loader = Task { [weak self] in
-            let read = await Task.detached { () -> Result<Reading, Error> in
-                Result {
+            do {
+                let reading = try await Task.detached { () -> Reading in
                     var reading = try Reading(allChats: store.load(.allChats))
                     if let projectID {
                         reading.project = try store.load(.project(projectID))
                     }
-                    if let projectRoot {
-                        reading.file = ProjectInstructionsFile.read(projectRoot: projectRoot)
+                    if let projectRoot, let found = ProjectInstructionsFile.read(projectRoot: projectRoot) {
+                        reading.fileName = found.file
+                        reading.fileText = found.text
                     }
                     return reading
-                }
-            }.value
-            guard !Task.isCancelled, let self else { return }
-            switch read {
-            case let .success(reading): show(reading)
-            case .failure: presentNotice(title: "Unable to Load Instructions", message: "Close this page and try again.")
+                }.value
+                guard !Task.isCancelled, let self else { return }
+                show(reading)
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                presentNotice(title: "Unable to Load Instructions", message: "Close this page and try again.")
             }
         }
     }
@@ -93,9 +96,9 @@ final class ConversationInstructionsController: FormTableController {
                     scopeRow(id: "project", scope: .project(projectID), text: project.text.isEmpty ? nil : project.text),
                 ]))
             }
-            let fileRow: FormRow = reading.file.map { file in
-                .value("file", title: file.file, detail: file.text, style: .subtitle, detailColor: .secondaryLabel, detailLines: 4, accessory: .disclosureIndicator, onSelect: { [weak self] in
-                    self?.navigationController?.pushViewController(ChatCompactionController(summary: file.text, title: file.file), animated: true)
+            let fileRow: FormRow = reading.fileName.map { name in
+                .value("file", title: name, detail: reading.fileText, style: .subtitle, detailColor: .secondaryLabel, detailLines: 4, accessory: .disclosureIndicator, onSelect: { [weak self] in
+                    self?.navigationController?.pushViewController(ChatCompactionController(summary: reading.fileText, title: name), animated: true)
                 })
             } ?? .value("file", title: String(localized: "No AGENTS.md or CLAUDE.md"), style: .subtitle, textColor: .secondaryLabel)
             sections.append(FormSection("file", header: String(localized: "Project Folder"), footer: footer, rows: [fileRow]))

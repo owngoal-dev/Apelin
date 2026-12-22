@@ -106,6 +106,8 @@ ALERT_VC_ALLOW = {
     "Apelin/Interface/Components/Progress/ProgressCard.swift",
 }
 DIRECT_TVC = re.compile(r"\bclass\s+\w+\s*:[^{]*\bUITableViewController\b")
+CELL_CONTENT_SNAP = re.compile(r"(\.\s*)?\bcontentView\s*\.\s*snp\s*\.\s*(?:make|remake|prepare)Constraints\b")
+OWN_CONTENT_VIEW = re.compile(r"\b(?:let|var)\s+contentView\b")
 DIRECT_TVC_ALLOW = {"Apelin/Interface/Components/Lists/TableController.swift"}
 A11Y_LAYOUT = re.compile(r"\bUIAccessibility\.post\s*\(\s*notification\s*:\s*\.layoutChanged\b")
 UIIMAGE_NAMED_IN = re.compile(r"\bUIImage\s*\(\s*named\s*:[^)]*\bin\s*:")
@@ -455,6 +457,14 @@ def check_app_ui_safety(code, nocomment, rel):
                 problems.append(
                     f"{rel}:{_line_no(code, m.start())}: subclass TableController (FirstFillTableView + TableDataSource) "
                     f"instead of UITableViewController"
+                )
+    if rel.startswith("Apelin/"):
+        own_content_view = OWN_CONTENT_VIEW.search(code)
+        for m in CELL_CONTENT_SNAP.finditer(code):
+            if m.group(1) or not own_content_view:
+                problems.append(
+                    f"{rel}:{_line_no(code, m.start())}: SnapKit on a cell's contentView turns off its autoresizing mask, so a long "
+                    f"line stretches the cell past the screen (issue #121); constrain its subviews, or use a plain anchor"
                 )
     if rel.startswith(("Apelin/", "Widgets/")):
         for m in A11Y_LAYOUT.finditer(code):
