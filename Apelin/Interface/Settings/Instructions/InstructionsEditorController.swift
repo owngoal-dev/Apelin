@@ -21,7 +21,7 @@ final class InstructionsEditorController: FormTableController, UITextViewDelegat
         placeholder: isProject ? String(localized: "How should your agent work in this project?") : String(localized: "How should your agent work in every chat?"),
         accessibilityLabel: isProject ? String(localized: "Project Instructions") : String(localized: "Custom Instructions"),
     )
-    private let counter = UILabel.styled(style: .footnote, lines: 1)
+    private let counter = UILabel.styled(style: .footnote, lines: 0)
     @objc private dynamic lazy var saveItem = UIBarButtonItem.text(String(localized: "Save")) { [weak self] in self?.save() }
     @objc private dynamic lazy var editorCell: UITableViewCell = {
         let stack = UIStackView.make([textView, counter], spacing: 8, alignment: .trailing)
@@ -29,6 +29,7 @@ final class InstructionsEditorController: FormTableController, UITextViewDelegat
             $0.width.equalTo(stack)
             $0.height.greaterThanOrEqualTo(180)
         }
+        counter.snp.makeConstraints { $0.width.lessThanOrEqualTo(stack) }
         return .formField(stack, minHeight: 180)
     }()
 
@@ -97,14 +98,18 @@ final class InstructionsEditorController: FormTableController, UITextViewDelegat
     }
 
     @objc private dynamic func updateControls() {
-        let trimmed = (textView.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let count = trimmed.count
+        let draft = CustomInstructionsStore.Draft(textView.text ?? "")
+        let count = draft.characterCount
         let limit = CustomInstructionsStore.maximumCharacters
-        counter.text = "\(count.formatted())/\(limit.formatted())"
-        counter.textColor = count > limit ? .systemRed : .secondaryLabel
-        counter.accessibilityLabel = String(localized: "\(count) of \(limit) characters")
+        let bytes = draft.byteCount
+        let byteLimit = CustomInstructionsStore.maximumTextBytes
+        let byteUsage = String(localized: "\(bytes) of \(byteLimit) UTF-8 bytes")
+        let valid = draft.validationError == nil
+        counter.text = "\(count.formatted())/\(limit.formatted())\n\(byteUsage)"
+        counter.textColor = valid ? .secondaryLabel : .systemRed
+        counter.accessibilityLabel = String(localized: "\(count) of \(limit) characters") + "\n" + byteUsage
         counter.isHidden = loaded == nil
-        saveItem.isEnabled = !saving && loaded.map { $0 != trimmed } == true && count <= limit
+        saveItem.isEnabled = !saving && valid && loaded.map { $0 != draft.text } == true
         textView.updatePlaceholder()
     }
 

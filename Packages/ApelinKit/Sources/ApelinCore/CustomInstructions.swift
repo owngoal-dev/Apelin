@@ -29,8 +29,10 @@ public enum CustomInstructionsError: Error, Equatable {
 
 /// Standing per-user custom instructions in `Instructions/global.md` and `Instructions/Projects/<projectID>.md`.
 public struct CustomInstructionsStore: Sendable {
-    public static let maximumCharacters = 2000
-    public static let maximumBytes = 16 * 1024
+    public static let maximumCharacters = 20_000
+    public static let maximumBytes = 128 * 1024
+    /// Maximum saved body size, leaving one byte for the final LF.
+    public static let maximumTextBytes = maximumBytes - 1
     public static let folderName = "Instructions"
     static let globalFile = "global.md"
     static let projectsFolder = "Projects"
@@ -100,12 +102,35 @@ public struct CustomInstructionsStore: Sendable {
         } ?? Loaded(text: "")
     }
 
+    /// The normalized draft, with the same counts and validation for the
+    /// editor and for `save`.
+    public struct Draft {
+        public let text: String
+        public let characterCount: Int
+        public let byteCount: Int
+
+        public init(_ text: String) {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.text = trimmed
+            characterCount = trimmed.count
+            byteCount = trimmed.utf8.count
+        }
+
+        public var validationError: CustomInstructionsError? {
+            if text.utf8.contains(0) { return .invalidContent }
+            if characterCount > CustomInstructionsStore.maximumCharacters || byteCount > CustomInstructionsStore.maximumTextBytes {
+                return .tooLong
+            }
+            return nil
+        }
+    }
+
     public func save(_ text: String, for scope: InstructionsScope, replacing previous: String) throws {
         guard let name = Self.fileName(scope) else { throw CustomInstructionsError.invalidProject }
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = Draft(text)
+        if let error = draft.validationError { throw error }
+        let text = draft.text
         let expected = previous.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.utf8.contains(0) else { throw CustomInstructionsError.invalidContent }
-        guard text.count <= Self.maximumCharacters, text.utf8.count < Self.maximumBytes else { throw CustomInstructionsError.tooLong }
         _ = try locked(making: true) { instructions in
             guard let directory = try Self.directory(for: scope, in: instructions, making: true) else {
                 throw CustomInstructionsError.unsafeFile

@@ -52,6 +52,39 @@ final class CustomInstructionsStoreTests: XCTestCase {
         }
     }
 
+    func testExpandedInstructionLimitsPerScope() throws {
+        XCTAssertEqual(CustomInstructionsStore.maximumCharacters, 20_000)
+        XCTAssertEqual(CustomInstructionsStore.maximumBytes, 128 * 1024)
+        let maxBody = 128 * 1024 - 1
+        XCTAssertEqual(CustomInstructionsStore.maximumTextBytes, maxBody)
+        let characters = String(repeating: "☀️", count: 20_000)
+        let emoji = "👨‍👩‍👧‍👦"
+        let (count, remainder) = maxBody.quotientAndRemainder(dividingBy: emoji.utf8.count)
+        let bytes = String(repeating: emoji, count: count) + String(repeating: "x", count: remainder)
+        XCTAssertLessThan(bytes.count + 1, 20_000)
+        XCTAssertEqual(bytes.utf8.count, maxBody)
+        try withTempDir { root in
+            let store = CustomInstructionsStore(root: root)
+            for scope in [InstructionsScope.allChats, .project(projectID)] {
+                try store.save(characters, for: scope, replacing: "")
+                XCTAssertEqual(store.read(scope), .text(characters))
+                XCTAssertThrowsError(try store.save(characters + "x", for: scope, replacing: characters)) {
+                    XCTAssertEqual($0 as? CustomInstructionsError, .tooLong)
+                }
+                let draft = CustomInstructionsStore.Draft(" " + bytes + " ")
+                XCTAssertEqual(draft.byteCount, maxBody)
+                XCTAssertNil(draft.validationError)
+                try store.save(bytes, for: scope, replacing: characters)
+                XCTAssertEqual(store.read(scope), .text(bytes))
+                XCTAssertEqual(CustomInstructionsStore.Draft(bytes + "x").validationError, .tooLong)
+                XCTAssertThrowsError(try store.save(bytes + "x", for: scope, replacing: bytes)) {
+                    XCTAssertEqual($0 as? CustomInstructionsError, .tooLong)
+                }
+                XCTAssertEqual(store.read(scope), .text(bytes))
+            }
+        }
+    }
+
     func testUnsafeFilesLinksSetAsideAndGoneProjectCleanup() throws {
         try withTempDir { root in
             let store = CustomInstructionsStore(root: root)
