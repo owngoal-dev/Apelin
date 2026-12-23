@@ -43,7 +43,8 @@ final class ModelActivationController: FormTableController, UISearchResultsUpdat
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        guard usesAPIKey, loader == nil else { return }
+        guard loader == nil else { return }
+        guard usesAPIKey else { loadSignInDetails(); return }
         formDataSource.beginLoad()
         loader = Task { [weak self] in
             guard let self else { return }
@@ -55,6 +56,18 @@ final class ModelActivationController: FormTableController, UISearchResultsUpdat
                 models = Array(Set(fetched.models).union(custom).union(selected).subtracting(hidden)).sorted()
                 updateRows()
             } catch { presentNotice(title: "Unable to Fetch Models", message: error.readableMessage) }
+        }
+    }
+
+    /// The bundled models are on screen already; this adds their automatic limits and, where the account lists
+    /// its models live, their thinking levels.
+    @objc private dynamic func loadSignInDetails() {
+        loader = Task { [weak self, provider = account.provider] in
+            guard let fetched = try? await ApelinService.app.agentModelList(provider: provider), let self else { return }
+            automaticLimits = fetched.limits ?? [:]
+            if let efforts = fetched.reasoningEfforts {
+                LiveModelLevels.save(efforts, for: provider)
+            }
         }
     }
 
@@ -73,9 +86,8 @@ final class ModelActivationController: FormTableController, UISearchResultsUpdat
                 }
                 updateRows()
             }
-            guard usesAPIKey else { return .checkmark(model, title: model, selected: isSelected, onSelect: onSelect) }
             let limits = ModelLimitsStore.limits(for: account.provider, model: model)
-            // Leading checkmark keeps names aligned; trailing button opens model settings (#68, #91).
+            // Leading checkmark keeps names aligned; trailing button opens model settings (#68, #91, #121).
             return .value(
                 model, title: model, detail: Self.detail(for: limits), style: .plain,
                 image: .symbol(systemName: "checkmark", .semibold), tint: isSelected ? .tintColor : .clear, detailColor: .secondaryLabel, textLines: 0,
@@ -113,12 +125,14 @@ final class ModelActivationController: FormTableController, UISearchResultsUpdat
     private static func detail(for limits: AgentModelLimits?) -> String? {
         guard let limits else { return nil }
         let hasTokenLimits = limits.contextWindow != nil || limits.maxOutputTokens != nil
-        switch (hasTokenLimits, limits.reasoning) {
-        case (true, nil): return String(localized: "Custom token limits")
-        case (false, true): return String(localized: "Thinking levels on")
-        case (false, false): return String(localized: "Thinking levels off")
-        case (true, _): return String(localized: "Custom model settings")
-        case (false, nil): return nil
+        switch (hasTokenLimits, limits.reasoning, limits.images) {
+        case (false, nil, nil): return nil
+        case (true, nil, nil): return String(localized: "Custom token limits")
+        case (false, true, nil): return String(localized: "Thinking levels on")
+        case (false, false, nil): return String(localized: "Thinking levels off")
+        case (false, nil, true): return String(localized: "Image input on")
+        case (false, nil, false): return String(localized: "Image input off")
+        default: return String(localized: "Custom model settings")
         }
     }
 

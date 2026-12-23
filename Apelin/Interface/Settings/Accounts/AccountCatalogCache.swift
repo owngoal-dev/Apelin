@@ -13,6 +13,7 @@ final class AccountCatalogCache {
     private var refreshedAt: Date?
     private var inFlight: Task<[AgentAccount], Error>?
     private var generation: UInt64 = 0
+    private var levelsAsked: Set<AgentProvider> = []
 
     private init() {
         if let raw = UserDefaults.standard.data(forKey: Self.storageKey) {
@@ -54,6 +55,18 @@ final class AccountCatalogCache {
         }
     }
 
+    /// Reads the levels of sign-ins whose bundled list lacks them, at most once per launch, so accounts signed in
+    /// before the levels were kept get their picker without a visit to Model Providers.
+    private func readLiveLevels(of accounts: [AgentAccount]) {
+        for provider in accounts.filter(\.signedIn).map(\.provider) where LiveModelLevels.needsReading(for: provider) {
+            guard levelsAsked.insert(provider).inserted else { continue }
+            Task {
+                guard let efforts = try? await ApelinService.app.agentModelList(provider: provider).reasoningEfforts else { return }
+                LiveModelLevels.save(efforts, for: provider)
+            }
+        }
+    }
+
     func accounts(forceRefresh: Bool = false) async throws -> [AgentAccount] {
         if !forceRefresh, isFresh, let memoryAccounts {
             return memoryAccounts
@@ -77,6 +90,7 @@ final class AccountCatalogCache {
             }
             if generation == startGeneration {
                 update(listed)
+                readLiveLevels(of: listed)
             }
             return listed
         } catch {

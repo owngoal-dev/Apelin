@@ -59,10 +59,17 @@ xcrun --sdk iphonesimulator clang -target "$target" -isysroot "$sdk" \
 mkdir "$build/modules"
 cp "$sources/CToolchainSystem/include/CToolchainSystem.h" "$build/modules/"
 print 'module CToolchainSystem { header "CToolchainSystem.h" export * }' > "$build/modules/module.modulemap"
-"${swiftc[@]}" "$build/main.swift" -o "$build/bridge-check"
+mkdir "$build/instructions"
+cp "$here/InstructionsCheck.swift" "$build/instructions/main.swift"
+# None needs another, so they compile side by side.
+jobs=()
+"${swiftc[@]}" "$build/main.swift" -o "$build/bridge-check" & jobs+=($!)
+"${swiftc[@]}" -module-name InstructionsCheck "$repository"/Packages/ApelinKit/Sources/ApelinCore/*.swift \
+  "$build/instructions/main.swift" -o "$build/instructions-check" & jobs+=($!)
 "${swiftc[@]}" -module-name ApelinCodeSign -parse-as-library -emit-library -static -emit-module \
   -emit-module-path "$build/modules/ApelinCodeSign.swiftmodule" -o "$build/libApelinCodeSign.a" \
-  "$repository"/Packages/ApelinFormats/Sources/ApelinCodeSign/*.swift
+  "$repository"/Packages/ApelinFormats/Sources/ApelinCodeSign/*.swift & jobs+=($!)
+for job in $jobs; do wait $job; done
 "${swiftc[@]}" -module-name ApelinToolchain -I "$build/modules" -Xcc "-I$build/modules" \
   "$sources"/ApelinToolchain/*.swift "$build/extract/main.swift" "$build/system.o" \
   "$build/libApelinCodeSign.a" -lz -o "$build/extract-check"
@@ -76,5 +83,7 @@ simulated=(
   SIMULATOR_DEVICE_NAME=check HOME="$home" CFFIXED_USER_HOME="$home" TMPDIR="$home/tmp"
 )
 env "${simulated[@]}" "$build/bridge-check"
+mkdir "$home/instructions"
+env "${simulated[@]}" "$build/instructions-check" "$home/instructions"
 env "${simulated[@]}" "$build/extract-check" "$package" "$build/extracted"
 print "The old runtime passed."

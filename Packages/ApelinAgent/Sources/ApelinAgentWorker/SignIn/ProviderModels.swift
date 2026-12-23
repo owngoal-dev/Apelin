@@ -2,21 +2,6 @@ import ApelinProtocol
 import Foundation
 import KWWKAI
 
-/// Caches live WorkBuddy reasoning efforts per store id for 10 min so account lists need no extra fetch.
-final class WorkBuddyEffortCache: @unchecked Sendable {
-    static let shared = WorkBuddyEffortCache()
-    private let lock = NSLock(), lifetime: TimeInterval = 10 * 60
-    private var entries: [String: (efforts: [String: [AgentReasoningEffort]], at: Date)] = [:]
-
-    func efforts(for storeID: String) -> [String: [AgentReasoningEffort]]? {
-        lock.withLock { entries[storeID].flatMap { Date().timeIntervalSince($0.at) < lifetime ? $0.efforts : nil } }
-    }
-
-    func store(_ efforts: [String: [AgentReasoningEffort]], for storeID: String) {
-        lock.withLock { entries[storeID] = (efforts, Date()) }
-    }
-}
-
 enum ProviderModels {
     static let signInMethodExtra = "apelinSignInMethod"
 
@@ -75,12 +60,15 @@ enum ProviderModels {
     }
 
     private static func reasoningEfforts(_ provider: AgentProvider, catalogModels: [Model]) -> [String: [AgentReasoningEffort]] {
-        let live = WorkBuddyEffortCache.shared.efforts(for: provider.storeID) ?? [:]
-        guard !catalogModels.isEmpty else { return live }
-        let bundled = Dictionary(uniqueKeysWithValues: catalogModels.filter(\.reasoning).map {
-            ($0.id, supportedThinkingLevels($0).compactMap { AgentReasoningEffort(rawValue: $0.rawValue) })
-        })
-        return bundled.merging(live) { _, latest in latest }
+        let live = WorkBuddyRoster.shared.kept(for: provider.storeID).map(reasoningEfforts(of:)) ?? [:]
+        return reasoningEfforts(of: catalogModels.filter(\.reasoning)).merging(live) { _, latest in latest }
+    }
+
+    /// The levels each model offers, empty for one that does not reason.
+    static func reasoningEfforts(of models: [Model]) -> [String: [AgentReasoningEffort]] {
+        Dictionary(models.map { model in
+            (model.id, model.reasoning ? supportedThinkingLevels(model).compactMap { AgentReasoningEffort(rawValue: $0.rawValue) } : [])
+        }) { first, _ in first }
     }
 
     private static func serviceTiers(catalogModels: [Model]) -> [String: [AgentServiceTier]] {
@@ -88,6 +76,36 @@ enum ProviderModels {
             let tiers = (model.compat?.serviceTiers ?? []).compactMap { AgentServiceTier(rawValue: $0.rawValue) }
             return tiers.isEmpty ? nil : (model.id, tiers)
         })
+    }
+
+    /// The models a browser or device-code sign-in lists. Read from the catalog's rows and never resolved:
+    /// resolving primes the token, and a refresh against this copy of the sign-in would spend the saved one.
+    static func signInListing(
+        _ provider: AgentProvider, credentials: OAuthCredentials,
+        roster: @Sendable (AgentProvider, OAuthCredentials) async -> [Model]? = liveRoster,
+    ) async -> AgentModelListResponse {
+        let live = await roster(provider, credentials)
+        let rows = live ?? catalogKey(provider, credentials: credentials).map { ModelsCatalog.models(for: $0) } ?? []
+        var listed: Set<String> = []
+        return AgentModelListResponse(
+            models: list(catalogModels: rows, credentials: credentials).filter { listed.insert($0).inserted },
+            limits: Dictionary(rows.map { ($0.id, AgentModelLimits.automatic(of: $0)) }) { first, _ in first },
+            reasoningEfforts: live.map(reasoningEfforts(of:)),
+        )
+    }
+
+    /// The account's own models where the gate lists them; nil where there is no such list or it cannot be read.
+    static func liveRoster(_ provider: AgentProvider, credentials: OAuthCredentials) async -> [Model]? {
+        let models: [Model]? = if let site = TraeSite.site(id: provider.storeID) {
+            try? await TraeModels.fetch(site: site, credentials: credentials)
+        } else if provider == .raccoon {
+            try? await RaccoonModels.fetch(credentials: credentials)
+        } else if let site = WorkBuddySite.site(id: provider.storeID) {
+            try? await WorkBuddyRoster.shared.fetch(site: site, credentials: credentials)
+        } else {
+            nil
+        }
+        return models?.isEmpty == false ? models : nil
     }
 
     static func automaticLimits(_ provider: AgentProvider, credentials: OAuthCredentials, models: [String]) async -> [String: AgentModelLimits] {
@@ -102,23 +120,6 @@ enum ProviderModels {
     }
 
     static func fetch(_ provider: AgentProvider, credentials: OAuthCredentials) async throws -> [String] {
-        if let site = TraeSite.site(id: provider.storeID) {
-            return await (try? TraeModels.fetch(site: site, credentials: credentials))?.map(\.id) ?? list(provider, credentials: credentials)
-        }
-        if provider == .raccoon {
-            return await (try? RaccoonModels.fetch(credentials: credentials))?.map(\.id) ?? list(provider, credentials: credentials)
-        }
-        if let site = WorkBuddySite.site(id: provider.storeID) {
-            if let live = try? await WorkBuddyModels.fetch(site: site, credentials: credentials), !live.isEmpty {
-                var levels: [String: [AgentReasoningEffort]] = [:]
-                for listing in live where levels[listing.model.id] == nil {
-                    levels[listing.model.id] = supportedThinkingLevels(listing.model).compactMap { AgentReasoningEffort(rawValue: $0.rawValue) }
-                }
-                WorkBuddyEffortCache.shared.store(levels, for: provider.storeID)
-                return live.map(\.model.id)
-            }
-            return list(provider, credentials: credentials)
-        }
         guard usesAPIKey(provider, credentials: credentials), let request = modelRequest(provider, credentials: credentials) else { return list(provider, credentials: credentials) }
         do {
             let (data, response) = try await URLSession.shared.data(for: request)

@@ -462,7 +462,9 @@ extension UITableViewCell {
         cell.isAccessibilityElement = false
         cell.contentView.addSubview(input)
         input.snp.makeConstraints { $0.edges.equalTo(cell.contentView.layoutMarginsGuide) }
-        cell.contentView.snp.makeConstraints { $0.height.greaterThanOrEqualTo(minHeight) }
+        // SnapKit would turn off contentView's autoresizing mask, and the cell could no longer hold its width:
+        // one long line then stretched the field past the screen (#121).
+        cell.contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: minHeight).isActive = true
         return cell
     }
 }

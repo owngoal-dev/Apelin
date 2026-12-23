@@ -51,12 +51,13 @@ final class ComposerAttachmentsBar: ComposerSectionView, UICollectionViewDataSou
     }
 
     @objc dynamic func collectionView(_: UICollectionView, layout _: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
-        CGSize(width: items[indexPath.item].isImage ? 80 : 240, height: 80)
+        CGSize(width: items[indexPath.item].pictureData != nil ? 80 : 240, height: 80)
     }
 }
 
 private final class AttachmentCell: UICollectionViewCell {
     private let imageView = UIImageView()
+    private let playMark = VideoPlayMark()
     private let nameLabel = UILabel()
     private let textLabel = UILabel()
     private let deleteButton = UIButton(type: .system)
@@ -76,7 +77,7 @@ private final class AttachmentCell: UICollectionViewCell {
         deleteButton.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
         deleteButton.accessibilityLabel = String(localized: "Remove Attachment")
         deleteButton.addAction(UIAction { [weak self] _ in self?.remove?() }, for: .touchUpInside)
-        [imageView, nameLabel, textLabel, deleteButton].forEach(contentView.addSubview)
+        [imageView, playMark, nameLabel, textLabel, deleteButton].forEach(contentView.addSubview)
         isAccessibilityElement = true
         accessibilityTraits = .button
         accessibilityHint = String(localized: "Opens the attachment preview.")
@@ -92,12 +93,14 @@ private final class AttachmentCell: UICollectionViewCell {
     }
 
     func show(_ item: ComposerAttachment) {
-        imageView.image = item.isImage ? UIImage(data: item.data) : nil
-        nameLabel.text = item.isImage ? nil : item.name
-        textLabel.text = item.isImage ? nil
+        let picture = item.pictureData
+        imageView.image = picture.flatMap(UIImage.init(data:))
+        playMark.isHidden = item.video == nil || picture == nil
+        nameLabel.text = picture != nil ? nil : item.name
+        textLabel.text = picture != nil ? nil
             : item.text.map { String($0.replacingOccurrences(of: "\n", with: " ").prefix(500)) }
             ?? ByteCountFormatter.string(fromByteCount: Int64(item.data.count), countStyle: .file)
-        accessibilityLabel = item.name
+        accessibilityLabel = item.pictureLabel
         setNeedsLayout()
     }
 
@@ -110,6 +113,7 @@ private final class AttachmentCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         imageView.frame = contentView.bounds
+        playMark.place(in: contentView.bounds)
         deleteButton.frame = contentView.directionalFrame(CGRect(x: bounds.width - 24, y: 4, width: 20, height: 20))
         nameLabel.frame = contentView.directionalFrame(CGRect(x: 4, y: 4, width: bounds.width - 32, height: 20))
         textLabel.frame = CGRect(x: 4, y: 28, width: bounds.width - 8, height: bounds.height - 32)

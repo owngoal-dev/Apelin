@@ -38,6 +38,9 @@ final class ChatController: UIViewController, ComposerView.Delegate, UIScrollVie
     private var modelLoader: Task<Void, Never>?
     private var selectionCheck: Task<Void, Never>?
     @objc private dynamic var attachmentImport: ComposerAttachmentImport?
+    private lazy var branchPicker = ChatBranchPicker(bar: composer.modelBar, page: self) { [weak self] project in
+        self?.runtime.records.values.contains { $0.summary.projectName == project && ($0.summary.isWorking || $0.isSending) } ?? false
+    }
 
     @objc private dynamic var distanceFromLatestMessage: CGFloat {
         max(0, messageList.maximumContentOffset.y - messageList.contentOffset.y)
@@ -301,6 +304,7 @@ final class ChatController: UIViewController, ComposerView.Delegate, UIScrollVie
         ConversationNotices.shared.withdraw(session: runtime.records[chat.id]?.sessionID)
         updateModelSelection()
         ensureModelSelection()
+        branchPicker.show(chat.projectName, isOpening: true)
         title = chat.displayTitle
         titleView.setTitle(chat.displayTitle, animated: previous != nil && view.window != nil)
         guard previous?.id != chat.id else { return }
@@ -347,12 +351,14 @@ final class ChatController: UIViewController, ComposerView.Delegate, UIScrollVie
         if let chat, view.window != nil {
             ConversationNotices.shared.withdraw(session: runtime.records[chat.id]?.sessionID)
         }
+        branchPicker.refresh()
         sayUnsent()
     }
 
     @objc dynamic func refreshRuntime() {
         guard let chat, let summary = runtime.records[chat.id]?.summary else { return }
         self.chat = summary
+        branchPicker.show(summary.projectName)
         if title != summary.displayTitle {
             title = summary.displayTitle
         }

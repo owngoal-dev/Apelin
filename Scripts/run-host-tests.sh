@@ -46,6 +46,8 @@ app-harness)
         Apelin/Interface/Chats/Messages/MessageImageLayout.swift
         Apelin/Interface/Chats/Messages/TokenClimb.swift
         Apelin/Interface/Chats/Composer/ComposerDropPolicy.swift
+        Apelin/Interface/Chats/Composer/BranchMenuTree.swift
+        Apelin/Interface/Chats/Composer/Sections/ComposerBarWidths.swift
         Apelin/Interface/Settings/Git/GitHubDeviceFlow.swift
         Apelin/Interface/Settings/Logs/JournalFiles.swift
         Apelin/Interface/Settings/Logs/JournalLines.swift
@@ -65,7 +67,8 @@ chat-transcript)
     test_dir="Tests/ChatTranscript"
     rel_sources=(
         Apelin/Interface/Chats/ChatSummary.swift Apelin/Interface/Chats/ChatUnread.swift
-        Apelin/Interface/Chats/Composer/ComposerDraft.swift Apelin/Interface/Chats/Messages/ChatMessage.swift
+        Apelin/Interface/Chats/Composer/ComposerDraft.swift Apelin/Interface/Chats/Composer/ComposerVideo.swift
+        Apelin/Interface/Chats/Messages/ChatMessage.swift
         Apelin/Interface/Chats/Messages/ChatFailure.swift Apelin/Interface/Chats/Messages/ApprovalCardText.swift
         Apelin/Interface/Chats/Messages/ToolCallBanner.swift Apelin/Interface/Chats/Messages/ToolCallDetail.swift
         Apelin/Interface/Chats/Messages/TraceStep.swift Apelin/Interface/Chats/ChatTranscript.swift
@@ -76,7 +79,8 @@ chat-transcript)
         Apelin/Interface/Root/SidebarOrder.swift Apelin/Interface/Root/ProjectMenuOrder.swift
         Apelin/Interface/Root/ChatRowAction.swift Apelin/Interface/Feedback/CompletedBuilds.swift
         Apelin/Interface/Feedback/StarPromptState.swift Apelin/Interface/Settings/Accounts/SignInProgress.swift
-        Apelin/Interface/Settings/Accounts/ModelLimitsStore.swift Apelin/Interface/Settings/Accounts/EnabledModels.swift
+        Apelin/Interface/Settings/Accounts/ModelLimitsStore.swift Apelin/Interface/Settings/Accounts/LiveModelLevels.swift
+        Apelin/Interface/Settings/Accounts/EnabledModels.swift
         Apelin/Interface/Chats/Composer/ComposerModelSelection.swift Apelin/Interface/Chats/Composer/WebAddress.swift
         Apelin/Interface/Settings/LinkedPackage.swift
     )

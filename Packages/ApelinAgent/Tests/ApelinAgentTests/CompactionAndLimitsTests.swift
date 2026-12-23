@@ -128,7 +128,7 @@ struct CompactionAndLimitsTests {
 
         let anthropic = Model(id: "m", api: "anthropic-messages", provider: "anthropic", contextWindow: 200_000, maxTokens: 128_000)
         let openAI = Model(id: "m", api: "openai-completions", provider: "openai", contextWindow: 400_000, maxTokens: 128_000)
-        #expect(AgentModelLimits.automatic(of: anthropic) == AgentModelLimits(contextWindow: 200_000, maxOutputTokens: 128_000))
+        #expect(AgentModelLimits.automatic(of: anthropic) == AgentModelLimits(contextWindow: 200_000, maxOutputTokens: 128_000, images: false))
         #expect(AgentModelLimits.automatic(of: openAI).maxOutputTokens == OutputTokenPolicy.openAIMaximumOutputTokens)
         #expect(AgentModelLimits(contextWindow: 10).sanitized == nil && AgentModelLimits(maxOutputTokens: 0).sanitized == nil)
         #expect(AgentModelLimits(contextWindow: 20000, maxOutputTokens: 30000).sanitized == AgentModelLimits(contextWindow: 20000))
@@ -195,10 +195,83 @@ struct CompactionAndLimitsTests {
         #expect(disabled.reasoning == false)
         #expect(disabled.compat == nil)
 
+        let noLevels = Dictionary(uniqueKeysWithValues: ModelThinkingLevel.allCases.map { ($0.rawValue, String?.none) })
+        let gate = Model(id: "gate-model", api: "trae", provider: "trae", reasoning: true, thinkingLevelMap: noLevels)
+        #expect(clampThinkingLevel(gate, .high) == .off)
+        let gateEnabled = AgentModelLimits(reasoning: true).applied(to: gate)
+        #expect(clampThinkingLevel(gateEnabled, .high) == .high && clampThinkingLevel(gateEnabled, .low) == .low)
+        #expect(AgentModelLimits(contextWindow: 64000).applied(to: gate).thinkingLevelMap == noLevels)
+        #expect(AgentModelLimits(reasoning: true).applied(to: catalogReasoning).thinkingLevelMap == catalogReasoning.thinkingLevelMap)
+
         #expect(AgentSession.titleReasoning(for: relay) == nil)
         #expect(AgentSession.titleReasoning(for: enabled) == .low)
         #expect(AgentSession.titleReasoning(for: catalogReasoning) == .minimal)
         #expect(AgentSession.titleReasoning(for: disabled) == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `image input follows the model until it is overridden, for messages and tool results alike`() async throws {
+        let seeing = Model(id: "m", api: "openai-completions", provider: "openai", input: [.text, .image])
+        let blind = Model(id: "m", api: "openai-completions", provider: "openai", input: [.text])
+        #expect(AgentModelLimits(images: false).applied(to: seeing).input == [.text] && AgentModelLimits(images: true).applied(to: seeing) == seeing)
+        #expect(AgentModelLimits(images: true).applied(to: blind).input == [.text, .image] && AgentModelLimits(images: false).applied(to: blind) == blind)
+        #expect(AgentModelLimits(reasoning: true).applied(to: seeing).input == seeing.input)
+        #expect(AgentModelLimits.automatic(of: seeing).images == true && AgentModelLimits.automatic(of: blind).images == false)
+
+        let home = try TemporaryHome()
+        defer { home.remove() }
+        let faux = await registerFauxProvider()
+        defer { faux.unregister() }
+        let sent = LockedBox<[(images: Int, sees: Bool)]>([])
+        let step = FauxResponseStep.factory { context, _, _, model in
+            sent.withValue { $0.append((Self.images(in: context.messages), model.input.contains(.image))) }
+            return fauxAssistantMessage("Done.")
+        }
+        faux.setResponses([step, step, step])
+        var model = faux.getModel()
+        model.input = [.text, .image]
+        let provider = ProviderConfiguration.registered(model), credentials = DeliveredCredentialSource()
+        let session = try await home.session(provider: provider, modelLimits: AgentModelLimits(images: false), credentials: credentials)
+        let png = try #require(Data(base64Encoded: Self.png))
+        try await session.prompt("Look", messageID: UUID(), files: [PromptFile(name: "dot.png", mimeType: "image/png", data: png)])
+        await session.waitForIdle()
+        try await session.configure(provider: provider, thinking: .off, credentials: credentials)
+        try await Self.send(session, ["Look again"])
+        try await session.configure(provider: provider, thinking: .off, modelLimits: AgentModelLimits(images: false), credentials: credentials)
+        try await Self.send(session, ["And now"])
+        let requests = sent.withValue { $0 }
+        #expect(requests.map(\.images) == [0, 1, 0] && requests.map(\.sees) == [false, true, false])
+        await session.close()
+
+        let image = ImageContent(data: Self.png, mimeType: "image/png")
+        let result = ToolResultMessage(toolCallId: "c", toolName: "image_view", content: [.image(image)], isError: false)
+        let relay = NetworkRecovery.stream(path: NetworkPath { true }) { _ in }
+        faux.setResponses([step, step])
+        for input in [[InputModality.text], [.text, .image]] {
+            model.input = input
+            for try await _ in try await relay(model, Context(messages: [.toolResult(result)]), nil) {}
+        }
+        #expect(sent.withValue { $0 }.suffix(2).map(\.images) == [0, 1])
+    }
+
+    private static let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+
+    private static func images(in messages: [Message]) -> Int {
+        messages.flatMap { message -> [ImageContent] in
+            switch message {
+            case let .user(user):
+                user.content.compactMap { block in
+                    guard case let .image(image) = block else { return nil }
+                    return image
+                }
+            case let .toolResult(result):
+                result.content.compactMap { block in
+                    guard case let .image(image) = block else { return nil }
+                    return image
+                }
+            default: []
+            }
+        }.count
     }
 
     @Test(.timeLimit(.minutes(1)))

@@ -39,7 +39,7 @@ final class MessageAttachmentPreviews {
             return result
         }
         let result: Result
-        if let source = CGImageSourceCreateWithData(attachment.data as CFData, nil),
+        if let source = CGImageSourceCreateWithData((attachment.pictureData ?? attachment.data) as CFData, nil),
            let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                kCGImageSourceCreateThumbnailFromImageAlways: true,
                kCGImageSourceThumbnailMaxPixelSize: 1080,

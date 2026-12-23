@@ -331,6 +331,13 @@ final class ProviderLoginController: UIViewController {
     }
 }
 """)
+            _write(root / "Apelin/Interface/GoodCell.swift", """
+func field(_ input: UIView, in cell: UITableViewCell) {
+    input.snp.makeConstraints { $0.edges.equalTo(cell.contentView.layoutMarginsGuide) }
+    cell.contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+}
+""")
+            _write(root / "Apelin/Interface/GoodScroll.swift", "let contentView = UIView()\ncontentView.snp.makeConstraints { $0.edges.equalToSuperview() }\n")
             self.assertEqual(_run_sources(root, "app-ui-safety").returncode, 0)
 
             bad_cases = [
@@ -343,6 +350,8 @@ final class ProviderLoginController: UIViewController {
                 ("Apelin/Interface/BadSignInSub.swift", "final class OAuthSignInController: LoginPageController {}\n"),
                 ("Apelin/Interface/BadImg.swift", 'let i = UIImage(named: "Icon", in: bundle, compatibleWith: nil)\n'),
                 ("Apelin/Interface/BadDot.swift", 'let text = "Ready \u00b7 Now"\n'),
+                ("Apelin/Interface/BadCell.swift", "cell.contentView.snp.makeConstraints { $0.height.greaterThanOrEqualTo(52) }\n"),
+                ("Apelin/Interface/BadOwnCell.swift", "final class C: UITableViewCell { func f() { contentView.snp.remakeConstraints { _ in } } }\n"),
             ]
             for rel, code in bad_cases:
                 f = _write(root / rel, code)

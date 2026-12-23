@@ -1,4 +1,5 @@
 import UIKit
+import UniformTypeIdentifiers
 
 /// Image album and document cards shared by user and assistant message rows.
 final class MessageAttachmentsView: UIView {
@@ -8,7 +9,7 @@ final class MessageAttachmentsView: UIView {
 
     private let albumView = MessageAccentGradientView()
     private let albumContent = UIView()
-    @objc private dynamic var tiles: [UIButton] = []
+    @objc private dynamic var tiles: [MessagePictureTile] = []
     @objc private dynamic var cards: [MessageDocumentCard] = []
     private var attachments: [ComposerAttachment] = []
     @objc private dynamic var requested: Set<UUID> = []
@@ -72,15 +73,8 @@ final class MessageAttachmentsView: UIView {
         let images = attachments.filter { MessageAttachmentPreviews.shared.image(for: $0) != nil }
         tiles.forEach { $0.removeFromSuperview() }
         tiles = images.map { attachment in
-            let tile = UIButton(type: .custom)
-            let imageView = UIImageView(image: MessageAttachmentPreviews.shared.image(for: attachment))
-            imageView.contentMode = .scaleAspectFill
-            imageView.clipsToBounds = true
-            imageView.isUserInteractionEnabled = false
-            imageView.frame = tile.bounds
-            imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            tile.addSubview(imageView)
-            tile.accessibilityLabel = attachment.name
+            let tile = MessagePictureTile(image: MessageAttachmentPreviews.shared.image(for: attachment), playsVideo: attachment.playsVideo)
+            tile.accessibilityLabel = attachment.pictureLabel
             tile.accessibilityHint = String(localized: "Opens the attachment preview.")
             tile.addAction(UIAction { [weak self] _ in self?.onPreviewImages?(images, attachment.id) }, for: .touchUpInside)
             albumContent.addSubview(tile)
@@ -146,6 +140,39 @@ final class MessageAttachmentsView: UIView {
         )
         guard !frames.isEmpty else { return (.zero, []) }
         return (CGSize(width: (frames.map(\.maxX).max() ?? 0) + 2, height: (frames.map(\.maxY).max() ?? 0) + 2), frames)
+    }
+}
+
+private final class MessagePictureTile: UIButton {
+    private let picture = UIImageView()
+    private let playMark: VideoPlayMark?
+
+    init(image: UIImage?, playsVideo: Bool) {
+        playMark = playsVideo ? VideoPlayMark() : nil
+        super.init(frame: .zero)
+        picture.image = image
+        picture.contentMode = .scaleAspectFill
+        picture.clipsToBounds = true
+        picture.isUserInteractionEnabled = false
+        ([picture] + (playMark.map { [$0] } ?? [])).forEach(addSubview)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) {
+        fatalError("Use init(image:playsVideo:)")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        picture.frame = bounds
+        playMark?.place(in: bounds)
+    }
+}
+
+private extension ComposerAttachment {
+    /// Also a video the agent showed, which has no frames of its own.
+    var playsVideo: Bool {
+        video != nil || (text == nil && UTType(filenameExtension: (name as NSString).pathExtension)?.conforms(to: .movie) == true)
     }
 }
 
