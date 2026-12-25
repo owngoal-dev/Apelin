@@ -206,8 +206,10 @@ check:
 	@python3 "$(ROOT_DIR)/Scripts/test-daemon-registration.py"
 	@! grep -nw 'uicache' "$(ROOT_DIR)"/Packaging/DEBIAN/* \
 		|| { echo "error: maintainer hook calls uicache (uikittools triggers register the app)" >&2; exit 65; }
-	@grep -qE '^Depends:.*firmware \(>= $(IOS_DEPLOYMENT_FLOOR)\).*uikittools.*launchctl' "$(CONTROL_TEMPLATE)" \
-		|| { echo "error: control must depend on firmware (>= $(IOS_DEPLOYMENT_FLOOR)), uikittools and launchctl" >&2; exit 65; }
+	@grep -qE '^Depends:.*firmware \(>= $(IOS_DEPLOYMENT_FLOOR)\).*uikittools.*com\.icli\.icli \(' "$(CONTROL_TEMPLATE)" \
+		|| { echo "error: control must depend on firmware (>= $(IOS_DEPLOYMENT_FLOOR)), uikittools and a version of com.icli.icli" >&2; exit 65; }
+	@! grep -nE '^[^#]*launchctl' "$(ROOT_DIR)"/Packaging/DEBIAN/* \
+		|| { echo "error: maintainer hook calls launchctl (the package depends on icli instead)" >&2; exit 65; }
 	@[[ "$$(sed -n 's/^Recommends: //p' "$(CONTROL_TEMPLATE)")" == "$(DEV_RECOMMENDS)" ]] \
 		|| { echo "error: control must recommend exactly: $(DEV_RECOMMENDS)" >&2; exit 65; }
 	@! grep -nE '^(Pre-Depends|Depends):.*wiki\.qaq\.apelin\.|^(Recommends|Suggests):.*agent-tools' "$(CONTROL_TEMPLATE)" \
