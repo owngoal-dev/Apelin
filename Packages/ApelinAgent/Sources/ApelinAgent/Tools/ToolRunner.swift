@@ -408,18 +408,32 @@ actor ToolRunner {
                 branch: arguments.argNonEmptyString("branch")?.trimmingCharacters(in: .whitespaces),
                 limit: arguments.argInt("limit"),
             ))
+        case .modelList:
+            return try await json(host.availableModels(providerFilter: arguments.argNonEmptyString("provider")))
         case .conversationCreate:
             let prompt = try arguments.requireString("prompt")
             guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw ToolArgumentError("the prompt is empty: say what the other conversation should do and deliver")
             }
-            return try await json(host.conversationCreate(prompt: prompt, title: arguments.argNonEmptyString("title"), target: facts.targetProject))
+            let selection = ModelSelectionRequest(
+                provider: arguments.argNonEmptyString("provider"),
+                model: arguments.argNonEmptyString("model"),
+                reasoningEffort: arguments.argNonEmptyString("reasoning_effort"),
+                serviceTier: arguments.argNonEmptyString("service_tier"),
+            )
+            return try await json(host.conversationCreate(prompt: prompt, title: arguments.argNonEmptyString("title"), target: facts.targetProject, modelSelection: selection))
         case .conversationSend:
             let target = try Self.conversation(arguments)
             guard target != sessionID else { throw ToolArgumentError("session_id is this conversation; send to another one") }
             let text = try arguments.requireString("text")
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ToolArgumentError("the message is empty") }
-            return try await json(host.conversationSend(sessionID: target, text: text))
+            let selection = ModelSelectionRequest(
+                provider: arguments.argNonEmptyString("provider"),
+                model: arguments.argNonEmptyString("model"),
+                reasoningEffort: arguments.argNonEmptyString("reasoning_effort"),
+                serviceTier: arguments.argNonEmptyString("service_tier"),
+            )
+            return try await json(host.conversationSend(sessionID: target, text: text, modelSelection: selection))
         case .conversationList: return try await json(host.conversationList(target: facts.targetProject))
         case .conversationRead:
             let targetID = try Self.conversation(arguments), afterSeq = arguments.argInt("after_seq").map { UInt64(max(0, $0)) }

@@ -83,20 +83,30 @@ actor AgentSession {
         let log = try SessionEventLog(sessionsRoot: configuration.dataRoot.sessions, sessionID: configuration.id)
         let journal = SessionJournal.open(dataRoot: configuration.dataRoot, sessionID: configuration.id, installRoot: configuration.installRoot)
         let previous = try await log.readMetadata()
-        if previous == nil {
-            try await log.writeMetadata(SessionMetadata(id: configuration.id, project: configuration.project, provider: configuration.provider, mode: configuration.approval.mode, created: Date()))
-        } else if previous?.project != configuration.project {
+        if let previous, previous.project != configuration.project {
             throw SessionStoreError.corrupt("session \(configuration.id) belongs to another project")
+        }
+        let resolved: ResolvedProvider
+        do { resolved = try await ProviderResolver.resolve(configuration.provider, credentials: credentials, network: configuration.network) }
+        catch { journal.sessionOpenFailed(error); throw error }
+        let model = configuration.modelLimits?.sanitized?.applied(to: resolved.model) ?? resolved.model
+        if previous == nil {
+            try await log.writeMetadata(SessionMetadata(
+                id: configuration.id, project: configuration.project, provider: configuration.provider,
+                agentProvider: configuration.agentProvider, modelID: model.id, mode: configuration.approval.mode, created: Date(),
+            ))
+        } else if var updated = previous,
+                  updated.provider != configuration.provider || updated.agentProvider != configuration.agentProvider || updated.modelID != model.id
+        {
+            updated.provider = configuration.provider
+            updated.agentProvider = configuration.agentProvider
+            updated.modelID = model.id
+            try? await log.writeMetadata(updated)
         }
         let transcript = try await LegacyToolNames.migrate(log.readTranscript())
         for id in log.opened.openApprovals {
             try await log.append(.approvalResolved(requestID: id, decision: Self.abandonedApproval))
         }
-
-        let resolved: ResolvedProvider
-        do { resolved = try await ProviderResolver.resolve(configuration.provider, credentials: credentials, network: configuration.network) }
-        catch { journal.sessionOpenFailed(error); throw error }
-        let model = configuration.modelLimits?.sanitized?.applied(to: resolved.model) ?? resolved.model
         journal.sessionOpened(configuration, model: model, reopened: previous != nil, historyMessages: transcript.count)
         journal.closeUnfinishedCalls()
         for id in log.opened.openApprovals {
@@ -169,23 +179,66 @@ actor AgentSession {
         }
     }
 
-    func configure(provider: ProviderConfiguration, thinking: ThinkingLevel, serviceTier: ServiceTier? = nil, modelLimits: AgentModelLimits? = nil, credentials: any CredentialSource) async throws {
-        guard runTask == nil else { return }
+    func configure(
+        provider: ProviderConfiguration,
+        agentProvider: AgentProvider? = nil,
+        thinking: ThinkingLevel,
+        serviceTier: ServiceTier? = nil,
+        modelLimits: AgentModelLimits? = nil,
+        credentials: any CredentialSource,
+        rejectIfBusy: Bool = false,
+    ) async throws {
+        if runTask != nil {
+            if rejectIfBusy {
+                throw ApelinError(.conflict, "This conversation is currently running; wait for its turn to finish before switching its model.")
+            }
+            return
+        }
         let stored = try await ProviderResolver.storedCredentials(provider, in: credentials)
         let model: Model
         if provider == resolvedFrom.provider, stored == resolvedFrom.credentials {
             model = resolvedModel
         } else {
             let resolved = try await ProviderResolver.resolve(provider, credentials: credentials, network: configuration.network)
-            guard runTask == nil else { return }
+            if runTask != nil {
+                if rejectIfBusy {
+                    throw ApelinError(.conflict, "This conversation is currently running; wait for its turn to finish before switching its model.")
+                }
+                return
+            }
             agent.authResolver = resolved.authResolver
             resolvedFrom = (provider, resolved.credentials)
             model = resolved.model
         }
-        guard runTask == nil else { return }
+        if runTask != nil {
+            if rejectIfBusy {
+                throw ApelinError(.conflict, "This conversation is currently running; wait for its turn to finish before switching its model.")
+            }
+            return
+        }
+        let previousModelID = agent.state.model.id
+        let previousThinking = agent.state.thinkingLevel
+        let previousTier = agent.state.serviceTier
         agent.state.thinkingLevel = thinking
         agent.state.serviceTier = serviceTier
         useModel(model, limits: modelLimits)
+        let changed = previousModelID != agent.state.model.id || previousThinking != thinking || previousTier != serviceTier
+        if var metadata = try? await log.readMetadata(),
+           metadata.provider != provider || metadata.agentProvider != agentProvider || metadata.modelID != agent.state.model.id
+        {
+            metadata.provider = provider
+            metadata.agentProvider = agentProvider ?? metadata.agentProvider
+            metadata.modelID = agent.state.model.id
+            try? await log.writeMetadata(metadata)
+        }
+        if changed {
+            _ = try? await log.append(.modelChanged(
+                provider: agentProvider,
+                model: agent.state.model.id,
+                reasoningEffort: AgentReasoningEffort(rawValue: thinking.rawValue),
+                serviceTier: serviceTier.flatMap { AgentServiceTier(rawValue: $0.rawValue) },
+            ))
+        }
     }
 
     private func useModel(_ model: Model, limits: AgentModelLimits?) {

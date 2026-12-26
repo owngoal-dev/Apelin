@@ -412,6 +412,7 @@ struct ChatTranscript {
         case .conversationRead: return String(localized: "Read a chat")
         case .conversationStop: return String(localized: "Stop a chat")
         case .conversationCompact: return String(localized: "Compact the context")
+        case .modelList: return String(localized: "List models")
         case .notificationSend: return String(localized: "Send a notification")
         case .webFetch:
             let host = values?["url"]?.stringValue.flatMap { URLComponents(string: $0)?.host } ?? ""
