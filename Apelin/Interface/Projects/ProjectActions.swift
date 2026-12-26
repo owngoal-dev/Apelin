@@ -1,4 +1,3 @@
-import AlertController
 import ApelinCore
 import ApelinProtocol
 import UIKit
@@ -50,18 +49,17 @@ enum ProjectActions {
         Task { [weak presenter] in
             guard let presenter else { return }
             let current = try? await ProjectSummary.load().first { $0.name == projectName }
-            presenter.present(AlertInputViewController(
+            presenter.presentTextInput(
                 title: "Rename Project", message: "Choose a display name. The project folder and build settings stay the same.",
-                placeholder: "Project Name", text: current?.displayTitle ?? projectName, doneButtonText: "Rename",
-                onConfirm: { [weak presenter] name in
-                    Task { [weak presenter] in
-                        do {
-                            _ = try await ApelinService.app.projectRename(.init(projectID: current?.projectID ?? projectName, displayName: name))
-                            NotificationCenter.default.post(name: .apelinProjectsChanged, object: nil)
-                        } catch { presenter?.presentNotice(title: "Unable to Rename Project", message: error.readableMessage) }
-                    }
-                },
-            ), animated: true)
+                placeholder: "Project Name", text: current?.displayTitle ?? projectName, doneTitle: "Rename",
+            ) { [weak presenter] name in
+                Task { [weak presenter] in
+                    do {
+                        _ = try await ApelinService.app.projectRename(.init(projectID: current?.projectID ?? projectName, displayName: name))
+                        NotificationCenter.default.post(name: .apelinProjectsChanged, object: nil)
+                    } catch { presenter?.presentNotice(title: "Unable to Rename Project", message: error.readableMessage) }
+                }
+            }
         }
     }
 

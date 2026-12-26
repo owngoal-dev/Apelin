@@ -1,4 +1,3 @@
-import AlertController
 import ApelinCore
 import ApelinProtocol
 import UIKit
@@ -66,16 +65,17 @@ enum TaskRunner {
         from presenter: UIViewController, cancel: (@MainActor () async -> Void)? = nil,
         operation: @escaping @MainActor () async throws -> T,
     ) async throws -> T {
-        if let cancel {
-            return try await ProgressCard.run(title: String(localized: title), message: String(localized: message), cancellable: true, from: presenter) { _ in
-                try await withTaskCancellationHandler { try await operation() } onCancel: { Task { @MainActor in await cancel() } }
+        try await ProgressCard.run(
+            title: String(localized: title), message: String(localized: message),
+            cancellable: cancel != nil, from: presenter,
+        ) { _ in
+            guard let cancel else { return try await operation() }
+            return try await withTaskCancellationHandler {
+                try await operation()
+            } onCancel: {
+                Task { @MainActor in await cancel() }
             }
         }
-        let indicator = AlertProgressIndicatorViewController(title: title, message: message)
-        await withCheckedContinuation { c in presenter.present(indicator, animated: true) { c.resume() } }
-        let result = await Task { try await operation() }.result
-        await withCheckedContinuation { c in indicator.progressContext.dispose { c.resume() } }
-        return try result.get()
     }
 
     static func detailMenuItems(

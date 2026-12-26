@@ -1,4 +1,3 @@
-import AlertController
 import ApelinCore
 import UIKit
 
@@ -18,9 +17,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         NetworkAccess.start()
         EnabledModels.forgetRetiredProviders()
         ConversationNotices.start()
-        AlertControllerConfiguration.alertImage = UIImage(named: "AppIconMark")
-        AlertControllerConfiguration.accentColor = AppAccent.color(glass: .systemBlue)
-        AlertControllerConfiguration.accentForegroundColor = AppAccent.foreground(glass: .white)
         ConsoleLaunch.start()
         return true
     }

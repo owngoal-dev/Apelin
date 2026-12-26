@@ -1,4 +1,3 @@
-import AlertController
 import ApelinProtocol
 import SPIndicator
 import UIKit
@@ -49,7 +48,7 @@ enum StarPrompt {
                     } catch { (topPage(over: page) ?? page).presentNotice(title: "Unable to Star Apelin", message: error.readableMessage) }
                 }
             }
-            if page.presentedViewController is AlertBaseController {
+            if page.presentedViewController is UIAlertController {
                 state.recordAsk()
             }
         }
@@ -61,7 +60,7 @@ enum StarPrompt {
             guard !presented.isBeingDismissed else { return nil }
             page = presented
         }
-        guard !page.isBeingPresented, !(page is AlertBaseController), !(page is UIAlertController) else { return nil }
+        guard !page.isBeingPresented, !(page is UIAlertController) else { return nil }
         return page
     }
 }

@@ -1,4 +1,3 @@
-import AlertController
 import ApelinProtocol
 import CoreImage.CIFilterBuiltins
 import Photos
@@ -72,14 +71,13 @@ final class RepositoryCardController: UIViewController, PHPickerViewControllerDe
     }
 
     @objc private dynamic func editTitle() {
-        present(AlertInputViewController(
+        presentTextInput(
             title: "Edit Title", message: "Leave it empty to use the repository’s name.",
-            placeholder: "Title", text: style.title ?? "", doneButtonText: "Save",
-            onConfirm: { [weak self] text in
-                let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                self?.change { $0.title = title.isEmpty ? nil : title }
-            },
-        ), animated: true)
+            placeholder: "Title", text: style.title ?? "", doneTitle: "Save",
+        ) { [weak self] text in
+            let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            self?.change { $0.title = title.isEmpty ? nil : title }
+        }
     }
 
     @objc private dynamic func chooseIcon() {

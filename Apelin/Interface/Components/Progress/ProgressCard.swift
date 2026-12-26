@@ -1,4 +1,3 @@
-import AlertController
 import SnapKit
 import Then
 import UIKit
@@ -51,6 +50,8 @@ private final class ProgressCardController: UIViewController {
         self.cancellable = cancellable
         super.init(nibName: nil, bundle: nil)
         self.title = title
+        modalPresentationStyle = .overFullScreen
+        modalTransitionStyle = .crossDissolve
     }
 
     @available(*, unavailable)
@@ -63,9 +64,8 @@ private final class ProgressCardController: UIViewController {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled, let self, let presenter, presenter.viewIfLoaded?.window != nil,
                   presenter.presentedViewController == nil, !presenter.isBeingDismissed else { return }
-            let alert = AlertViewController(contentViewController: self)
-            presenter.present(alert, animated: true)
-            isShown = alert.presentingViewController != nil
+            presenter.present(self, animated: true)
+            isShown = presentingViewController != nil
         }
     }
 
@@ -87,13 +87,32 @@ private final class ProgressCardController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = AlertControllerConfiguration.backgroundColor.withAlphaComponent(0.5)
+        view.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+        view.accessibilityViewIsModal = true
+
+        let card = UIView().then {
+            $0.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.5)
+            $0.layer.cornerRadius = 20
+            $0.layer.cornerCurve = .continuous
+            $0.clipsToBounds = true
+        }
+        view.addSubview(card)
+        card.snp.makeConstraints {
+            $0.center.equalTo(view.safeAreaLayoutGuide)
+            $0.width.equalTo(300).priority(.high)
+            $0.width.lessThanOrEqualTo(view.safeAreaLayoutGuide).offset(-48)
+            $0.height.lessThanOrEqualTo(view.safeAreaLayoutGuide).offset(-48)
+        }
+
         let material = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
-        view.addSubview(material)
+        card.addSubview(material)
         material.snp.makeConstraints { $0.edges.equalToSuperview() }
 
+        let accent = AppAccent.color(glass: .systemBlue)
+        let accentForeground = AppAccent.foreground(glass: .white)
+
         let boldFont = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: 17, weight: .semibold))
-        let artwork = UIImageView(image: AlertControllerConfiguration.alertImage).then {
+        let artwork = UIImageView(image: UIImage(named: "AppIconMark")).then {
             $0.contentMode = .scaleAspectFill
             $0.layer.cornerRadius = 12
             $0.layer.cornerCurve = .continuous
@@ -111,20 +130,20 @@ private final class ProgressCardController: UIViewController {
         }
         subtitleLabel.lineBreakMode = .byTruncatingMiddle
 
-        bar.progressTintColor = AlertControllerConfiguration.accentColor
+        bar.progressTintColor = accent
         let gauge = UIView()
         [bar, spinner].forEach(gauge.addSubview)
         gauge.snp.makeConstraints { $0.height.equalTo(24) }
         bar.snp.makeConstraints { $0.leading.trailing.centerY.equalToSuperview() }
         spinner.snp.makeConstraints { $0.center.equalToSuperview() }
 
-        separator.backgroundColor = AlertControllerConfiguration.separatorColor
+        separator.backgroundColor = .separator
         separator.snp.makeConstraints { $0.height.equalTo(1 / max(traitCollection.displayScale, 1)) }
 
         var button = UIButton.Configuration.plain()
         button.title = String(localized: "Cancel")
-        button.baseForegroundColor = AlertControllerConfiguration.accentForegroundColor
-        button.background.backgroundColor = AlertControllerConfiguration.accentColor
+        button.baseForegroundColor = accentForeground
+        button.background.backgroundColor = accent
         button.background.cornerRadius = 12
         button.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)
         button.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { $0.merging(AttributeContainer([.font: boldFont])) }
@@ -144,11 +163,11 @@ private final class ProgressCardController: UIViewController {
             $0.setCustomSpacing(8, after: gauge)
         }
         let scroll = UIScrollView()
-        view.addSubview(scroll)
+        card.addSubview(scroll)
         scroll.addSubview(stack)
         scroll.snp.makeConstraints { $0.edges.equalToSuperview() }
         stack.snp.makeConstraints { $0.edges.equalTo(scroll.contentLayoutGuide).inset(16); $0.width.equalTo(scroll.frameLayoutGuide).offset(-32) }
-        view.snp.makeConstraints { $0.height.equalTo(stack).offset(32).priority(.high) }
+        card.snp.makeConstraints { $0.height.equalTo(stack).offset(32).priority(.high) }
         for child in stack.arrangedSubviews where child !== artwork {
             child.snp.makeConstraints { $0.width.equalTo(stack) }
         }
@@ -170,9 +189,9 @@ private final class ProgressCardController: UIViewController {
     }
 
     @objc private dynamic func close() {
-        guard !isClosing, let alert = parent else { return }
+        guard !isClosing, presentingViewController != nil else { return }
         isClosing = true
         cancelButton.isEnabled = false
-        alert.dismiss(animated: true)
+        dismiss(animated: true)
     }
 }

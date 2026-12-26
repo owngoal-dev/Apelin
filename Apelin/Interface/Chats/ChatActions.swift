@@ -1,4 +1,3 @@
-import AlertController
 import ApelinProtocol
 import SPIndicator
 import UIKit
@@ -47,11 +46,10 @@ enum ChatActions {
     private static func renameAction(for id: UUID, runtime: ChatRuntime, from presenter: UIViewController) -> UIKit.UIAction {
         UIKit.UIAction(title: String(localized: "Rename…"), image: UIImage(systemName: "character.cursor.ibeam")) { [weak presenter, weak runtime] _ in
             guard let presenter, let runtime, let chat = runtime.records[id]?.summary else { return }
-            presenter.present(AlertInputViewController(
+            presenter.presentTextInput(
                 title: "Rename Chat", message: "Choose a name for this chat. Your agent will no longer rename it.",
-                placeholder: "Chat Name", text: chat.displayTitle, doneButtonText: "Rename",
-                onConfirm: { [weak runtime] in runtime?.rename(id, to: $0) },
-            ), animated: true)
+                placeholder: "Chat Name", text: chat.displayTitle, doneTitle: "Rename",
+            ) { [weak runtime] in runtime?.rename(id, to: $0) }
         }
     }
 

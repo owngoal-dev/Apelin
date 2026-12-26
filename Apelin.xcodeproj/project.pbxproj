@@ -43,7 +43,6 @@
 		A20000000000000000000173 /* RunestoneLanguageSupport in Frameworks */ = {isa = PBXBuildFile; productRef = A20000000000000000000172 /* RunestoneLanguageSupport */; };
 		A20000000000000000000175 /* RunestoneThemeSupport in Frameworks */ = {isa = PBXBuildFile; productRef = A20000000000000000000174 /* RunestoneThemeSupport */; };
 		A30000000000000000000111 /* SPIndicator in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000110 /* SPIndicator */; };
-		A30000000000000000000121 /* AlertController in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000120 /* AlertController */; };
 		A30000000000000000000131 /* Then in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000130 /* Then */; };
 		A30000000000000000000141 /* SnapKit in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000140 /* SnapKit */; };
 		A30000000000000000000151 /* SwifterSwift in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000150 /* SwifterSwift */; };
@@ -260,7 +259,6 @@
 				A20000000000000000000173 /* RunestoneLanguageSupport in Frameworks */,
 				A20000000000000000000175 /* RunestoneThemeSupport in Frameworks */,
 				A30000000000000000000111 /* SPIndicator in Frameworks */,
-				A30000000000000000000121 /* AlertController in Frameworks */,
 				A30000000000000000000131 /* Then in Frameworks */,
 				A30000000000000000000141 /* SnapKit in Frameworks */,
 				A30000000000000000000151 /* SwifterSwift in Frameworks */,
@@ -406,7 +404,6 @@
 				A20000000000000000000172 /* RunestoneLanguageSupport */,
 				A20000000000000000000174 /* RunestoneThemeSupport */,
 				A30000000000000000000110 /* SPIndicator */,
-				A30000000000000000000120 /* AlertController */,
 				A30000000000000000000130 /* Then */,
 				A30000000000000000000140 /* SnapKit */,
 				A30000000000000000000150 /* SwifterSwift */,
@@ -629,7 +626,6 @@
 				A20000000000000000000003 /* XCRemoteSwiftPackageReference "Litext" */,
 				A20000000000000000000004 /* XCRemoteSwiftPackageReference "MarkdownView" */,
 				A30000000000000000000001 /* XCRemoteSwiftPackageReference "SPIndicator" */,
-				A30000000000000000000002 /* XCRemoteSwiftPackageReference "AlertController" */,
 				A30000000000000000000003 /* XCRemoteSwiftPackageReference "Then" */,
 				A30000000000000000000004 /* XCRemoteSwiftPackageReference "SnapKit" */,
 				A30000000000000000000005 /* XCRemoteSwiftPackageReference "SwifterSwift" */,
@@ -1226,14 +1222,6 @@
 				minimumVersion = 1.6.5;
 			};
 		};
-		A30000000000000000000002 /* XCRemoteSwiftPackageReference "AlertController" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/Lakr233/AlertController";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 3.0.1;
-			};
-		};
 		A30000000000000000000003 /* XCRemoteSwiftPackageReference "Then" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/devxoul/Then";
@@ -1456,11 +1444,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A30000000000000000000001 /* XCRemoteSwiftPackageReference "SPIndicator" */;
 			productName = SPIndicator;
-		};
-		A30000000000000000000120 /* AlertController */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = A30000000000000000000002 /* XCRemoteSwiftPackageReference "AlertController" */;
-			productName = AlertController;
 		};
 		A30000000000000000000130 /* Then */ = {
 			isa = XCSwiftPackageProductDependency;

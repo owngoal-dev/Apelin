@@ -1,6 +1,5 @@
 // Copyright (c) 2026 OwnGoal Studio. MIT; see LICENSE beside this file.
 // Copied from Irisin; only app names, localization calls and flow callbacks differ.
-import AlertController
 import SnapKit
 import Then
 import UIKit
@@ -33,7 +32,7 @@ class WelcomeController: UIViewController {
         view.backgroundColor = .systemBackground
         view.tintColor = WelcomeFlow.accent
 
-        let icon = UIImageView(image: AlertControllerConfiguration.alertImage).then {
+        let icon = UIImageView(image: UIImage(named: "AppIconMark")).then {
             $0.contentMode = .scaleAspectFill
             $0.layer.cornerRadius = 14
             $0.layer.cornerCurve = .continuous
