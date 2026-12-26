@@ -19,13 +19,20 @@ public struct AgentSessionSummary: Codable, Sendable, Equatable {
     public var state: TaskState
     public var updatedAt: Date
     public var parentSessionID: String?
+    public var provider: AgentProvider?
+    public var model: String?
+    public var reasoningEffort: AgentReasoningEffort?
+    public var serviceTier: AgentServiceTier?
 
     public init(
         sessionID: String, task: TaskHandle, projectID: String? = nil, projectName: String? = nil,
         title: String? = nil, state: TaskState, updatedAt: Date, parentSessionID: String? = nil,
+        provider: AgentProvider? = nil, model: String? = nil,
+        reasoningEffort: AgentReasoningEffort? = nil, serviceTier: AgentServiceTier? = nil,
     ) {
         self.sessionID = sessionID; self.task = task; self.projectID = projectID; self.projectName = projectName
         self.title = title; self.state = state; self.updatedAt = updatedAt; self.parentSessionID = parentSessionID
+        self.provider = provider; self.model = model; self.reasoningEffort = reasoningEffort; self.serviceTier = serviceTier
     }
 }
 

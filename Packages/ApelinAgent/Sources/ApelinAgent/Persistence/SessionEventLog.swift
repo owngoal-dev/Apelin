@@ -1,3 +1,4 @@
+import enum ApelinProtocol.AgentProvider
 import Foundation
 import KWWKAI
 
@@ -19,6 +20,8 @@ struct SessionMetadata: Sendable, Hashable, Codable {
     var id: String
     var project: ProjectIdentity
     var provider: ProviderConfiguration
+    var agentProvider: AgentProvider?
+    var modelID: String?
     var mode: ApprovalMode
     var created: Date
 }

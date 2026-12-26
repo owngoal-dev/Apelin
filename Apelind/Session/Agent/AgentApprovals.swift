@@ -282,6 +282,10 @@ actor AgentSessionTable {
         var runCodeGrants: [RunCodeGrant] = []
         var parentSessionID: String?
         var depth = 0
+        var provider: AgentProvider?
+        var model: String?
+        var reasoningEffort: AgentReasoningEffort?
+        var serviceTier: AgentServiceTier?
         var startedTasks: Set<TaskID> = []
         var reachableProjects: Set<String> = []
     }
@@ -322,6 +326,19 @@ actor AgentSessionTable {
 
     func setAsksBeforeScreen(_ asks: Bool, session: String) {
         entries[session]?.asksBeforeScreen = asks
+    }
+
+    func setModel(
+        provider: AgentProvider?,
+        model: String?,
+        reasoningEffort: AgentReasoningEffort?,
+        serviceTier: AgentServiceTier?,
+        session: String,
+    ) {
+        entries[session]?.provider = provider
+        entries[session]?.model = model
+        entries[session]?.reasoningEffort = reasoningEffort
+        entries[session]?.serviceTier = serviceTier
     }
 
     func descendantSessionIDs(of parentSessionID: String) -> [String] {
@@ -406,6 +423,8 @@ actor AgentSessionTable {
                 projectName: entry.project.isTemporary ? nil : entry.project.name, title: entry.title,
                 state: record?.state ?? .interrupted, updatedAt: record?.updatedAt ?? entry.createdAt,
                 parentSessionID: entry.parentSessionID,
+                provider: entry.provider, model: entry.model,
+                reasoningEffort: entry.reasoningEffort, serviceTier: entry.serviceTier,
             ))
         }
         return result

@@ -235,6 +235,12 @@ final class ChatRuntime {
             let id = record.summary.id
             if let session = live.first(where: { $0.sessionID == record.sessionID }) {
                 guard await ensureLoaded(id), records[id] != nil else { continue }
+                if let provider = session.provider {
+                    records[id]?.summary.modelProvider = provider
+                }
+                if let model = session.model, !model.isEmpty {
+                    records[id]?.summary.modelName = model
+                }
                 records[id]?.reopen(as: session.task)
                 follow(id, task: session.task)
             } else if record.summary.isWorking {
@@ -301,6 +307,22 @@ final class ChatRuntime {
 
     @objc dynamic func rename(_ id: UUID, to name: String) {
         guard records[id]?.summary.rename(to: name) == true else { return }
+        changed(id)
+    }
+
+    func modelSelection(for id: UUID) -> ComposerModelSelection? {
+        guard let summary = records[id]?.summary,
+              let provider = summary.modelProvider,
+              let model = summary.modelName, !model.isEmpty
+        else { return ComposerModelSelection.current }
+        return ComposerModelSelection.selection(provider: provider, model: model, in: AccountCatalogCache.shared.cachedAccounts)
+    }
+
+    func setModelSelection(_ selection: ComposerModelSelection, for id: UUID) {
+        guard records[id] != nil else { return }
+        guard records[id]?.summary.modelProvider != selection.provider || records[id]?.summary.modelName != selection.model else { return }
+        records[id]?.summary.modelProvider = selection.provider
+        records[id]?.summary.modelName = selection.model
         changed(id)
     }
 
@@ -483,7 +505,11 @@ final class ChatRuntime {
             inputs.append(AgentInputAttachment(descriptor: DescriptorSlot(index: descriptors.count), name: file.name, mimeType: mime, video: part.video))
             descriptors.append(OwnedDescriptor(adopting: fd))
         }
-        let s = ComposerModelSelection.current
+        let s = modelSelection(for: id)
+        if let s {
+            records[id]?.summary.modelProvider = s.provider
+            records[id]?.summary.modelName = s.model
+        }
         _ = try await ApelinService.app.send(AgentPromptRequest(
             sessionID: opened.sessionID, text: draft.text, messageID: draft.id, attachments: inputs,
             provider: s?.provider, model: s?.model, reasoningEffort: s?.effort, serviceTier: s?.tier,
@@ -563,7 +589,7 @@ final class ChatRuntime {
         if let sessionID = record.sessionID, let task = record.task, readers[id] != nil {
             return AgentOpenResponse(sessionID: sessionID, task: task)
         }
-        let s = ComposerModelSelection.current
+        let s = modelSelection(for: id)
         let request = AgentOpenRequest(
             projectName: record.summary.projectName, temporaryID: record.summary.projectName == nil ? id.uuidString : nil,
             sessionID: record.sessionID, provider: s?.provider, model: s?.model, approvalMode: AgentPermissions.mode,
@@ -581,6 +607,10 @@ final class ChatRuntime {
             throw CancellationError()
         }
         records[id]?.sessionID = result.sessionID
+        if let s {
+            records[id]?.summary.modelProvider = s.provider
+            records[id]?.summary.modelName = s.model
+        }
         records[id]?.reopen(as: result.task)
         changed(id)
         follow(id, task: result.task)
@@ -624,6 +654,14 @@ final class ChatRuntime {
                     }
                     if let title = batch.events.last(where: { $0.kind == "title" })?.payload?["text"]?.stringValue {
                         records[id]?.summary.suggestTitle(title)
+                    }
+                    if let modelEvent = fresh.last(where: { $0.kind == "model" })?.payload {
+                        if let provider = modelEvent["provider"]?.stringValue.flatMap(AgentProvider.init(rawValue:)) {
+                            records[id]?.summary.modelProvider = provider
+                        }
+                        if let model = modelEvent["model"]?.stringValue, !model.isEmpty {
+                            records[id]?.summary.modelName = model
+                        }
                     }
                     if let proposed = batch.events.last(where: { $0.kind == "projectNameSuggested" })?.payload?["name"]?.stringValue,
                        let project = records[id]?.summary.projectName, let name = ProjectDisplayName.candidate(proposed)

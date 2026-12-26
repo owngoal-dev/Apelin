@@ -116,12 +116,10 @@ final class ChatHistorySheetController: FormTableController, UISearchResultsUpda
         func row(for id: UUID) -> FormRow? {
             guard let chat = byID[id] else { return nil }
             let projectLabel: String? = showProjectLabel ? (chat.projectName.map { projectTitles[$0] ?? $0 } ?? String(localized: "General Chat")) : nil
+            let modelLabel = chat.modelName.flatMap { $0.isEmpty ? nil : $0 }
             let timeText = Self.relativeTimeFormatter.localizedString(for: chat.lastInteraction, relativeTo: now)
-            let detail: String = if let projectLabel {
-                String(localized: "\(projectLabel), \(timeText)")
-            } else {
-                timeText
-            }
+            let parts = [projectLabel, modelLabel, timeText].compactMap(\.self)
+            let detail = parts.dropFirst().reduce(parts.first ?? "") { String(localized: "\($0), \($1)") }
             let accessibilityValue = chat.isWorking
                 ? String(localized: "\(String(localized: "Working")), \(detail)")
                 : detail

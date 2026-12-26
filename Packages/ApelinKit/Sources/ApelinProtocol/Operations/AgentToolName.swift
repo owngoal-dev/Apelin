@@ -32,6 +32,7 @@ public enum AgentToolName: String, Sendable, Hashable, Codable, CaseIterable {
     case conversationCreate = "apelin_conversation_create", conversationSend = "apelin_conversation_send"
     case conversationList = "apelin_conversation_list", conversationRead = "apelin_conversation_read"
     case conversationStop = "apelin_conversation_stop", conversationCompact = "apelin_conversation_compact"
+    case modelList = "apelin_model_list"
     case toolchainList = "apelin_toolchain_list", sdkList = "apelin_sdk_list", toolchainSetup = "apelin_toolchain_setup"
     case sdkImport = "apelin_sdk_import", toolchainSelfTest = "apelin_toolchain_self_test"
     case projectSetEnvironment = "apelin_project_set_environment"

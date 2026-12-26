@@ -44,6 +44,150 @@ struct ConversationAndEnvironmentToolsTests {
     }
 
     @Test
+    func `apelin_model_list and subagent model selection enforce enabled models without silent fallback`() async throws {
+        let h = try ToolHarness(mode: .confirm, decision: .approve(.once))
+        defer { h.remove() }
+
+        let opusLimits = AgentModelLimits(contextWindow: 200_000, maxOutputTokens: 16000, reasoning: true, images: true)
+        try ModelCatalogPreferences.save(ModelCatalogPreferences.State(providers: [
+            AgentProvider.anthropic.rawValue: .init(
+                enabledModels: ["claude-opus-4-6", "shared-model"],
+                limits: ["claude-opus-4-6": opusLimits],
+            ),
+            AgentProvider.openAICodex.rawValue: .init(
+                enabledModels: ["gpt-5.4", "shared-model"],
+            ),
+            AgentProvider.google.rawValue: .init(
+                enabledModels: ["gemini-2.5-pro"],
+            ),
+        ]), in: h.home.dataRoot.url)
+
+        h.fake.on(.agentAccountList, reply: AgentAccountListResponse(accounts: [
+            AgentAccount(
+                provider: .anthropic, method: .apiKey, signedIn: true, account: "api.anthropic.com",
+                models: ["claude-opus-4-6", "claude-haiku-4-5", "shared-model"], usesAPIKey: true,
+                reasoningEfforts: ["claude-opus-4-6": [.off, .low, .medium, .high]],
+            ),
+            AgentAccount(
+                provider: .openAICodex, method: .browser, signedIn: true,
+                models: ["gpt-5.4", "shared-model", "not-enabled-model"],
+                reasoningEfforts: ["gpt-5.4": [.low, .medium, .high, .xhigh]],
+                serviceTiers: ["gpt-5.4": [.priority, .ultrafast]],
+            ),
+            AgentAccount(
+                provider: .google, method: .apiKey, signedIn: false,
+                models: ["gemini-2.5-pro"], usesAPIKey: true,
+            ),
+        ]))
+
+        await h.runner.host.modelChoice.set(provider: .anthropic, model: "claude-opus-4-6", reasoningEffort: .high, serviceTier: nil, modelLimits: opusLimits)
+
+        // apelin_model_list returns only signed-in, enabled models and marks the current conversation's model
+        let listedText = try await h.text(.modelList)
+        #expect(listedText.contains("claude-opus-4-6") && listedText.contains("gpt-5.4"))
+        #expect(!listedText.contains("gemini-2.5-pro") && !listedText.contains("not-enabled-model") && !listedText.contains("claude-haiku-4-5"))
+        #expect(listedText.contains("\"isCurrent\" : true"))
+        #expect(h.asked.isEmpty)
+
+        // Filtering by provider works
+        let codexOnly = try await h.json(.modelList, ["provider": "openAICodex"])
+        let codexModels = try #require(codexOnly["models"] as? [[String: Any]])
+        let codexIDs = codexModels.compactMap { $0["model"] as? String }
+        #expect(codexIDs.contains("gpt-5.4") && !codexIDs.contains("claude-opus-4-6") && codexModels.allSatisfy { ($0["provider"] as? String) == "openAICodex" })
+
+        // apelin_conversation_create without model inherits the parent's model
+        let inherited = try await h.text(.conversationCreate, ["prompt": "Design pass", "title": "Design"])
+        let openInherited = try #require(h.fake.requests(AgentOpenRequest.self).last)
+        #expect(openInherited.provider == .anthropic && openInherited.model == "claude-opus-4-6" && openInherited.reasoningEffort == .high && openInherited.modelLimits == opusLimits)
+        #expect(inherited.contains("claude-opus-4-6"))
+
+        // apelin_conversation_create with a unique model selects its provider, effort, and tier
+        let createdImpl = try await h.text(.conversationCreate, [
+            "prompt": "Implement feature",
+            "title": "Implement",
+            "model": "gpt-5.4",
+            "reasoning_effort": "xhigh",
+            "service_tier": "priority",
+        ])
+        let openImpl = try #require(h.fake.requests(AgentOpenRequest.self).last)
+        #expect(openImpl.provider == .openAICodex && openImpl.model == "gpt-5.4" && openImpl.reasoningEffort == .xhigh && openImpl.serviceTier == .priority)
+        #expect(createdImpl.contains("openAICodex") && createdImpl.contains("gpt-5.4"))
+
+        // Ambiguous model across providers fails without guessing; naming provider succeeds
+        await #expect(throws: ToolFailure.self) {
+            _ = try await h.run(.conversationCreate, ["prompt": "Review", "model": "shared-model"])
+        }
+        _ = try await h.run(.conversationCreate, ["prompt": "Review", "provider": "anthropic", "model": "shared-model"])
+        #expect(h.fake.requests(AgentOpenRequest.self).last?.provider == .anthropic)
+
+        // Unavailable / signed-out / disabled models and unsupported efforts fail instead of falling back silently
+        await #expect(throws: ToolFailure.self) {
+            _ = try await h.run(.conversationCreate, ["prompt": "Review", "model": "gemini-2.5-pro"])
+        }
+        await #expect(throws: ToolFailure.self) {
+            _ = try await h.run(.conversationCreate, ["prompt": "Review", "model": "not-enabled-model"])
+        }
+        await #expect(throws: ToolFailure.self) {
+            _ = try await h.run(.conversationCreate, ["prompt": "Review", "model": "gpt-5.4", "reasoning_effort": "max"])
+        }
+        await #expect(throws: ToolArgumentError.self) {
+            _ = try await h.run(.conversationCreate, ["prompt": "Review", "provider": "openAICodex"])
+        }
+
+        // apelin_conversation_send without model leaves model fields nil; with model switches explicitly
+        _ = try await h.run(.conversationSend, ["session_id": "child-session", "text": "Keep going"])
+        let plainPrompt = try #require(h.fake.requests(AgentPromptRequest.self).last)
+        #expect(plainPrompt.provider == nil && plainPrompt.model == nil)
+
+        let switchedText = try await h.text(.conversationSend, [
+            "session_id": "child-session",
+            "text": "Re-review with Opus",
+            "model": "claude-opus-4-6",
+            "reasoning_effort": "medium",
+        ])
+        let switchedPrompt = try #require(h.fake.requests(AgentPromptRequest.self).last)
+        #expect(switchedPrompt.provider == .anthropic && switchedPrompt.model == "claude-opus-4-6" && switchedPrompt.reasoningEffort == .medium && switchedPrompt.modelLimits == opusLimits)
+        #expect(switchedText.contains("claude-opus-4-6"))
+
+        await #expect(throws: ToolFailure.self) {
+            _ = try await h.run(.conversationSend, ["session_id": "child-session", "text": "Switch", "model": "gemini-2.5-pro"])
+        }
+
+        // apelin_conversation_list and apelin_conversation_read surface the actual model used
+        let parentSessionID = await h.runner.sessionID
+        h.fake.on(.agentList, reply: AgentListResponse(sessions: [
+            AgentSessionSummary(
+                sessionID: "child-session",
+                task: TaskHandle(taskID: TaskID("child-task"), kind: .agent),
+                projectID: h.home.project.id,
+                projectName: h.home.project.name.rawValue,
+                title: "Implement",
+                state: .running,
+                updatedAt: Date(),
+                parentSessionID: parentSessionID,
+                provider: .openAICodex,
+                model: "gpt-5.4",
+                reasoningEffort: .xhigh,
+            ),
+        ]))
+        h.fake.on(.agentAttach, reply: TaskEventBatch(
+            taskID: TaskID("child-task"),
+            events: [
+                TaskEvent(seq: EventSeq(1), kind: "model", payload: .object(["provider": .string("anthropic"), "model": .string("claude-opus-4-6")])),
+                TaskEvent(seq: EventSeq(2), kind: "message", payload: .object(["text": .string("Done reviewing.")])),
+                TaskEvent(seq: EventSeq(3), kind: "finished", payload: .object(["reason": .string("completed")])),
+            ],
+            state: .running,
+            lastSeq: EventSeq(3),
+            finished: false,
+        ))
+        let listedConv = try await h.text(.conversationList)
+        #expect(listedConv.contains("gpt-5.4") && listedConv.contains("openAICodex"))
+        let readConv = try await h.text(.conversationRead, ["session_id": "child-session"])
+        #expect(readConv.contains("claude-opus-4-6") && readConv.contains("anthropic") && readConv.contains("Done reviewing."))
+    }
+
+    @Test
     func `toolchain setup, SDK import, self-test, and project_set_environment validation & rebinding`() async throws {
         let h = try ToolHarness(mode: .confirm, decision: .approve(.once))
         defer { h.remove() }

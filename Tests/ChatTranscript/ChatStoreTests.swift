@@ -61,25 +61,45 @@ func checkChatStore() async throws {
 func checkChatAdoption() {
     let openerSession = UUID().uuidString.lowercased(), childSession = UUID().uuidString.lowercased()
     let opener = makeRecord("Plan", project: "Clock", sessionID: openerSession, task: agentTask("opener-task")), general = makeRecord("General", sessionID: openerSession)
-    let opened = jsonValue(#"{"sessionID":"\#(childSession)","task":{"taskID":"child-task","kind":"agent"},"title":"Docs","prompt":"Write the README\nand the changelog"}"#)
-    let adopted = ChatAdoption.record(opened: opened, parent: opener, records: [opener], now: Date(timeIntervalSince1970: 7))
-    check(adopted?.sessionID == childSession && adopted?.task == agentTask("child-task") && adopted?.summary.projectName == "Clock" && adopted?.summary.title == "Docs" && adopted?.summary.isWorking == true && adopted?.summary.lastInteraction == Date(timeIntervalSince1970: 7) && adopted?.events.isEmpty == true)
-    check(ChatAdoption.record(opened: opened, parent: opener, records: [opener, adopted!]) == nil)
+    var openerWithModel = opener
+    openerWithModel.summary.modelProvider = .anthropic
+    openerWithModel.summary.modelName = "claude-opus-4-6"
+    let opened = jsonValue(#"{"sessionID":"\#(childSession)","task":{"taskID":"child-task","kind":"agent"},"title":"Docs","prompt":"Write the README\nand the changelog","provider":"openAICodex","model":"gpt-5.4"}"#)
+    let adopted = ChatAdoption.record(opened: opened, parent: openerWithModel, records: [openerWithModel], now: Date(timeIntervalSince1970: 7))
+    check(adopted?.sessionID == childSession && adopted?.task == agentTask("child-task") && adopted?.summary.projectName == "Clock" && adopted?.summary.title == "Docs" && adopted?.summary.isWorking == true && adopted?.summary.lastInteraction == Date(timeIntervalSince1970: 7) && adopted?.summary.modelProvider == .openAICodex && adopted?.summary.modelName == "gpt-5.4" && adopted?.events.isEmpty == true)
+    check(ChatAdoption.record(opened: opened, parent: openerWithModel, records: [openerWithModel, adopted!]) == nil)
     let untitled = jsonValue(#"{"sessionID":"\#(childSession)","task":{"taskID":"child-task","kind":"agent"},"prompt":"Write the README\nand the changelog"}"#)
+    let inheritedModel = ChatAdoption.record(opened: untitled, parent: openerWithModel, records: [openerWithModel])
+    check(inheritedModel?.summary.title == "Write the README" && inheritedModel?.summary.modelProvider == .anthropic && inheritedModel?.summary.modelName == "claude-opus-4-6")
     let elsewhere = jsonValue(#"{"sessionID":"\#(childSession)","task":{"taskID":"child-task","kind":"agent"},"title":"Docs","prompt":"p","projectID":"6f1c5b0e-0000-4000-8000-00000000f00d","projectName":"Far"}"#)
-    check(ChatAdoption.record(opened: untitled, parent: opener, records: [opener])?.summary.title == "Write the README")
     check(ChatAdoption.record(opened: .object(["sessionID": .string("not-a-uuid")]), parent: opener, records: [opener]) == nil && ChatAdoption.record(opened: opened, parent: general, records: [general]) == nil && ChatAdoption.title(" ", prompt: nil).isEmpty)
     check(ChatAdoption.record(opened: elsewhere, parent: general, records: [general])?.summary.projectName == "Far" && ChatAdoption.record(opened: elsewhere, parent: opener, records: [opener])?.summary.projectName == "Far")
 
-    func listed(_ state: TaskState, parent: String?, project: String? = nil) -> AgentSessionSummary {
-        var s = AgentSessionSummary(sessionID: childSession, task: agentTask("child-task"), title: "Docs", state: state, updatedAt: Date(timeIntervalSince1970: 9), parentSessionID: parent)
+    func listed(_ state: TaskState, parent: String?, project: String? = nil, provider: AgentProvider? = nil, model: String? = nil) -> AgentSessionSummary {
+        var s = AgentSessionSummary(sessionID: childSession, task: agentTask("child-task"), title: "Docs", state: state, updatedAt: Date(timeIntervalSince1970: 9), parentSessionID: parent, provider: provider, model: model)
         s.projectName = project
         return s
     }
-    let missed = ChatAdoption.record(session: listed(.running, parent: openerSession), records: [opener])
-    check(missed?.summary.projectName == "Clock" && missed?.summary.title == "Docs" && missed?.sessionID == childSession && ChatAdoption.record(session: listed(.running, parent: openerSession), records: [opener, missed!]) == nil)
+    let missed = ChatAdoption.record(session: listed(.running, parent: openerSession, provider: .openAICodex, model: "gpt-5.4"), records: [openerWithModel])
+    check(missed?.summary.projectName == "Clock" && missed?.summary.title == "Docs" && missed?.sessionID == childSession && missed?.summary.modelProvider == .openAICodex && missed?.summary.modelName == "gpt-5.4" && ChatAdoption.record(session: listed(.running, parent: openerSession), records: [openerWithModel, missed!]) == nil)
     check(ChatAdoption.record(session: listed(.succeeded, parent: openerSession), records: [opener]) == nil && ChatAdoption.record(session: listed(.running, parent: nil), records: [opener]) == nil && ChatAdoption.record(session: listed(.running, parent: "unknown"), records: [opener]) == nil)
     check(ChatAdoption.record(session: listed(.running, parent: openerSession, project: "Far"), records: [general])?.summary.projectName == "Far")
+
+    let suite = "model-sync-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(["claude-opus-4-6", "hidden-model"], forKey: "enabledModels.anthropic")
+    defaults.set(["hidden-model"], forKey: "hiddenModels.anthropic")
+    let limits = AgentModelLimits(contextWindow: 100_000, maxOutputTokens: 8192, reasoning: true)
+    ModelLimitsStore.save(limits, for: .anthropic, model: "claude-opus-4-6", in: defaults)
+    LiveModelLevels.save(["claude-opus-4-6": [.low, .high]], for: .anthropic, in: defaults)
+    let syncRoot = FileManager.default.temporaryDirectory.appendingPathComponent("apelin-sync-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: syncRoot) }
+    EnabledModels.syncToDisk(in: defaults, dataRoot: syncRoot)
+    let synced = try? ModelCatalogPreferences.loadState(in: syncRoot)
+    check(synced?.entry(for: .anthropic)?.enabledModels == ["claude-opus-4-6"] && synced?.entry(for: .anthropic)?.limits?["claude-opus-4-6"] == limits && synced?.entry(for: .anthropic)?.reasoningEfforts?["claude-opus-4-6"] == [.low, .high])
+    let perChat = ComposerModelSelection.selection(provider: .anthropic, model: "claude-opus-4-6", in: nil, defaults: defaults)
+    check(perChat.provider == .anthropic && perChat.model == "claude-opus-4-6" && perChat.supportedEfforts == [.low, .high])
     print("ok: agent conversation adoption")
 }
 
