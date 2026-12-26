@@ -2,15 +2,6 @@
   "originHash" : "8cb82bc600e7b834c911770312584dbd4edcdaac5071c403f57ee59d4a132560",
   "pins" : [
     {
-      "identity" : "alertcontroller",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Lakr233/AlertController",
-      "state" : {
-        "revision" : "3ffa5fb61f9ad5f0ed71ef7c54c4b8afdb516dba",
-        "version" : "3.0.1"
-      }
-    },
-    {
       "identity" : "cstb",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/troughton/Cstb.git",

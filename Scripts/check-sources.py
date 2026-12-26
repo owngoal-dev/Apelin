@@ -100,11 +100,7 @@ KWWK_PATH = re.compile(r"~/\.kwwk|\.kwwk/")
 
 AT_MAIN = re.compile(r"@main\b")
 DOG_INIT = re.compile(r"\bDog\.shared\.initialization\s*\(([^)]*)\)")
-ALERT_VC = re.compile(r"\bAlertViewController\s*\(")
-ALERT_VC_ALLOW = {
-    "Apelin/Interface/Components/Presentation/UIViewController+Alert.swift",
-    "Apelin/Interface/Components/Progress/ProgressCard.swift",
-}
+ALERT_VC = re.compile(r"\b(?:AlertViewController|AlertInputViewController|AlertProgressIndicatorViewController)\s*\(|\bimport\s+AlertController\b")
 DIRECT_TVC = re.compile(r"\bclass\s+\w+\s*:[^{]*\bUITableViewController\b")
 CELL_CONTENT_SNAP = re.compile(r"(\.\s*)?\bcontentView\s*\.\s*snp\s*\.\s*(?:make|remake|prepare)Constraints\b")
 OWN_CONTENT_VIEW = re.compile(r"\b(?:let|var)\s+contentView\b")
@@ -446,12 +442,11 @@ def check_app_ui_safety(code, nocomment, rel):
                 f"{rel}:{_line_no(code, m.start())}: @main is forbidden in Apelin/ "
                 f"(Apelin/main.swift must clear Saved Application State before UIApplicationMain)"
             )
-        if rel not in ALERT_VC_ALLOW:
-            for m in ALERT_VC.finditer(code):
-                problems.append(
-                    f"{rel}:{_line_no(code, m.start())}: direct AlertViewController( is forbidden; "
-                    f"use presentNotice / presentConfirmation from UIViewController+Alert.swift to avoid double-localization"
-                )
+        for m in ALERT_VC.finditer(code):
+            problems.append(
+                f"{rel}:{_line_no(code, m.start())}: AlertController package was removed; "
+                f"use presentNotice / presentConfirmation / presentTextInput from UIViewController+Alert.swift or native UIAlertController"
+            )
         if rel not in DIRECT_TVC_ALLOW:
             for m in DIRECT_TVC.finditer(code):
                 problems.append(

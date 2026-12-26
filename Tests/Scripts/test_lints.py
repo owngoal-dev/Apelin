@@ -320,7 +320,7 @@ try SceneRestorationReset.removeSavedState(in: lib, bundleIdentifier: id)
 UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(AppDelegate.self))
 """)
             _write(root / "Apelin/Application/AppJournal.swift", "try Dog.shared.initialization(writableDir: root)\n")
-            _write(root / "Apelin/Interface/Components/Presentation/UIViewController+Alert.swift", "let a = AlertViewController(title: t)\n")
+            _write(root / "Apelin/Interface/Components/Presentation/UIViewController+Alert.swift", "let a = UIAlertController(title: t, message: m, preferredStyle: .alert)\n")
             _write(root / "Apelin/Interface/Components/Lists/TableController.swift", "class TableController: UITableViewController {}\n")
             _write(root / "Apelin/Interface/Components/SignInBrowser.swift", "final class SignInBrowser: NSObject {}\n")
             _write(root / "Apelin/Interface/Good.swift", """

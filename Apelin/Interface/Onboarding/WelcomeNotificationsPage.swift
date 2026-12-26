@@ -1,6 +1,5 @@
 // Copyright (c) 2026 OwnGoal Studio. MIT; see LICENSE beside this file.
 // Copied from Xrash WelcomeNotificationsController; text and permission callbacks adapted.
-import AlertController
 import SnapKit
 import Then
 import UIKit
@@ -105,7 +104,7 @@ final class WelcomeNotificationsPage: UIViewController {
             $0.layer.cornerCurve = .continuous
             $0.isAccessibilityElement = false
         }
-        let icon = UIImageView(image: AlertControllerConfiguration.alertImage).then {
+        let icon = UIImageView(image: UIImage(named: "AppIconMark")).then {
             $0.contentMode = .scaleAspectFill
             $0.layer.cornerRadius = 9
             $0.layer.cornerCurve = .continuous

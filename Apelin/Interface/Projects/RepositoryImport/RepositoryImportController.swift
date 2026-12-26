@@ -1,4 +1,3 @@
-import AlertController
 import ApelinCore
 import ApelinProtocol
 import SPIndicator
@@ -31,7 +30,7 @@ enum RepositoryImportFlow {
             guard let root, current === page else { return }
             var top = root
             while let presented = top.presentedViewController {
-                if presented is AlertViewController || presented is UIAlertController {
+                if presented is UIAlertController {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { present(page, over: root) }
                     return
                 }

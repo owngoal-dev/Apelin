@@ -295,10 +295,6 @@
       "sha256": "431b2cb82b8a55977323598231f1baa44f32accac1231b4781a9a393d0bc29ed",
       "license": "MIT (MathChat, the font metric plists)"
     },
-    "alertcontroller/LICENSE": {
-      "sha256": "e91b8513dddab41bf4bd0e2deca3f8c40a6ca1723160d2117347b82d03def531",
-      "license": "MIT"
-    },
     "dog/LICENSE": {
       "sha256": "7c71ac00a6e081d11d70477cba1ad43530bf1cfcfa9710acafdc560422403f39",
       "license": "MIT"
