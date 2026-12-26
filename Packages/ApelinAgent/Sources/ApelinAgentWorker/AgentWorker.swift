@@ -48,8 +48,12 @@ public enum AgentWorker {
                     do {
                         try await session.configure(
                             provider: AgentWorker.provider(AgentOpenRequest(provider: provider, model: prompt.model)),
+                            agentProvider: provider,
                             thinking: .init(rawValue: prompt.reasoningEffort?.rawValue ?? "off") ?? .off,
-                            serviceTier: AgentWorker.serviceTier(prompt.serviceTier), modelLimits: prompt.modelLimits, credentials: keychain,
+                            serviceTier: AgentWorker.serviceTier(prompt.serviceTier),
+                            modelLimits: prompt.modelLimits,
+                            credentials: keychain,
+                            rejectIfBusy: prompt.fromSessionID != nil,
                         )
                     } catch let error as ProviderResolutionError { throw AgentWorker.signInError(error) }
                     await state.modelChoice.set(provider: provider, model: prompt.model, reasoningEffort: prompt.reasoningEffort, serviceTier: prompt.serviceTier, modelLimits: prompt.modelLimits)
@@ -201,6 +205,7 @@ actor WorkerState {
             session = try await AgentSession(
                 configuration: AgentSessionConfiguration(
                     id: sessionID, project: identity, temporaryID: open.temporaryID, provider: AgentWorker.provider(open),
+                    agentProvider: open.provider ?? .githubCopilot,
                     approval: ApprovalPolicy(mode: open.approvalMode, asksBeforeScreen: ScreenConsent.asks(open.asksBeforeScreen)),
                     dataRoot: dataRoot, thinking: .init(rawValue: open.reasoningEffort?.rawValue ?? "off") ?? .off,
                     serviceTier: AgentWorker.serviceTier(open.serviceTier), modelLimits: open.modelLimits,
@@ -335,6 +340,16 @@ actor EventRelay {
         case let .queuedMessagesDropped(ids): return [("queueDropped", .object(["ids": .array(ids.map { .string($0.uuidString) })]))]
         case let .promptSubmitted(text, from): return [("prompt", object(("text", .string(text)), ("from", from.map(ApelinCore.JSONValue.string))))]
         case let .titleUpdated(text): return [("title", .object(["text": .string(text)]))]
+        case let .modelChanged(provider, model, reasoningEffort, serviceTier):
+            return [(
+                "model",
+                object(
+                    ("provider", provider.map { .string($0.rawValue) }),
+                    ("model", .string(model)),
+                    ("reasoningEffort", reasoningEffort.map { .string($0.rawValue) }),
+                    ("serviceTier", serviceTier.map { .string($0.rawValue) }),
+                ),
+            )]
         case let .projectNameSuggested(name): return [("projectNameSuggested", .object(["name": .string(name)]))]
         case let .steered(text): return [("steer", .object(["text": .string(text)]))]
         case .messageStarted: return [("messageStarted", nil)]

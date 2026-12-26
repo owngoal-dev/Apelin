@@ -190,6 +190,10 @@ enum AgentHandler {
                     asksBeforeScreen: asksBeforeScreen, title: title ?? existing?.title, createdAt: Date(),
                     parentSessionID: opener?.sessionID ?? existing?.parentSessionID ?? saved?.parentSessionID,
                     depth: opener.map { $0.depth + 1 } ?? existing?.depth ?? saved?.depth ?? 0,
+                    provider: open.provider ?? existing?.provider,
+                    model: open.model ?? existing?.model,
+                    reasoningEffort: open.reasoningEffort ?? existing?.reasoningEffort,
+                    serviceTier: open.serviceTier ?? existing?.serviceTier,
                 ),
                 releasingReservation: opener != nil,
             )
@@ -210,7 +214,10 @@ enum AgentHandler {
             if let opener, let prompt = open.prompt {
                 await host.registry.append(
                     opener.task.taskID, kind: AgentConversations.openedEventKind,
-                    payload: AgentConversationRules.openedEvent(sessionID: sessionID, task: handle, title: open.title, prompt: prompt, project: project),
+                    payload: AgentConversationRules.openedEvent(
+                        sessionID: sessionID, task: handle, title: open.title, prompt: prompt, project: project,
+                        provider: open.provider, model: open.model, reasoningEffort: open.reasoningEffort, serviceTier: open.serviceTier,
+                    ),
                 )
             }
             return (.success(request.requestID, AgentOpenResponse(sessionID: sessionID, task: handle)), [])
@@ -247,6 +254,15 @@ enum AgentHandler {
             await AgentSessionTable.shared.setMode(mode, session: prompt.sessionID)
         }
         if case .success = reply.0.result {
+            if prompt.provider != nil {
+                await AgentSessionTable.shared.setModel(
+                    provider: prompt.provider,
+                    model: prompt.model,
+                    reasoningEffort: prompt.reasoningEffort,
+                    serviceTier: prompt.serviceTier,
+                    session: prompt.sessionID,
+                )
+            }
             await AgentHostRun.shared.messageReached(prompt.sessionID)
         }
         return reply

@@ -227,22 +227,107 @@ extension HostClient {
         return FeedbackEditToolResponse(repository: FeedbackRules.repository, issue: r.number, url: r.url, changed: changed, title: r.title, body: r.body)
     }
 
-    // MARK: Conversations
+    // MARK: Models & Conversations
 
-    func conversationCreate(prompt: String, title: String? = nil, target: ProjectIdentity? = nil) async throws -> ConversationCreateToolResponse {
-        let choice = await modelChoice.current, resolved = target ?? project
+    func availableModels(providerFilter: String? = nil) async throws -> ModelListToolResponse {
+        let parsedFilter: AgentProvider?
+        if let providerFilter {
+            let trimmed = providerFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let parsed = AgentProvider(rawValue: trimmed) else {
+                throw ToolArgumentError("Unknown provider '\(trimmed)'. Omit provider to list every enabled model.")
+            }
+            parsedFilter = parsed
+        } else {
+            parsedFilter = nil
+        }
+        let accounts = try await mapError({ ToolFailure(message: "apelin_model_list failed: \($0.message)") }) {
+            try await service.agentAccountList().accounts
+        }
+        let preferences = try? ModelCatalogPreferences.loadState(in: dataFolder)
+        let current = await modelChoice.current
+        let entries = ModelCatalog.available(accounts: accounts, preferences: preferences).filter {
+            parsedFilter == nil || $0.provider == parsedFilter
+        }
+        let models = entries.map { entry in
+            AvailableModel(
+                provider: entry.provider.rawValue,
+                account: entry.account,
+                model: entry.model,
+                reasoningEfforts: entry.supportedEfforts.isEmpty ? nil : entry.supportedEfforts.map(\.rawValue),
+                serviceTiers: entry.supportedTiers.isEmpty ? nil : entry.supportedTiers.map(\.rawValue),
+                isCurrent: entry.provider == current.provider && entry.model == current.model,
+            )
+        }
+        let currentInfo: ConversationModelInfo? = (current.provider != nil || current.model != nil)
+            ? ConversationModelInfo(
+                provider: current.provider?.rawValue,
+                model: current.model,
+                reasoningEffort: current.reasoningEffort?.rawValue,
+                serviceTier: current.serviceTier?.rawValue,
+            )
+            : nil
+        let note: String? = models.isEmpty
+            ? "No enabled models were found\(parsedFilter.map { " for \($0.rawValue)" } ?? ""). Ask the user to sign in and enable models in Settings ▸ Models."
+            : nil
+        return ModelListToolResponse(current: currentInfo, models: models, note: note)
+    }
+
+    func conversationCreate(
+        prompt: String, title: String? = nil, target: ProjectIdentity? = nil,
+        modelSelection: ModelSelectionRequest = ModelSelectionRequest(),
+    ) async throws -> ConversationCreateToolResponse {
+        let currentChoice = await modelChoice.current
+        let choice: SessionModelChoice.Choice
+        if modelSelection.isEmpty {
+            choice = currentChoice
+        } else {
+            let accounts = try await mapError({ ToolFailure(message: "apelin_conversation_create could not read available models: \($0.message)") }) {
+                try await service.agentAccountList().accounts
+            }
+            let preferences = try? ModelCatalogPreferences.loadState(in: dataFolder)
+            choice = try ModelCatalog.resolveForCreate(modelSelection, current: currentChoice, accounts: accounts, preferences: preferences)
+        }
+        let resolved = target ?? project
         let opened = try await conversation("apelin_conversation_create") {
             try await service.agentOpen(AgentOpenRequest(
                 projectID: resolved.id, projectName: resolved.name.rawValue, provider: choice.provider, model: choice.model,
                 approvalMode: .confirm, reasoningEffort: choice.reasoningEffort, serviceTier: choice.serviceTier, modelLimits: choice.modelLimits, prompt: prompt, title: title,
             ))
         }
-        return ConversationCreateToolResponse(sessionID: opened.sessionID, taskID: opened.task.taskID.rawValue, project: resolved, isThisProject: target == nil)
+        return ConversationCreateToolResponse(
+            sessionID: opened.sessionID, taskID: opened.task.taskID.rawValue, project: resolved, isThisProject: target == nil,
+            provider: choice.provider?.rawValue, model: choice.model,
+            reasoningEffort: choice.reasoningEffort?.rawValue, serviceTier: choice.serviceTier?.rawValue,
+        )
     }
 
-    func conversationSend(sessionID: String, text: String) async throws -> ConversationActionToolResponse {
-        try await conversation("apelin_conversation_send") { _ = try await service.send(AgentPromptRequest(sessionID: sessionID, text: text)) }
-        return ConversationActionToolResponse(sessionID: sessionID, done: "sent")
+    func conversationSend(
+        sessionID: String, text: String,
+        modelSelection: ModelSelectionRequest = ModelSelectionRequest(),
+    ) async throws -> ConversationActionToolResponse {
+        let choice: SessionModelChoice.Choice?
+        if modelSelection.isEmpty {
+            choice = nil
+        } else {
+            let accounts = try await mapError({ ToolFailure(message: "apelin_conversation_send could not read available models: \($0.message)") }) {
+                try await service.agentAccountList().accounts
+            }
+            let preferences = try? ModelCatalogPreferences.loadState(in: dataFolder)
+            choice = try ModelCatalog.resolveForSend(modelSelection, accounts: accounts, preferences: preferences)
+        }
+        try await conversation("apelin_conversation_send") {
+            _ = try await service.send(AgentPromptRequest(
+                sessionID: sessionID, text: text,
+                provider: choice?.provider, model: choice?.model,
+                reasoningEffort: choice?.reasoningEffort, serviceTier: choice?.serviceTier,
+                modelLimits: choice?.modelLimits,
+            ))
+        }
+        return ConversationActionToolResponse(
+            sessionID: sessionID, done: "sent",
+            provider: choice?.provider?.rawValue, model: choice?.model,
+            reasoningEffort: choice?.reasoningEffort?.rawValue, serviceTier: choice?.serviceTier?.rawValue,
+        )
     }
 
     func conversationList(target: ProjectIdentity? = nil) async throws -> ConversationListToolResponse {
@@ -251,7 +336,10 @@ extension HostClient {
             ConversationSummary(
                 sessionID: s.sessionID, title: s.title, project: s.projectID == project.id ? nil : s.projectName,
                 state: s.state.isTerminal ? "ended" : s.state == .waitingForApproval ? "waitingForApproval" : "open",
-                openedBy: s.parentSessionID, updatedAt: s.updatedAt, isThisConversation: s.sessionID == sessionID,
+                openedBy: s.parentSessionID,
+                provider: s.provider?.rawValue, model: s.model,
+                reasoningEffort: s.reasoningEffort?.rawValue, serviceTier: s.serviceTier?.rawValue,
+                updatedAt: s.updatedAt, isThisConversation: s.sessionID == sessionID,
             )
         }
         let note = listed.unreachedProjects.map { count in
@@ -269,7 +357,11 @@ extension HostClient {
         func attach(after seq: EventSeq, wait: Int) async throws -> TaskEventBatch {
             try await conversation("apelin_conversation_read") { try await service.agentAttach(AgentAttachRequest(taskID: summary.task.taskID, afterSeq: seq, waitMilliseconds: wait)) }
         }
-        var reader = ConversationReader(afterSeq: afterSeq ?? 0, byteLimit: Self.maximumConversationBytes), cursor = EventSeq.start
+        var reader = ConversationReader(
+            afterSeq: afterSeq ?? 0, byteLimit: Self.maximumConversationBytes,
+            provider: summary.provider?.rawValue, model: summary.model,
+            reasoningEffort: summary.reasoningEffort?.rawValue, serviceTier: summary.serviceTier?.rawValue,
+        ), cursor = EventSeq.start
         while true {
             let batch = try await attach(after: cursor, wait: 0)
             reader.take(batch)
@@ -729,11 +821,16 @@ enum GitFailure {
 struct ConversationReader {
     let afterSeq: UInt64; let byteLimit: Int
     private(set) var lastSeq = EventSeq.start, truncated = false
+    private var provider, model, reasoningEffort, serviceTier: String?
     private var taskState = TaskState.running, finishedAfter = false, askedAfter = false, turnEnded: Bool?
     private var pending: [ConversationApproval] = [], messages: [ConversationMessage] = [], bytes = 0, resumeSeq: UInt64?
 
-    init(afterSeq: UInt64, byteLimit: Int) {
+    init(
+        afterSeq: UInt64, byteLimit: Int,
+        provider: String? = nil, model: String? = nil, reasoningEffort: String? = nil, serviceTier: String? = nil,
+    ) {
         self.afterSeq = afterSeq; self.byteLimit = byteLimit
+        self.provider = provider; self.model = model; self.reasoningEffort = reasoningEffort; self.serviceTier = serviceTier
     }
 
     mutating func take(_ batch: TaskEventBatch) {
@@ -765,6 +862,15 @@ struct ConversationReader {
             let text = (event.kind == "message" ? payload?["text"] : payload?["message"])?.stringValue ?? ""
             guard seq > afterSeq, !text.isEmpty, !truncated else { break }
             add(ConversationMessage(seq: seq, role: event.kind == "message" ? "assistant" : "error", text: text))
+        case "model":
+            if let value = payload?["provider"]?.stringValue {
+                provider = value
+            }
+            if let value = payload?["model"]?.stringValue, !value.isEmpty {
+                model = value
+            }
+            reasoningEffort = payload?["reasoningEffort"]?.stringValue
+            serviceTier = payload?["serviceTier"]?.stringValue
         case TaskEvent.stateKind:
             if let name = payload?["state"]?.stringValue, let state = TaskState(rawValue: name) {
                 taskState = state
@@ -808,6 +914,11 @@ struct ConversationReader {
     }
 
     func response(sessionID: String, title: String?, timedOut: Bool) -> ConversationReadToolResponse {
-        ConversationReadToolResponse(sessionID: sessionID, title: title, state: state, messages: messages, pendingApprovals: state == .ended ? [] : pending, lastSeq: resumeSeq ?? max(lastSeq.rawValue, afterSeq), truncated: truncated, timedOut: timedOut)
+        ConversationReadToolResponse(
+            sessionID: sessionID, title: title, state: state,
+            provider: provider, model: model, reasoningEffort: reasoningEffort, serviceTier: serviceTier,
+            messages: messages, pendingApprovals: state == .ended ? [] : pending,
+            lastSeq: resumeSeq ?? max(lastSeq.rawValue, afterSeq), truncated: truncated, timedOut: timedOut,
+        )
     }
 }

@@ -1,3 +1,4 @@
+import ApelinProtocol
 import Foundation
 
 /// Sidebar metadata for one conversation.
@@ -12,6 +13,8 @@ struct ChatSummary: Hashable, Codable, Sendable {
     var isUnread = false
     /// When true, agent-suggested titles no longer overwrite `title`.
     var isNamedByReader: Bool?
+    var modelProvider: AgentProvider?
+    var modelName: String?
 
     static func untitled(lastInteraction: Date, projectName: String?) -> ChatSummary {
         ChatSummary(title: "", lastInteraction: lastInteraction, projectName: projectName)
@@ -47,7 +50,7 @@ struct ChatSummary: Hashable, Codable, Sendable {
 
 extension ChatSummary {
     private enum CodingKeys: String, CodingKey {
-        case id, title, projectName, isPinned, isWorking, isUnread, isNamedByReader
+        case id, title, projectName, isPinned, isWorking, isUnread, isNamedByReader, modelProvider, modelName
         case lastInteraction = "updated"
     }
 
@@ -61,6 +64,8 @@ extension ChatSummary {
         isWorking = try c.decode(Bool.self, forKey: .isWorking)
         isUnread = try c.decodeIfPresent(Bool.self, forKey: .isUnread) ?? false
         isNamedByReader = try c.decodeIfPresent(Bool.self, forKey: .isNamedByReader)
+        modelProvider = try c.decodeIfPresent(AgentProvider.self, forKey: .modelProvider)
+        modelName = try c.decodeIfPresent(String.self, forKey: .modelName)
         // Migrate legacy localized "New Chat" placeholders to empty untitled strings.
         if isNamedByReader != true, Self.savedPlaceholders.contains(title) {
             title = ""

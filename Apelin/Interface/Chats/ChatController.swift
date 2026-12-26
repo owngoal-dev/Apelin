@@ -357,7 +357,11 @@ final class ChatController: UIViewController, ComposerView.Delegate, UIScrollVie
 
     @objc dynamic func refreshRuntime() {
         guard let chat, let summary = runtime.records[chat.id]?.summary else { return }
+        let previousModel = (self.chat?.modelProvider, self.chat?.modelName)
         self.chat = summary
+        if previousModel != (summary.modelProvider, summary.modelName) {
+            updateModelSelection()
+        }
         branchPicker.show(summary.projectName)
         if title != summary.displayTitle {
             title = summary.displayTitle
@@ -460,7 +464,7 @@ final class ChatController: UIViewController, ComposerView.Delegate, UIScrollVie
     }
 
     @objc private dynamic func updateModelSelection() {
-        let selection = ComposerModelSelection.current
+        let selection = chat.flatMap { runtime.modelSelection(for: $0.id) } ?? ComposerModelSelection.current
         composer.modelBar.setModelName(selection?.model)
         composer.modelBar.setEfforts(selection?.supportedEfforts ?? [], selected: selection?.effort)
         composer.modelBar.setTiers(selection?.supportedTiers ?? [], selected: selection?.tier)
@@ -516,11 +520,16 @@ final class ChatController: UIViewController, ComposerView.Delegate, UIScrollVie
     private func modelMenuElements(from listed: [AgentAccount]) -> [UIMenuElement]? {
         let accounts = EnabledModels.accounts(from: listed)
         guard !accounts.isEmpty else { return nil }
-        let selected = ComposerModelSelection.current
+        let selected = chat.flatMap { runtime.modelSelection(for: $0.id) } ?? ComposerModelSelection.current
         return accounts.map { account in
             UIMenu(title: account.account ?? account.provider.displayName, options: .displayInline, children: (account.models ?? []).map { model in
-                UIAction(title: model, state: account.provider == selected?.provider && model == selected?.model ? .on : .off) { _ in
-                    ComposerModelSelection.current = ComposerModelSelection.selection(of: model, in: account)
+                UIAction(title: model, state: account.provider == selected?.provider && model == selected?.model ? .on : .off) { [weak self] _ in
+                    let picked = ComposerModelSelection.selection(of: model, in: account)
+                    ComposerModelSelection.current = picked
+                    if let self, let chatID = chat?.id {
+                        runtime.setModelSelection(picked, for: chatID)
+                        updateModelSelection()
+                    }
                 }
             })
         }

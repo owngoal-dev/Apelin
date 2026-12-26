@@ -81,7 +81,7 @@ enum AgentConversationList {
         let recent = newest.sorted { ($0.value.updatedAt, $0.key) > ($1.value.updatedAt, $1.key) }
         var listed: [AgentSessionSummary] = []
         for (session, record) in recent where listed.count < maximumStoredSessions {
-            guard let id = projectID(of: session, sessions: sessions), let project = projects[id] else { continue }
+            guard let metadata = storedMetadata(of: session, sessions: sessions), let project = projects[metadata.projectID] else { continue }
             let title = await registry.lastEvent(record.id, kind: "title")?.payload?["text"]?.stringValue
             listed.append(AgentSessionSummary(
                 sessionID: session,
@@ -92,6 +92,8 @@ enum AgentConversationList {
                 state: record.state,
                 updatedAt: record.updatedAt,
                 parentSessionID: AgentSessionLineage.load(session: session, state: state)?.parentSessionID,
+                provider: metadata.provider,
+                model: metadata.model,
             ))
         }
         return listed.reversed()
@@ -115,13 +117,35 @@ enum AgentConversationList {
         return key
     }
 
+    private struct StoredMetadata {
+        var projectID: String
+        var provider: AgentProvider?
+        var model: String?
+    }
+
     private static func projectID(of session: String, sessions: String) -> String? {
+        storedMetadata(of: session, sessions: sessions)?.projectID
+    }
+
+    private static func storedMetadata(of session: String, sessions: String) -> StoredMetadata? {
         let folder = sessions + "/" + session
         var metadata = stat()
         guard lstat(folder, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFDIR,
               let file = try? AgentProjects.readManifest(folder + "/session.json"),
               let id = file["project"]?["id"]?.stringValue, !id.isEmpty
         else { return nil }
-        return id
+        let provider = file["agentProvider"]?.stringValue.flatMap(AgentProvider.init(rawValue:))
+        let model = file["modelID"]?.stringValue ?? storedModel(from: file["provider"])
+        return StoredMetadata(projectID: id, provider: provider, model: model?.isEmpty == true ? nil : model)
+    }
+
+    private static func storedModel(from provider: JSONValue?) -> String? {
+        guard case let .object(fields)? = provider else { return nil }
+        for key in ["anthropic", "openAICompatible", "githubCopilot", "stored"] {
+            if let model = fields[key]?["model"]?.stringValue, !model.isEmpty {
+                return model
+            }
+        }
+        return fields["registered"]?["_0"]?["id"]?.stringValue
     }
 }

@@ -221,28 +221,74 @@ struct FeedbackEditToolResponse: Sendable, Hashable, Codable {
     }
 }
 
-// MARK: - Conversations
+// MARK: - Models & Conversations
+
+struct ConversationModelInfo: Sendable, Hashable, Codable {
+    var provider: String?
+    var model: String?
+    var reasoningEffort: String?
+    var serviceTier: String?
+}
+
+struct AvailableModel: Sendable, Hashable, Codable {
+    var provider: String
+    var account: String?
+    var model: String
+    var reasoningEfforts: [String]?
+    var serviceTiers: [String]?
+    var isCurrent: Bool
+}
+
+struct ModelListToolResponse: Sendable, Hashable, Codable {
+    var current: ConversationModelInfo?
+    var models: [AvailableModel]
+    var note: String?
+}
 
 struct ConversationCreateToolResponse: Sendable, Hashable, Codable {
-    var sessionID, taskID, link, project, projectID, projectLink: String; var isThisProject: Bool; var note: String?
+    var sessionID, taskID, link, project, projectID, projectLink: String
+    var provider, model, reasoningEffort, serviceTier: String?
+    var isThisProject: Bool; var note: String?
 
-    init(sessionID: String, taskID: String, project: ProjectIdentity, isThisProject: Bool) {
+    init(
+        sessionID: String, taskID: String, project: ProjectIdentity, isThisProject: Bool,
+        provider: String? = nil, model: String? = nil, reasoningEffort: String? = nil, serviceTier: String? = nil,
+    ) {
         self.sessionID = sessionID; self.taskID = taskID; link = ApelinLink.conversation(sessionID)
         self.project = project.name.rawValue; projectID = project.id; projectLink = ApelinLink.project(project.id)
+        self.provider = provider; self.model = model; self.reasoningEffort = reasoningEffort; self.serviceTier = serviceTier
         self.isThisProject = isThisProject
         note = isThisProject ? "It opened in this conversation's own project, \(project.name.rawValue). For another project, such as a workspace apelin_project_create just made, pass project (its folder name or projectID)." : nil
     }
 }
 
-struct ConversationActionToolResponse: Sendable, Hashable, Codable { var sessionID, done: String }
+struct ConversationActionToolResponse: Sendable, Hashable, Codable {
+    var sessionID, done: String
+    var provider, model, reasoningEffort, serviceTier: String?
+
+    init(
+        sessionID: String, done: String,
+        provider: String? = nil, model: String? = nil, reasoningEffort: String? = nil, serviceTier: String? = nil,
+    ) {
+        self.sessionID = sessionID; self.done = done
+        self.provider = provider; self.model = model; self.reasoningEffort = reasoningEffort; self.serviceTier = serviceTier
+    }
+}
 
 struct ConversationSummary: Sendable, Hashable, Codable {
     var sessionID, link: String; var title, project: String?; var state: String; var openedBy: String?
+    var provider, model, reasoningEffort, serviceTier: String?
     var updatedAt: Date; var isThisConversation: Bool
 
-    init(sessionID: String, title: String? = nil, project: String? = nil, state: String, openedBy: String? = nil, updatedAt: Date, isThisConversation: Bool = false) {
+    init(
+        sessionID: String, title: String? = nil, project: String? = nil, state: String, openedBy: String? = nil,
+        provider: String? = nil, model: String? = nil, reasoningEffort: String? = nil, serviceTier: String? = nil,
+        updatedAt: Date, isThisConversation: Bool = false,
+    ) {
         self.sessionID = sessionID; link = ApelinLink.conversation(sessionID); self.title = title; self.project = project
-        self.state = state; self.openedBy = openedBy; self.updatedAt = updatedAt; self.isThisConversation = isThisConversation
+        self.state = state; self.openedBy = openedBy
+        self.provider = provider; self.model = model; self.reasoningEffort = reasoningEffort; self.serviceTier = serviceTier
+        self.updatedAt = updatedAt; self.isThisConversation = isThisConversation
     }
 }
 
@@ -253,11 +299,18 @@ struct ConversationApproval: Sendable, Hashable, Codable { var approvalID, tool,
 
 struct ConversationReadToolResponse: Sendable, Hashable, Codable {
     var sessionID, link: String; var title: String?; var state: ConversationState
+    var provider, model, reasoningEffort, serviceTier: String?
     var messages: [ConversationMessage]; var pendingApprovals: [ConversationApproval]
     var lastSeq: UInt64; var truncated, timedOut: Bool
 
-    init(sessionID: String, title: String? = nil, state: ConversationState, messages: [ConversationMessage] = [], pendingApprovals: [ConversationApproval] = [], lastSeq: UInt64, truncated: Bool = false, timedOut: Bool = false) {
+    init(
+        sessionID: String, title: String? = nil, state: ConversationState,
+        provider: String? = nil, model: String? = nil, reasoningEffort: String? = nil, serviceTier: String? = nil,
+        messages: [ConversationMessage] = [], pendingApprovals: [ConversationApproval] = [],
+        lastSeq: UInt64, truncated: Bool = false, timedOut: Bool = false,
+    ) {
         self.sessionID = sessionID; link = ApelinLink.conversation(sessionID); self.title = title; self.state = state
+        self.provider = provider; self.model = model; self.reasoningEffort = reasoningEffort; self.serviceTier = serviceTier
         self.messages = messages; self.pendingApprovals = pendingApprovals; self.lastSeq = lastSeq; self.truncated = truncated; self.timedOut = timedOut
     }
 }

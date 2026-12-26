@@ -16,6 +16,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         recovered.map(AppJournal.note)
         NetworkAccess.start()
         EnabledModels.forgetRetiredProviders()
+        EnabledModels.startSyncing(dataRoot: DataFolder.app.root)
         ConversationNotices.start()
         ConsoleLaunch.start()
         return true

@@ -1,3 +1,4 @@
+import ApelinCore
 import ApelinProtocol
 import Foundation
 
@@ -6,8 +7,15 @@ extension Notification.Name {
 }
 
 enum EnabledModels {
-    static func ids(for provider: AgentProvider) -> Set<String> {
-        Set(UserDefaults.standard.stringArray(forKey: "enabledModels.\(provider.rawValue)") ?? [])
+    private static var observers: [NSObjectProtocol] = []
+    private static let syncQueue = DispatchQueue(label: "wiki.qaq.apelin.model-settings-sync", qos: .utility)
+
+    static var allProviders: [AgentProvider] {
+        AgentProvider.allCases + AgentProvider.endpointNumbers.map(AgentProvider.openAICompatibleEndpoint)
+    }
+
+    static func ids(for provider: AgentProvider, in defaults: UserDefaults = .standard) -> Set<String> {
+        Set(defaults.stringArray(forKey: "enabledModels.\(provider.rawValue)") ?? [])
     }
 
     static func save(_ models: Set<String>, custom: Set<String>, hidden: Set<String>, for provider: AgentProvider) {
@@ -30,12 +38,12 @@ enum EnabledModels {
         ModelLimitsStore.remove(forName: name, in: defaults)
     }
 
-    static func customIDs(for provider: AgentProvider) -> [String] {
-        UserDefaults.standard.stringArray(forKey: "customModels.\(provider.rawValue)") ?? []
+    static func customIDs(for provider: AgentProvider, in defaults: UserDefaults = .standard) -> [String] {
+        defaults.stringArray(forKey: "customModels.\(provider.rawValue)") ?? []
     }
 
-    static func hiddenIDs(for provider: AgentProvider) -> Set<String> {
-        Set(UserDefaults.standard.stringArray(forKey: "hiddenModels.\(provider.rawValue)") ?? [])
+    static func hiddenIDs(for provider: AgentProvider, in defaults: UserDefaults = .standard) -> Set<String> {
+        Set(defaults.stringArray(forKey: "hiddenModels.\(provider.rawValue)") ?? [])
     }
 
     static func forgetRetiredProviders(in defaults: UserDefaults = .standard) {
@@ -43,6 +51,50 @@ enum EnabledModels {
             forget(name, in: defaults)
         }
         ComposerModelSelection.forgetRetiredProvider(in: defaults)
+    }
+
+    static func catalogState(in defaults: UserDefaults = .standard) -> ModelCatalogPreferences.State {
+        var providers: [String: ModelCatalogPreferences.ProviderState] = [:]
+        for provider in allProviders {
+            let enabled = ids(for: provider, in: defaults).subtracting(hiddenIDs(for: provider, in: defaults)).sorted()
+            var limits: [String: AgentModelLimits] = [:]
+            var efforts: [String: [AgentReasoningEffort]] = [:]
+            for model in enabled {
+                if let customLimits = ModelLimitsStore.limits(for: provider, model: model, in: defaults) {
+                    limits[model] = customLimits
+                }
+                if let live = LiveModelLevels.efforts(for: provider, model: model, in: defaults) {
+                    efforts[model] = live
+                }
+            }
+            if !enabled.isEmpty || !limits.isEmpty || !efforts.isEmpty {
+                providers[provider.rawValue] = ModelCatalogPreferences.ProviderState(
+                    enabledModels: enabled,
+                    limits: limits.isEmpty ? nil : limits,
+                    reasoningEfforts: efforts.isEmpty ? nil : efforts,
+                )
+            }
+        }
+        return ModelCatalogPreferences.State(providers: providers)
+    }
+
+    static func syncToDisk(in defaults: UserDefaults = .standard, dataRoot: URL) {
+        let state = catalogState(in: defaults)
+        try? ModelCatalogPreferences.save(state, in: dataRoot)
+    }
+
+    static func startSyncing(dataRoot: URL) {
+        guard observers.isEmpty else { return }
+        let schedule = {
+            let state = catalogState(in: .standard)
+            syncQueue.async { try? ModelCatalogPreferences.save(state, in: dataRoot) }
+        }
+        schedule()
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: .enabledModelsChanged, object: nil, queue: .main) { _ in schedule() },
+            center.addObserver(forName: ModelLimitsStore.didChangeNotification, object: nil, queue: .main) { _ in schedule() },
+        ]
     }
 
     static func accounts(from accounts: [AgentAccount]) -> [AgentAccount] {

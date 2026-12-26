@@ -43,6 +43,7 @@ enum CallerPolicy {
         .distributionPublish, .distributionRelease,
         .agentRunCode,
         .agentOpen, .agentPrompt, .agentList, .agentAttach, .agentAbort, .agentClose,
+        .agentAccountList,
     ]
 
     static let diagnosticsOperations: Set<AppOperation> = [.crashOpen, .respring]

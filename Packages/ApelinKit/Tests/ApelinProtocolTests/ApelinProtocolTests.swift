@@ -448,6 +448,42 @@ final class ProtocolDomainRuleTests: XCTestCase {
         XCTAssertNil(AgentToolName.canonical("mcp__server__tool"))
         XCTAssertEqual(AgentToolName(rawValue: "apelin_conversation_compact"), .conversationCompact)
         XCTAssertNil(AgentToolName.legacyNames.first { $0.value == .conversationCompact })
+        XCTAssertEqual(AgentToolName(rawValue: "apelin_model_list"), .modelList)
+        XCTAssertNil(AgentToolName.legacyNames.first { $0.value == .modelList })
+    }
+
+    func testModelCatalogPreferencesAndSessionSummaryModelFields() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("model-prefs-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        XCTAssertNil(try ModelCatalogPreferences.loadState(in: root))
+
+        let limits = AgentModelLimits(contextWindow: 128_000, maxOutputTokens: 16384, reasoning: true, images: true)
+        let state = ModelCatalogPreferences.State(providers: [
+            AgentProvider.anthropic.rawValue: .init(
+                enabledModels: [" claude-opus-4-6 ", "claude-sonnet-4-6", "claude-opus-4-6", ""],
+                limits: ["claude-opus-4-6": limits, "automatic": AgentModelLimits()],
+                reasoningEfforts: ["claude-opus-4-6": [.low, .high]],
+            ),
+            "retiredProvider": .init(enabledModels: ["ignored"]),
+        ])
+        try ModelCatalogPreferences.save(state, in: root)
+        let loaded = try XCTUnwrap(try ModelCatalogPreferences.loadState(in: root))
+        XCTAssertNil(loaded.providers["retiredProvider"])
+        let entry = try XCTUnwrap(loaded.entry(for: .anthropic))
+        XCTAssertEqual(entry.enabledModels, ["claude-opus-4-6", "claude-sonnet-4-6"])
+        XCTAssertEqual(entry.limits, ["claude-opus-4-6": limits])
+        XCTAssertEqual(entry.reasoningEfforts, ["claude-opus-4-6": [.low, .high]])
+
+        let summary = AgentSessionSummary(
+            sessionID: "s1", task: TaskHandle(taskID: TaskID("t1"), kind: .agent),
+            projectID: "p1", projectName: "Clock", title: "Review", state: .running,
+            updatedAt: Date(timeIntervalSince1970: 10), parentSessionID: "parent",
+            provider: .openAICodex, model: "gpt-5.4", reasoningEffort: .high, serviceTier: .priority,
+        )
+        let roundTrip = try JSONDecoder().decode(AgentSessionSummary.self, from: JSONEncoder().encode(summary))
+        XCTAssertEqual(roundTrip, summary)
     }
 
     func testErrorDescriptionExtraction() {
