@@ -563,6 +563,109 @@ func terminalAndRunCodeChecks() async throws {
         let mine = ProcessCredentials(pid: getpid())
         check(mine?.matches(SpawnIdentity(uid: getuid(), gid: getgid())) == true && mine?.matches(.mobile) == (getuid() == 501 && getgid() == 501), "ProcessCredentials matches self")
 
+        // Verify fork-and-exec child wiring, cwd, pgroup, extra FD, cloexec cleanup, and drop failure reporting.
+        var outPipe: [Int32] = [-1, -1], extraPipe: [Int32] = [-1, -1], leakPipe: [Int32] = [-1, -1]
+        check(pipe(&outPipe) == 0 && pipe(&extraPipe) == 0 && pipe(&leakPipe) == 0, "forkAndExecChild test pipes open")
+        _ = "chan".withCString { Darwin.write(extraPipe[1], $0, 4) }
+        close(extraPipe[1])
+        let script = "printf '%s|%s|' \"$PWD\" \"$FOO\"; cat <&3; if [ -e /dev/fd/\(leakPipe[1]) ]; then printf '|leaked'; else printf '|closed'; fi"
+        let childPID = try forkAndExecChild(SpawnRequest(
+            path: "/bin/sh", arguments: ["/bin/sh", "-c", script], environment: ["PATH=/usr/bin:/bin", "FOO=bar"],
+            workingDirectory: scratchPath, stdoutFD: outPipe[1], stderrFD: outPipe[1],
+            extraFD: (extraPipe[0], 3), setProcessGroup: true, identity: nil,
+        ))
+        let childPgid = getpgid(childPID)
+        close(outPipe[1]); close(extraPipe[0]); close(leakPipe[0]); close(leakPipe[1])
+        var buf = [UInt8](repeating: 0, count: 4096)
+        var captured = Data()
+        while true {
+            let n = buf.withUnsafeMutableBytes { read(outPipe[0], $0.baseAddress, $0.count) }
+            if n > 0 { captured.append(contentsOf: buf[..<n]) } else { break }
+        }
+        close(outPipe[0])
+        var waitStatus: Int32 = 0
+        while waitpid(childPID, &waitStatus, 0) < 0, errno == EINTR {}
+        let outputText = String(decoding: captured, as: UTF8.self)
+        check(waitStatus == 0 && (childPgid == childPID || childPgid == -1)
+            && (outputText.contains(scratchPath) || outputText.contains(scratch.path))
+            && outputText.contains("|bar|chan|closed"), "forkAndExecChild wires fds, cwd, env, pgroup and closes stray descriptors: \(outputText)")
+
+        // High extraFD.target >= 10 (collides with old hardcoded reportWrite=10) + FD collision + FD_CLOEXEC clearing.
+        var highOut: [Int32] = [-1, -1], highIn: [Int32] = [-1, -1], highExtra: [Int32] = [-1, -1]
+        check(pipe(&highOut) == 0 && pipe(&highIn) == 0 && pipe(&highExtra) == 0, "forkAndExecChild high-target test pipes open")
+        _ = fcntl(highIn[0], F_SETFD, FD_CLOEXEC)
+        _ = fcntl(highOut[1], F_SETFD, FD_CLOEXEC)
+        _ = fcntl(highExtra[0], F_SETFD, FD_CLOEXEC)
+        _ = "in-cloexec".withCString { Darwin.write(highIn[1], $0, 10) }
+        _ = "extra-10".withCString { Darwin.write(highExtra[1], $0, 8) }
+        close(highIn[1]); close(highExtra[1])
+        let highTarget: Int32 = 10
+        let highPID = try forkAndExecChild(SpawnRequest(
+            path: "/bin/sh", arguments: ["/bin/sh", "-c", "cat; printf '|'; cat /dev/fd/\(highTarget)"],
+            environment: ["PATH=/usr/bin:/bin"], stdinFD: highIn[0], stdoutFD: highOut[1], stderrFD: highOut[1],
+            extraFD: (highExtra[0], highTarget), identity: nil,
+        ))
+        close(highOut[1]); close(highIn[0]); close(highExtra[0])
+        var highCaptured = Data()
+        while true {
+            let n = buf.withUnsafeMutableBytes { read(highOut[0], $0.baseAddress, $0.count) }
+            if n > 0 { highCaptured.append(contentsOf: buf[..<n]) } else { break }
+        }
+        close(highOut[0])
+        var highStatus: Int32 = 0
+        while waitpid(highPID, &highStatus, 0) < 0, errno == EINTR {}
+        let highText = String(decoding: highCaptured, as: UTF8.self)
+        check(highStatus == 0 && highText == "in-cloexec|extra-10", "forkAndExecChild handles extraFD.target >= 10 and FD_CLOEXEC clearing: \(highText)")
+
+        // Direct source-to-target FD collision (extraTarget == stdinFD) with FD_CLOEXEC set on all sources.
+        var colOut: [Int32] = [-1, -1], colIn: [Int32] = [-1, -1], colExtra: [Int32] = [-1, -1]
+        check(pipe(&colOut) == 0 && pipe(&colIn) == 0 && pipe(&colExtra) == 0, "forkAndExecChild collision test pipes open")
+        _ = fcntl(colIn[0], F_SETFD, FD_CLOEXEC)
+        _ = fcntl(colOut[1], F_SETFD, FD_CLOEXEC)
+        _ = fcntl(colExtra[0], F_SETFD, FD_CLOEXEC)
+        _ = "stdin-ok".withCString { Darwin.write(colIn[1], $0, 8) }
+        _ = "collide-ok".withCString { Darwin.write(colExtra[1], $0, 10) }
+        close(colIn[1]); close(colExtra[1])
+        let collideTarget = colIn[0]
+        let colPID = try forkAndExecChild(SpawnRequest(
+            path: "/bin/sh", arguments: ["/bin/sh", "-c", "cat; printf '|'; cat /dev/fd/\(collideTarget)"],
+            environment: ["PATH=/usr/bin:/bin"], stdinFD: colIn[0], stdoutFD: colOut[1], stderrFD: colOut[1],
+            extraFD: (colExtra[0], collideTarget), identity: nil,
+        ))
+        close(colOut[1]); close(colIn[0]); close(colExtra[0])
+        var colCaptured = Data()
+        while true {
+            let n = buf.withUnsafeMutableBytes { read(colOut[0], $0.baseAddress, $0.count) }
+            if n > 0 { colCaptured.append(contentsOf: buf[..<n]) } else { break }
+        }
+        close(colOut[0])
+        var colStatus: Int32 = 0
+        while waitpid(colPID, &colStatus, 0) < 0, errno == EINTR {}
+        let colText = String(decoding: colCaptured, as: UTF8.self)
+        check(colStatus == 0 && colText == "stdin-ok|collide-ok", "forkAndExecChild relocates colliding FD_CLOEXEC sources: \(colText)")
+
+        var missingError: SpawnError?
+        do {
+            _ = try forkAndExecChild(SpawnRequest(path: "/nonexistent/apelin-tool", arguments: ["apelin-tool"], environment: []))
+        } catch let error as SpawnError { missingError = error }
+        if case let .system(_, code)? = missingError {
+            check(code == ENOENT, "forkAndExecChild reports ENOENT for missing binary")
+        } else {
+            check(false, "forkAndExecChild should throw .system(ENOENT), got \(String(describing: missingError))")
+        }
+
+        if geteuid() != 0, getgid() != SpawnIdentity.mobile.gid {
+            var dropError: SpawnError?
+            do {
+                _ = try forkAndExecChild(SpawnRequest(path: "/usr/bin/true", arguments: ["true"], environment: [], identity: .mobile))
+            } catch let error as SpawnError { dropError = error }
+            if case .privilegesKept? = dropError {
+                check(true, "forkAndExecChild refuses unprivileged drop failure")
+            } else {
+                check(false, "forkAndExecChild should throw .privilegesKept when drop fails, got \(String(describing: dropError))")
+            }
+        }
+
         let launch = TerminalSession.Launch(shell: "/bin/sh", arguments: ["-i"], environment: ["PATH": "/usr/bin:/bin", "TERM": "xterm-256color", "HOME": scratchPath, "PS1": "$ "], identity: nil, workingDirectory: scratchPath, fallbackDirectory: "/", columns: 80, rows: 24)
         let queue = DispatchQueue(label: "terminal-test")
         let session = try TerminalSession.spawn(launch, queue: queue)

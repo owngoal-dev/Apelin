@@ -3,10 +3,6 @@ import ApelinProtocol
 import Darwin
 import Foundation
 
-/// Exported by libSystem on every supported iOS; marked unavailable in iOS SDK headers.
-@_silgen_name("posix_spawn_file_actions_addchdir_np")
-private func spawnAddChdir(_ actions: UnsafeMutablePointer<posix_spawn_file_actions_t?>, _ path: UnsafePointer<CChar>) -> Int32
-
 /// `agentRunCode` (`shell_run`): runs in the session's project as mobile (or root when authorized), bounded by timeout and output cap.
 enum AgentRunCode {
     enum Identity: Equatable { case mobile(preset: Preset?); case root }
@@ -154,30 +150,19 @@ enum AgentRunCode {
         let pipes = out + err
         pipes.forEach { _ = fcntl($0, F_SETFD, FD_CLOEXEC) }
 
-        var actions: posix_spawn_file_actions_t?
-        var attributes: posix_spawnattr_t?
-        posix_spawn_file_actions_init(&actions)
-        posix_spawnattr_init(&attributes)
-        defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attributes) }
-
-        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_adddup2(&actions, out[1], 1)
-        posix_spawn_file_actions_adddup2(&actions, err[1], 2)
-        guard spawnAddChdir(&actions, directory) == 0 else {
-            pipes.forEach { close($0) }; throw ApelinError(.internal, "could not set shell_run's working directory")
-        }
-        posix_spawnattr_setpgroup(&attributes, 0)
-        do {
-            try configureSpawnAttributes(&attributes, identity: asMobile ? .mobile : nil, extraFlags: POSIX_SPAWN_SETPGROUP) { _, _ in
-                throw ApelinError(.internal, "could not set mobile's identity for shell_run")
-            }
-        } catch { pipes.forEach { close($0) }; throw error }
-
         let started = Date()
-        var pid: pid_t = 0
-        let status = withCStrings(argv) { argvPtr in withCStrings(environment) { posix_spawn(&pid, executable, &actions, &attributes, argvPtr, $0) } }
+        let pid: pid_t
+        do {
+            pid = try spawnChild(SpawnRequest(
+                path: executable, arguments: argv, environment: environment, workingDirectory: directory,
+                stdoutFD: out[1], stderrFD: err[1], setProcessGroup: true,
+                identity: asMobile ? .mobile : nil, allowExitedBeforeVerify: true,
+            ))
+        } catch {
+            pipes.forEach { close($0) }
+            throw ApelinError(.internal, "\(error)")
+        }
         close(out[1]); close(err[1])
-        guard status == 0 else { close(out[0]); close(err[0]); throw ApelinError(.internal, "posix_spawn \(executable): \(String(cString: strerror(status)))") }
 
         let stdout = CappedReader(descriptor: out[0], cap: outputCap), stderr = CappedReader(descriptor: err[0], cap: outputCap)
         let timedOut = SharedFlag()
