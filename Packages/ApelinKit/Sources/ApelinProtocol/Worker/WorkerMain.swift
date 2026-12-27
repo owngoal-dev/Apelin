@@ -95,12 +95,15 @@ public enum WorkerMain {
 
     static func dropToMobile() -> Bool {
         let uid = uid_t(WorkerRole.mobileUID), gid = gid_t(WorkerRole.mobileGID)
-        if getuid() == uid, geteuid() == uid, getgid() == gid, getegid() == gid {
-            return true
+        let alreadyMobile = getuid() == uid && geteuid() == uid && getgid() == gid && getegid() == gid
+        if !alreadyMobile {
+            var groups = [gid]
+            guard setgroups(1, &groups) == 0, setgid(gid) == 0, setuid(uid) == 0 else { return false }
         }
-        var groups = [gid]
-        guard setgroups(1, &groups) == 0, setgid(gid) == 0, setuid(uid) == 0 else { return false }
-        return getuid() == uid && geteuid() == uid && getgid() == gid && setuid(0) != 0
+        guard getuid() == uid, geteuid() == uid, getgid() == gid, getegid() == gid, setuid(0) != 0, setgid(0) != 0 else { return false }
+        var held = [gid_t](repeating: 0, count: 64)
+        let count = getgroups(Int32(held.count), &held)
+        return count >= 0 && held[..<Int(count)].allSatisfy { $0 == gid }
     }
 }
 

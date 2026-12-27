@@ -164,4 +164,132 @@ struct ToolHostClientTests {
             #expect(try await client.call(tool: "inspect", attachments: [ToolOutgoingAttachment(path: NSTemporaryDirectory(), argument: "file")]).failure?.code == .attachmentRejected)
         }
     }
+
+    @Test func `fork and drop wires descriptors and fails closed when drop fails`() throws {
+        let input = try ToolAttachmentChannel.makePipe()
+        let output = try ToolAttachmentChannel.makePipe()
+        let errors = try ToolAttachmentChannel.makePipe()
+        let sockets = try ToolAttachmentChannel.makePair()
+        var openFDs = [input.read, input.write, output.read, output.write, errors.read, errors.write, sockets.0, sockets.1]
+        func closeOnce(_ fd: Int32) {
+            if let index = openFDs.firstIndex(of: fd) {
+                openFDs.remove(at: index)
+                close(fd)
+            }
+        }
+        defer { openFDs.forEach { close($0) } }
+        _ = "ok".withCString { Darwin.write(input.write, $0, 2) }
+        closeOnce(input.write)
+
+        func cStrings(_ items: [String]) -> [UnsafeMutablePointer<CChar>?] {
+            items.map { strdup($0) } + [nil]
+        }
+        let argv = cStrings(["/bin/sh", "-c", "cat; printf ':err' >&2"])
+        let envp = cStrings(["PATH=/usr/bin:/bin"])
+        defer { argv.forEach { free($0) }; envp.forEach { free($0) } }
+
+        let pid = try ExtensionProcess.forkAndDrop(
+            executable: "/bin/sh", argv: argv, envp: envp,
+            stdinFD: input.read, stdoutFD: output.write, stderrFD: errors.write,
+            attachmentFD: sockets.1, dropTo: nil,
+        )
+        closeOnce(output.write); closeOnce(errors.write); closeOnce(sockets.1)
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) < 0, errno == EINTR {}
+        var outBuf = [UInt8](repeating: 0, count: 64), errBuf = [UInt8](repeating: 0, count: 64)
+        let outN = outBuf.withUnsafeMutableBytes { read(output.read, $0.baseAddress, $0.count) }
+        let errN = errBuf.withUnsafeMutableBytes { read(errors.read, $0.baseAddress, $0.count) }
+        #expect(status == 0 && String(decoding: outBuf[..<max(0, outN)], as: UTF8.self) == "ok" && String(decoding: errBuf[..<max(0, errN)], as: UTF8.self) == ":err")
+
+        // High attachmentTarget >= 10 (collides with old hardcoded reportWrite=10) + FD_CLOEXEC clearing.
+        let highIn = try ToolAttachmentChannel.makePipe()
+        let highOut = try ToolAttachmentChannel.makePipe()
+        let highErr = try ToolAttachmentChannel.makePipe()
+        let highAtt = try ToolAttachmentChannel.makePipe()
+        var highFDs = [highIn.read, highIn.write, highOut.read, highOut.write, highErr.read, highErr.write, highAtt.read, highAtt.write]
+        func closeHigh(_ fd: Int32) {
+            if let index = highFDs.firstIndex(of: fd) {
+                highFDs.remove(at: index)
+                close(fd)
+            }
+        }
+        defer { highFDs.forEach { close($0) } }
+        #expect(fcntl(highIn.read, F_GETFD) & FD_CLOEXEC != 0 && fcntl(highAtt.read, F_GETFD) & FD_CLOEXEC != 0)
+        _ = "in".withCString { Darwin.write(highIn.write, $0, 2) }
+        _ = "att12".withCString { Darwin.write(highAtt.write, $0, 5) }
+        closeHigh(highIn.write); closeHigh(highAtt.write)
+
+        let highTarget: Int32 = 12
+        let highArgv = cStrings(["/bin/sh", "-c", "cat; printf ':'; cat /dev/fd/\(highTarget)"])
+        defer { highArgv.forEach { free($0) } }
+        let highPID = try ExtensionProcess.forkAndDrop(
+            executable: "/bin/sh", argv: highArgv, envp: envp,
+            stdinFD: highIn.read, stdoutFD: highOut.write, stderrFD: highErr.write,
+            attachmentFD: highAtt.read, attachmentTarget: highTarget, dropTo: nil,
+        )
+        closeHigh(highOut.write); closeHigh(highErr.write); closeHigh(highAtt.read)
+        var highStatus: Int32 = 0
+        while waitpid(highPID, &highStatus, 0) < 0, errno == EINTR {}
+        var highBuf = [UInt8](repeating: 0, count: 64)
+        let highN = highBuf.withUnsafeMutableBytes { read(highOut.read, $0.baseAddress, $0.count) }
+        #expect(highStatus == 0 && String(decoding: highBuf[..<max(0, highN)], as: UTF8.self) == "in:att12")
+
+        // Direct source/target FD collision (attachmentTarget == stdinFD) with FD_CLOEXEC set.
+        let colIn = try ToolAttachmentChannel.makePipe()
+        let colOut = try ToolAttachmentChannel.makePipe()
+        let colErr = try ToolAttachmentChannel.makePipe()
+        let colAtt = try ToolAttachmentChannel.makePipe()
+        var colFDs = [colIn.read, colIn.write, colOut.read, colOut.write, colErr.read, colErr.write, colAtt.read, colAtt.write]
+        func closeCol(_ fd: Int32) {
+            if let index = colFDs.firstIndex(of: fd) {
+                colFDs.remove(at: index)
+                close(fd)
+            }
+        }
+        defer { colFDs.forEach { close($0) } }
+        #expect(fcntl(colIn.read, F_GETFD) & FD_CLOEXEC != 0 && fcntl(colAtt.read, F_GETFD) & FD_CLOEXEC != 0)
+        _ = "std".withCString { Darwin.write(colIn.write, $0, 3) }
+        _ = "col".withCString { Darwin.write(colAtt.write, $0, 3) }
+        closeCol(colIn.write); closeCol(colAtt.write)
+
+        let colTarget = colIn.read
+        let colArgv = cStrings(["/bin/sh", "-c", "cat; printf ':'; cat /dev/fd/\(colTarget)"])
+        defer { colArgv.forEach { free($0) } }
+        let colPID = try ExtensionProcess.forkAndDrop(
+            executable: "/bin/sh", argv: colArgv, envp: envp,
+            stdinFD: colIn.read, stdoutFD: colOut.write, stderrFD: colErr.write,
+            attachmentFD: colAtt.read, attachmentTarget: colTarget, dropTo: nil,
+        )
+        closeCol(colOut.write); closeCol(colErr.write); closeCol(colAtt.read)
+        var colStatus: Int32 = 0
+        while waitpid(colPID, &colStatus, 0) < 0, errno == EINTR {}
+        var colBuf = [UInt8](repeating: 0, count: 64)
+        let colN = colBuf.withUnsafeMutableBytes { read(colOut.read, $0.baseAddress, $0.count) }
+        #expect(colStatus == 0 && String(decoding: colBuf[..<max(0, colN)], as: UTF8.self) == "std:col")
+
+        let missingArgv = cStrings(["/nonexistent/extension"])
+        defer { missingArgv.forEach { free($0) } }
+        #expect(throws: ExtensionProcess.Failure.self) {
+            _ = try ExtensionProcess.forkAndDrop(
+                executable: "/nonexistent/extension", argv: missingArgv, envp: envp,
+                stdinFD: input.read, stdoutFD: output.read, stderrFD: errors.read,
+                attachmentFD: sockets.0, dropTo: nil,
+            )
+        }
+
+        if geteuid() != 0, getgid() != ToolProcessIdentity.mobile.gid {
+            let trueArgv = cStrings(["/usr/bin/true"])
+            defer { trueArgv.forEach { free($0) } }
+            do {
+                _ = try ExtensionProcess.forkAndDrop(
+                    executable: "/usr/bin/true", argv: trueArgv, envp: envp,
+                    stdinFD: input.read, stdoutFD: output.read, stderrFD: errors.read,
+                    attachmentFD: sockets.0, dropTo: .mobile,
+                )
+                Issue.record("expected privilegesKept when drop fails")
+            } catch ExtensionProcess.Failure.privilegesKept {
+                // Expected.
+            }
+        }
+    }
 }
