@@ -1,5 +1,6 @@
 import ApelinProtocol
 import ListViewKit
+import Litext
 import SnapKit
 import SPIndicator
 import UIKit
@@ -208,8 +209,14 @@ final class ChatController: UIViewController, ComposerView.Delegate, UIScrollVie
                 }
                 row.onPreview = { [weak self] in self?.onComposerPreviewAttachment($0) }
                 row.onPreviewImages = { [weak self] in self?.previewAttachments($0, selectedID: $1) }
-                row.onCopy = { [weak self] in self?.copyMessage(message) }
-                row.onEditAndResend = { [weak self] in self?.editAndResend(message) }
+                let messageID = message.id
+                row.contextMenuProvider = { [weak self, weak row] pointInRowContentView in
+                    guard let self, let row, chat?.id == chatID else { return nil }
+                    let pointInListView = messageList.convert(pointInRowContentView, from: row.contentView)
+                    guard !hasActivatedEventOnLabel(location: pointInListView) else { return nil }
+                    let current = messages.first(where: { $0.id == messageID }) ?? message
+                    return messageContextMenu(for: current, in: chatID, row: row)
+                }
             }
         }
         view.insertSubview(messageList, at: 0)
@@ -489,10 +496,132 @@ final class ChatController: UIViewController, ComposerView.Delegate, UIScrollVie
         presentPageAsFormSheet(page)
     }
 
+    private func hasActivatedEventOnLabel(location: CGPoint) -> Bool {
+        var lookup: [UIView] = messageList.subviews
+        while !lookup.isEmpty {
+            let view = lookup.removeFirst()
+            lookup.append(contentsOf: view.subviews)
+            if let label = view as? TextLabelView, label.selectionRange != nil {
+                if label.selectionContains(location, from: messageList) {
+                    return true
+                }
+                label.clearSelection()
+            }
+        }
+        return false
+    }
+
+    private func messageContextMenu(for message: ChatMessage, in chatID: UUID?, row: ChatMessageRow) -> UIMenu? {
+        let messageID = message.id
+        let latestMessage = { [weak self] () -> ChatMessage? in
+            guard let self, chat?.id == chatID else { return nil }
+            return messages.first(where: { $0.id == messageID }) ?? message
+        }
+
+        var groups: [UIMenu] = []
+
+        if message.role == .user, !message.text.isEmpty || !message.attachments.isEmpty {
+            groups.append(UIMenu(options: .displayInline, children: [
+                UIAction(title: String(localized: "Edit and Resend"), image: UIImage(systemName: "pencil")) { [weak self] _ in
+                    guard let self, let latest = latestMessage() else { return }
+                    editAndResend(latest)
+                },
+            ]))
+        }
+
+        if !message.text.isEmpty {
+            groups.append(UIMenu(options: .displayInline, children: [
+                UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                    guard let self, let latest = latestMessage() else { return }
+                    copyMessage(latest)
+                },
+                UIAction(title: String(localized: "View Raw"), image: UIImage(systemName: "eye")) { [weak self] _ in
+                    guard let self, let latest = latestMessage() else { return }
+                    presentRawMessage(latest)
+                },
+            ]))
+        }
+
+        var shareActions: [UIMenuElement] = []
+        if !message.text.isEmpty || !message.attachments.isEmpty,
+           row.contentView.bounds.width > 0, row.contentView.bounds.height > 0
+        {
+            shareActions.append(UIAction(title: String(localized: "Copy as Image"), image: UIImage(systemName: "text.below.photo")) { [weak self, weak row] _ in
+                guard let self, let row, chat?.id == chatID else { return }
+                copyMessageAsImage(from: row)
+            })
+        }
+        if !message.text.isEmpty {
+            shareActions.append(UIAction(title: String(localized: "Share…"), image: UIImage(systemName: "square.and.arrow.up")) { [weak self, weak row] _ in
+                guard let self, let latest = latestMessage() else { return }
+                shareMessage(latest, from: row)
+            })
+        }
+        if !shareActions.isEmpty {
+            groups.append(UIMenu(options: .displayInline, children: shareActions))
+        }
+
+        guard !groups.isEmpty else { return nil }
+        return UIMenu(children: groups)
+    }
+
     private func copyMessage(_ message: ChatMessage) {
         guard !message.text.isEmpty else { return }
         UIPasteboard.general.string = message.text
         SPIndicator.present(title: String(localized: "Copied"), preset: .done, haptic: .success)
+    }
+
+    private func presentRawMessage(_ message: ChatMessage) {
+        guard presentedViewController == nil, !message.text.isEmpty else { return }
+        let font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
+        let attributed = NSAttributedString(string: message.text, attributes: [.font: font, .foregroundColor: UIColor.label])
+        let page = MonospacedTextViewController(title: String(localized: "Raw Content"), attributedText: attributed)
+        page.navigationItem.rightBarButtonItem = .icon(systemName: "doc.on.doc", label: String(localized: "Copy")) { [weak self] in
+            self?.copyMessage(message)
+        }
+        presentPageAsFormSheet(page)
+    }
+
+    private func copyMessageAsImage(from row: ChatMessageRow) {
+        let contentBounds = row.contentView.bounds
+        guard contentBounds.width.isFinite, contentBounds.height.isFinite,
+              contentBounds.width > 0, contentBounds.height > 0 else { return }
+        let padding: CGFloat = 8
+        let size = CGSize(width: contentBounds.width + padding * 2, height: contentBounds.height + padding * 2)
+        let format = UIGraphicsImageRendererFormat(for: row.traitCollection)
+        format.opaque = true
+        let nativeScale = max(row.traitCollection.displayScale, 1)
+        let maxDimension: CGFloat = 16384
+        format.scale = min(nativeScale, maxDimension / max(size.width, size.height))
+        let background = UIColor.pageBackground.resolvedColor(with: row.traitCollection)
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        var image: UIImage?
+        row.traitCollection.performAsCurrent {
+            image = renderer.image { context in
+                background.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                context.cgContext.translateBy(x: padding, y: padding)
+                row.contentView.layer.render(in: context.cgContext)
+            }
+        }
+        guard let image else { return }
+        UIPasteboard.general.image = image
+        SPIndicator.present(title: String(localized: "Copied"), preset: .done, haptic: .success)
+    }
+
+    private func shareMessage(_ message: ChatMessage, from row: ChatMessageRow?) {
+        guard presentedViewController == nil, !message.text.isEmpty else { return }
+        let sheet = UIActivityViewController(activityItems: [message.text], applicationActivities: nil)
+        if let popover = sheet.popoverPresentationController {
+            if let row, row.window != nil {
+                popover.sourceView = row.contentView
+                popover.sourceRect = row.contentView.bounds
+            } else {
+                popover.sourceView = view
+                popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            }
+        }
+        present(sheet, animated: true)
     }
 
     private func editAndResend(_ message: ChatMessage) {
