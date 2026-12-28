@@ -133,6 +133,10 @@ enum ProviderModels {
     }
 
     static func modelRequest(_ provider: AgentProvider, credentials: OAuthCredentials) -> URLRequest? {
+        // Fireworks Nexus serves its bundled catalog (auto + open models minus 403 -spot routers).
+        if provider == .fireworksNexus {
+            return nil
+        }
         // OpenCode keys go only to opencode.ai regardless of any imported baseUrl.
         if let plan = OpenCodePlan.plan(id: provider.storeID) {
             guard let url = URL(string: plan.rootURL + "/v1/models") else { return nil }

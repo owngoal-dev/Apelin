@@ -15,8 +15,8 @@ let package = Package(
         .library(name: "ApelinAgentWorker", targets: ["ApelinAgentWorker"]),
     ],
     dependencies: [
-        // yellowplushq/kwwk main after v0.1.166 (e22af6ab, kwwk#393); bump deliberately (#73, #88).
-        .package(url: "https://github.com/yellowplushq/kwwk.git", revision: "e22af6abae4538351ba0ed47de2e95c97b8e5ad9"),
+        // yellowplushq/kwwk main after v0.1.182 (b1d09796, kwwk#439); bump deliberately (#73, #88).
+        .package(url: "https://github.com/yellowplushq/kwwk.git", revision: "b1d097964c11a40f8704217f05a2c2cde1c0089c"),
         // Hold swift-nio below 2.104.0: ByteToMessageHandler's ~Copyable decoder
         // aborts apelin-agent's sign-in loopback on iOS < 18.
         .package(url: "https://github.com/apple/swift-nio.git", "2.98.0" ..< "2.104.0"),
