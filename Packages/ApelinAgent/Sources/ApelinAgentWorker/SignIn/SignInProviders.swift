@@ -8,7 +8,7 @@ extension AgentProvider {
             .openAICodex, .anthropicOAuth, .githubCopilot, .cursor,
             .workBuddyAI, .workBuddy, .trae, .traeIntl, .raccoon, .kimiCoding, .kimiCodingGlobal, .xai, .googleAIUltra, .openRouter,
             .zai, .zaiCodingCN, .qoder, .qoderCN, .kiro, .devin,
-            .openAI, .deepSeek, .openCodeGo, .openCodeZen, .google, .anthropic, .openAICompatible,
+            .openAI, .deepSeek, .fireworksNexus, .openCodeGo, .openCodeZen, .google, .anthropic, .openAICompatible,
         ]
         return order + allCases.filter { !order.contains($0) }
     }()
@@ -41,6 +41,7 @@ extension AgentProvider {
         case .openAI: "openai-api-key"
         case .google: "google-api-key"
         case .deepSeek: CredentialProviderID.deepSeek
+        case .fireworksNexus: FireworksNexus.providerId
         case .openCodeGo: OpenCodePlan.go.id
         case .openCodeZen: OpenCodePlan.zen.id
         }
@@ -51,8 +52,8 @@ extension AgentProvider {
         case .githubCopilot, .kimiCoding, .kimiCodingGlobal, .xai: .deviceCode
         case .anthropicOAuth, .openAICodex, .cursor, .devin, .kiro, .qoder, .qoderCN, .workBuddy, .workBuddyAI,
              .googleAIUltra, .zai, .zaiCodingCN, .openRouter, .trae, .traeIntl, .raccoon: .browser
-        case .anthropic, .openAICompatible, .openAICompatibleEndpoint, .openAI, .google, .deepSeek, .openCodeGo,
-             .openCodeZen: .apiKey
+        case .anthropic, .openAICompatible, .openAICompatibleEndpoint, .openAI, .google, .deepSeek, .fireworksNexus,
+             .openCodeGo, .openCodeZen: .apiKey
         }
     }
 
@@ -86,6 +87,7 @@ enum SignInKeyForms {
         Form(provider: .openAI, fields: [KeyField(field: .apiKey, required: true, placeholder: "sk-proj-…"), KeyField(field: .baseURL, required: false, defaultValue: "https://api.openai.com")]),
         Form(provider: .google, fields: [KeyField(field: .apiKey, required: true, placeholder: "AIza…"), KeyField(field: .baseURL, required: false, defaultValue: "https://generativelanguage.googleapis.com")]),
         Form(provider: .deepSeek, fields: [KeyField(field: .apiKey, required: true, placeholder: "sk-…"), KeyField(field: .baseURL, required: false, defaultValue: DeepSeekProvider.baseURL)]),
+        Form(provider: .fireworksNexus, fields: [KeyField(field: .apiKey, required: true, placeholder: "fw_…"), KeyField(field: .defaultModel, required: false, placeholder: FireworksNexus.defaultModelId)]),
         Form(provider: .openCodeGo, fields: [KeyField(field: .apiKey, required: true, placeholder: "oc_sk_…"), KeyField(field: .defaultModel, required: false, placeholder: "glm-5.3")]),
         Form(provider: .openCodeZen, fields: [KeyField(field: .apiKey, required: true, placeholder: "oc_sk_…"), KeyField(field: .defaultModel, required: false, placeholder: "claude-sonnet-5")]),
         Form(provider: .openRouter, fields: [KeyField(field: .apiKey, required: true, placeholder: "sk-or-v1-…"), KeyField(field: .defaultModel, required: false, placeholder: "anthropic/claude-sonnet-5")]),

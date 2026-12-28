@@ -312,6 +312,7 @@ struct AccountDeskTests {
             (.openAI, "openai-api-key", "key-SECRET", [.apiKey: "key-SECRET"], "api.openai.com", nil, nil, nil),
             (.google, "google-api-key", "key-SECRET", [.apiKey: "key-SECRET"], "generativelanguage.googleapis.com", nil, nil, nil),
             (.deepSeek, CredentialProviderID.deepSeek, "deepseek-SECRET", [.apiKey: "deepseek-SECRET"], "api.deepseek.com", "deepseek-flash", nil, nil),
+            (.fireworksNexus, FireworksNexus.providerId, "fw_SECRET", [.apiKey: "fw_SECRET"], nil, FireworksNexus.defaultModelId, [.apiKey, .defaultModel], nil),
             (.openCodeGo, OpenCodePlan.go.id, "oc_sk_SECRET", [.apiKey: "oc_sk_SECRET"], nil, OpenCodePlan.go.defaultModel, [.apiKey, .defaultModel], nil),
             (.openCodeZen, OpenCodePlan.zen.id, "oc_sk_SECRET", [.apiKey: "oc_sk_SECRET"], nil, OpenCodePlan.zen.defaultModel, [.apiKey, .defaultModel], nil),
         ]
@@ -522,7 +523,7 @@ struct AccountDeskTests {
         }
         #expect(apelin == CredentialInbox.knownProviders && apelin.count == AgentProvider.allCases.count && Set(AgentProvider.signInOrder) == Set(AgentProvider.allCases) && AgentProvider.signInOrder.count == AgentProvider.allCases.count)
         #expect(Array(AgentProvider.signInOrder.prefix(4)) == [.openAICodex, .anthropicOAuth, .githubCopilot, .cursor])
-        #expect(AgentProvider.signInOrder.filter { $0.signInMethod == .apiKey } == [.openAI, .deepSeek, .openCodeGo, .openCodeZen, .google, .anthropic, .openAICompatible])
+        #expect(AgentProvider.signInOrder.filter { $0.signInMethod == .apiKey } == [.openAI, .deepSeek, .fireworksNexus, .openCodeGo, .openCodeZen, .google, .anthropic, .openAICompatible])
         #expect(kwwk.subtracting(apelin).isEmpty && apelin.subtracting(kwwk) == [CredentialProviderID.deepSeek])
 
         for sub in OAuthSubscriptions.providers {
@@ -532,7 +533,7 @@ struct AccountDeskTests {
         for desc in providerDirectory where desc.formTitle != nil && !subscriptions.contains(desc.storeId) {
             #expect(AgentProvider.allCases.first { $0.storeID == desc.storeId }?.signInMethods.contains(.apiKey) == true, "\(desc.storeId)")
         }
-        #expect(SignInKeyForms.all.map(\.provider) == [.anthropic, .openAI, .google, .deepSeek, .openCodeGo, .openCodeZen, .openRouter, .openAICompatible])
+        #expect(SignInKeyForms.all.map(\.provider) == [.anthropic, .openAI, .google, .deepSeek, .fireworksNexus, .openCodeGo, .openCodeZen, .openRouter, .openAICompatible])
         for form in SignInKeyForms.all {
             #expect(form.fields.first == KeyField(field: .apiKey, required: true, placeholder: form.fields.first?.placeholder) && form.fields.filter(\.secure).count == 1 && !form.fields.contains { $0.field == .callbackURL })
         }

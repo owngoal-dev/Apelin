@@ -14,7 +14,8 @@
     {"op": "expect", "request": {"step": "before", "path": "response.accounts.12.provider", "equals": "googleAIUltra"}},
     {"op": "expect", "request": {"step": "before", "path": "response.accounts.13.provider", "equals": "openRouter"}},
     {"op": "expect", "request": {"step": "before", "path": "response.accounts.13.alternativeMethods.0", "equals": "apiKey"}},
-    {"op": "expect", "request": {"step": "before", "path": "response.accounts.26.provider", "equals": "openAICompatible"}},
+    {"op": "expect", "request": {"step": "before", "path": "response.accounts.22.provider", "equals": "fireworksNexus"}},
+    {"op": "expect", "request": {"step": "before", "path": "response.accounts.27.provider", "equals": "openAICompatible"}},
 
     {"op": "agentSignIn", "label": "copilot", "follow": false, "request": {"provider": "githubCopilot"}},
     {"op": "expect", "request": {"step": "copilot", "path": "response.kind", "equals": "signIn"}},

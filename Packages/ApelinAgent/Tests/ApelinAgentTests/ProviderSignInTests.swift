@@ -26,6 +26,19 @@ struct ProviderSignInTests {
             #expect(try AgentWorker.provider(.init(provider: provider)) == .stored(storeID: plan.id, model: nil))
         }
 
+        let fwKey = Self.key("fw_test")
+        let fwModels = ProviderModels.list(.fireworksNexus, credentials: fwKey)
+        #expect(fwModels.contains(FireworksNexus.defaultModelId) && fwModels.count > 1 && fwModels.allSatisfy { !$0.hasSuffix("-spot") })
+        #expect(ProviderModels.reasoningEfforts(.fireworksNexus, credentials: fwKey)[FireworksNexus.defaultModelId]?.contains(.high) == true)
+        #expect(ProviderModels.modelRequest(.fireworksNexus, credentials: fwKey) == nil)
+        #expect(try await ProviderModels.fetch(.fireworksNexus, credentials: fwKey) == fwModels)
+        #expect(try AgentWorker.provider(.init(provider: .fireworksNexus)) == .stored(storeID: FireworksNexus.providerId, model: nil))
+        let fwResolved = try await Self.resolve(.stored(storeID: FireworksNexus.providerId, model: nil), FireworksNexus.providerId, fwKey)
+        #expect(fwResolved.model == FireworksNexus.auto && fwResolved.model.provider == FireworksNexus.providerId)
+        #expect(try await fwResolved.authResolver?(fwResolved.model, nil)?.token == "fw_test")
+        let fwLimits = await ProviderModels.automaticLimits(.fireworksNexus, credentials: fwKey, models: [FireworksNexus.defaultModelId])
+        #expect(fwLimits[FireworksNexus.defaultModelId] == AgentModelLimits(contextWindow: FireworksNexus.auto.contextWindow, maxOutputTokens: FireworksNexus.auto.maxTokens, images: true))
+
         let dsKey = Self.key(), dsReq = try #require(ProviderModels.modelRequest(.deepSeek, credentials: dsKey))
         #expect(ProviderModels.list(.deepSeek, credentials: dsKey) == ["deepseek-flash", "deepseek-v4-pro"] && ProviderModels.reasoningEfforts(.deepSeek, credentials: dsKey)["deepseek-flash"]?.contains(.high) == true)
         #expect(dsReq.url?.absoluteString == "https://api.deepseek.com/models" && dsReq.value(forHTTPHeaderField: "Authorization") == "Bearer key")
