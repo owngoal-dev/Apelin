@@ -429,7 +429,7 @@ final class SessionJournal: @unchecked Sendable {
         var configuration = configuration
         configuration.nativeCompaction = { [weak self] model, context, instructions, options in
             let started = Date()
-            let routed = await APIRegistry.shared.provider(scope: model.provider, api: model.api) is any NativeCompactionProvider
+            let routed = await (APIRegistry.shared.provider(scope: model.provider, api: model.api) as? any NativeCompactionProvider)?.supportsNativeCompaction(for: model) == true
             do {
                 let result = try await native(model, context, instructions, options)
                 if result != nil || routed {

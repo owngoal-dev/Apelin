@@ -29,6 +29,7 @@ extension AgentProvider {
         case .openAI: (String(localized: "OpenAI API"), "ProviderOpenAIAPI", String(localized: "Use an API key from the OpenAI platform."))
         case .google: (String(localized: "Google AI Studio"), "ProviderGoogleAI", String(localized: "Use a Gemini API key from Google AI Studio."))
         case .deepSeek: (String(localized: "DeepSeek"), "ProviderDeepSeek", String(localized: "Use an API key from the DeepSeek platform."))
+        case .fireworksNexus: (String(localized: "Fireworks Nexus"), "ProviderFireworks", String(localized: "Use an API key from your Fireworks Nexus coding plan."))
         case .openCodeGo: (String(localized: "OpenCode Go"), "ProviderOpenCode", String(localized: "Use an API key from the OpenCode Console with a Go subscription."))
         case .openCodeZen: (String(localized: "OpenCode Zen"), "ProviderOpenCode", String(localized: "Use an API key from the OpenCode Console with pay-as-you-go billing."))
         }
